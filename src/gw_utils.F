@@ -13,139 +13,145 @@
 !> \date 07.2023
 ! **************************************************************************************************
 MODULE gw_utils
-   USE admm_types,                      ONLY: admm_type
-   USE atomic_kind_types,               ONLY: atomic_kind_type,&
-                                              get_atomic_kind_set
-   USE auto_basis,                      ONLY: create_ri_aux_basis_set
-   USE basis_set_container_types,       ONLY: add_basis_set_to_container
-   USE basis_set_types,                 ONLY: get_gto_basis_set,&
-                                              gto_basis_set_type,&
-                                              init_orb_basis_set
-   USE bibliography,                    ONLY: Fei2021,&
-                                              Graml2024,&
-                                              cite_reference
-   USE cell_types,                      ONLY: cell_type,&
-                                              pbc,&
-                                              scaled_to_real
-   USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
-                                              cp_blacs_env_release,&
-                                              cp_blacs_env_type
-   USE cp_cfm_types,                    ONLY: cp_cfm_copy_general,&
-                                              cp_cfm_create,&
-                                              cp_cfm_release,&
-                                              cp_cfm_to_cfm,&
-                                              cp_cfm_to_fm,&
-                                              cp_cfm_type
-   USE cp_control_types,                ONLY: dft_control_type
-   USE cp_dbcsr_api,                    ONLY: dbcsr_create,&
-                                              dbcsr_p_type,&
-                                              dbcsr_set,&
-                                              dbcsr_type_symmetric
-   USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
-                                              copy_fm_to_dbcsr,&
-                                              dbcsr_allocate_matrix_set,&
-                                              dbcsr_deallocate_matrix_set
-   USE cp_files,                        ONLY: close_file,&
-                                              open_file
-   USE cp_fm_basic_linalg,              ONLY: cp_fm_scale_and_add
-   USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
-                                              cp_fm_struct_release,&
-                                              cp_fm_struct_type
-   USE cp_fm_types,                     ONLY: cp_fm_create,&
-                                              cp_fm_get_diag,&
-                                              cp_fm_release,&
-                                              cp_fm_set_all,&
-                                              cp_fm_to_fm,&
-                                              cp_fm_type
-   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
-                                              cp_logger_type
-   USE cp_output_handling,              ONLY: cp_print_key_generate_filename
-   USE dbt_api,                         ONLY: &
+   USE admm_types,                          ONLY: admm_type
+   USE atomic_kind_types,                   ONLY: atomic_kind_type,&
+                                                  get_atomic_kind_set
+   USE auto_basis,                          ONLY: create_ri_aux_basis_set
+   USE basis_set_container_types,           ONLY: add_basis_set_to_container
+   USE basis_set_types,                     ONLY: gto_basis_set_type,&
+                                                  init_orb_basis_set
+   USE bibliography,                        ONLY: Fei2021,&
+                                                  Graml2024,&
+                                                  cite_reference
+   USE cell_types,                          ONLY: cell_type,&
+                                                  get_cell,&
+                                                  pbc,&
+                                                  scaled_to_real
+   USE cp_blacs_env,                        ONLY: cp_blacs_env_create,&
+                                                  cp_blacs_env_release,&
+                                                  cp_blacs_env_type
+   USE cp_cfm_types,                        ONLY: cp_cfm_copy_general,&
+                                                  cp_cfm_create,&
+                                                  cp_cfm_release,&
+                                                  cp_cfm_to_cfm,&
+                                                  cp_cfm_to_fm,&
+                                                  cp_cfm_type
+   USE cp_control_types,                    ONLY: dft_control_type
+   USE cp_dbcsr_api,                        ONLY: dbcsr_create,&
+                                                  dbcsr_p_type,&
+                                                  dbcsr_set,&
+                                                  dbcsr_type_symmetric
+   USE cp_dbcsr_operations,                 ONLY: copy_dbcsr_to_fm,&
+                                                  copy_fm_to_dbcsr,&
+                                                  dbcsr_allocate_matrix_set,&
+                                                  dbcsr_deallocate_matrix_set
+   USE cp_files,                            ONLY: close_file,&
+                                                  open_file
+   USE cp_fm_basic_linalg,                  ONLY: cp_fm_scale_and_add
+   USE cp_fm_struct,                        ONLY: cp_fm_struct_create,&
+                                                  cp_fm_struct_release,&
+                                                  cp_fm_struct_retain,&
+                                                  cp_fm_struct_type
+   USE cp_fm_types,                         ONLY: cp_fm_create,&
+                                                  cp_fm_get_diag,&
+                                                  cp_fm_release,&
+                                                  cp_fm_set_all,&
+                                                  cp_fm_to_fm,&
+                                                  cp_fm_type
+   USE cp_log_handling,                     ONLY: cp_get_default_logger,&
+                                                  cp_logger_type,&
+                                                  cp_to_string
+   USE cp_output_handling,                  ONLY: cp_print_key_generate_filename
+   USE dbt_api,                             ONLY: &
         dbt_clear, dbt_create, dbt_destroy, dbt_filter, dbt_iterator_blocks_left, &
         dbt_iterator_next_block, dbt_iterator_start, dbt_iterator_stop, dbt_iterator_type, &
         dbt_mp_environ_pgrid, dbt_pgrid_create, dbt_pgrid_destroy, dbt_pgrid_type, dbt_type
-   USE gw_auto_ri_generate_RI_basis,    ONLY: generate_auto_ri_basis
-   USE gw_auto_ri_types,                ONLY: auto_ri_type
-   USE gw_compute_V_and_W,              ONLY: get_V_tr_R
-   USE gw_nevanlinna,                   ONLY: nevanlinna_create_windows,&
-                                              nevanlinna_prepare_window_grid,&
-                                              nevanlinna_type,&
-                                              nevanlinna_window_grid_type
-   USE gw_ri_rs_small_cell_full_kp_q0_corr,ONLY: prepare_ri_rs_gamma_correction
-   USE gw_utils_compute_integrals,      ONLY: build_3c_integral_block
-   USE gw_utils_fm,                     ONLY: cfm_contract_ABA,&
-                                              fm_invert,&
-                                              local_complex_power
-   USE hfx_types,                       ONLY: hfx_type
-   USE input_constants,                 ONLY: &
+   USE gw_auto_ri_generate_RI_basis,        ONLY: generate_auto_ri_basis
+   USE gw_auto_ri_types,                    ONLY: auto_ri_type
+   USE gw_ri_rs_small_cell_full_kp_q0_corr, ONLY: prepare_ri_rs_gamma_correction
+   USE gw_utils_compute_V_and_W,            ONLY: get_V_tr_R
+   USE gw_utils_compute_integrals,          ONLY: build_3c_integral_block
+   USE gw_utils_fm,                         ONLY: cfm_contract_ABA,&
+                                                  fm_invert,&
+                                                  fm_pseudo_inverse_relative,&
+                                                  local_complex_power
+   USE gw_utils_nevanlinna,                 ONLY: gw_qp_summary_type,&
+                                                  nevanlinna_create_windows,&
+                                                  nevanlinna_prepare_window_grid,&
+                                                  nevanlinna_type,&
+                                                  nevanlinna_window_grid_type
+   USE hfx_types,                           ONLY: hfx_type
+   USE input_constants,                     ONLY: &
         G0W0, cohsex_qp_update, do_potential_coulomb, do_potential_short, do_potential_truncated, &
         evGW0, gw_ac_nevanlinna, ri_rpa_g0w0_crossing_newton, ri_rs_large_cell_Gamma, &
         ri_rs_non_periodic, ri_rs_small_cell_full_kp, rtp_bse_kernel_ri_ao, rtp_bse_kernel_ri_rs, &
         rtp_method_bse, rtp_method_bse_linearized, tensor_large_cell_Gamma, &
         tensor_small_cell_full_kp, tensor_static_cohsex, xc_none
-   USE input_section_types,             ONLY: section_vals_get,&
-                                              section_vals_get_subs_vals,&
-                                              section_vals_type,&
-                                              section_vals_val_get,&
-                                              section_vals_val_set
-   USE kinds,                           ONLY: default_path_length,&
-                                              default_string_length,&
-                                              dp,&
-                                              int_8
-   USE kpoint_k_r_trafo_simple,         ONLY: rs_to_kp
-   USE kpoint_types,                    ONLY: kpoint_create,&
-                                              kpoint_release,&
-                                              kpoint_type
-   USE machine,                         ONLY: m_flush,&
-                                              m_walltime
-   USE mathlib,                         ONLY: erfc_cutoff,&
-                                              gcd
-   USE message_passing,                 ONLY: mp_cart_type,&
-                                              mp_mem_avail_per_rank_GB,&
-                                              mp_mem_used_per_rank_GB,&
-                                              mp_para_env_type
-   USE mp2_gpw,                         ONLY: create_mat_munu
-   USE mp2_ri_2c,                       ONLY: RI_2c_integral_mat,&
-                                              trunc_coulomb_for_exchange
-   USE particle_methods,                ONLY: get_particle_set
-   USE particle_types,                  ONLY: particle_type
-   USE physcon,                         ONLY: angstrom,&
-                                              evolt
-   USE post_scf_bandstructure_types,    ONLY: post_scf_bandstructure_type
-   USE post_scf_bandstructure_utils,    ONLY: create_operator_kpoints,&
-                                              gw_flavour_label
-   USE qs_energy_types,                 ONLY: qs_energy_type
-   USE qs_environment_types,            ONLY: get_qs_env,&
-                                              qs_env_part_release,&
-                                              qs_environment_type
-   USE qs_integral_utils,               ONLY: basis_set_list_setup
-   USE qs_interactions,                 ONLY: init_interaction_radii_orb_basis
-   USE qs_kind_types,                   ONLY: get_qs_kind,&
-                                              qs_kind_type
-   USE qs_kpoint_operators,             ONLY: kpoint_operator_context_create,&
-                                              kpoint_operator_context_release,&
-                                              kpoint_operator_context_type,&
-                                              kpoint_operator_get,&
-                                              kpoint_operator_prepare,&
-                                              kpoint_slot_ks
-   USE qs_ks_methods,                   ONLY: qs_ks_build_kohn_sham_matrix
-   USE qs_rho_methods,                  ONLY: qs_rho_update_rho
-   USE qs_rho_types,                    ONLY: qs_rho_type
-   USE qs_tensors,                      ONLY: build_3c_integrals,&
-                                              build_3c_neighbor_lists,&
-                                              get_tensor_occupancy,&
-                                              neighbor_list_3c_destroy
-   USE qs_tensors_types,                ONLY: create_2c_tensor,&
-                                              create_3c_tensor,&
-                                              distribution_3d_create,&
-                                              distribution_3d_type,&
-                                              neighbor_list_3c_type
-   USE ri_rs_types,                     ONLY: ri_rs_env,&
-                                              ri_rs_grid_opt_type
-   USE rpa_gw,                          ONLY: continuation_pade
-   USE rpa_gw_im_time_util,             ONLY: build_ao_propagator
-   USE time_frequency_grids,            ONLY: build_minimax_time_frequency_grid
-   USE util,                            ONLY: sort
+   USE input_section_types,                 ONLY: section_vals_get,&
+                                                  section_vals_get_subs_vals,&
+                                                  section_vals_type,&
+                                                  section_vals_val_get,&
+                                                  section_vals_val_set
+   USE kinds,                               ONLY: default_path_length,&
+                                                  default_string_length,&
+                                                  dp,&
+                                                  int_8
+   USE kpoint_k_r_trafo_simple,             ONLY: rs_to_kp
+   USE kpoint_types,                        ONLY: kpoint_create,&
+                                                  kpoint_release,&
+                                                  kpoint_type
+   USE machine,                             ONLY: m_flush,&
+                                                  m_walltime
+   USE mathlib,                             ONLY: erfc_cutoff,&
+                                                  gcd
+   USE message_passing,                     ONLY: mp_cart_type,&
+                                                  mp_mem_avail_per_rank_GB,&
+                                                  mp_mem_used_per_rank_GB,&
+                                                  mp_para_env_type
+   USE mp2_gpw,                             ONLY: create_mat_munu
+   USE mp2_ri_2c,                           ONLY: RI_2c_integral_mat,&
+                                                  trunc_coulomb_for_exchange
+   USE particle_methods,                    ONLY: get_particle_set
+   USE particle_types,                      ONLY: particle_type
+   USE physcon,                             ONLY: angstrom,&
+                                                  evolt
+   USE post_scf_bandstructure_types,        ONLY: post_scf_bandstructure_type
+   USE post_scf_bandstructure_utils,        ONLY: create_operator_kpoints,&
+                                                  gw_flavour_label
+   USE qs_energy_types,                     ONLY: qs_energy_type
+   USE qs_environment_types,                ONLY: get_qs_env,&
+                                                  qs_env_part_release,&
+                                                  qs_environment_type
+   USE qs_integral_utils,                   ONLY: basis_set_list_setup
+   USE qs_interactions,                     ONLY: init_interaction_radii_orb_basis
+   USE qs_kind_types,                       ONLY: get_qs_kind,&
+                                                  qs_kind_type
+   USE qs_kpoint_operators,                 ONLY: kpoint_operator_context_create,&
+                                                  kpoint_operator_context_release,&
+                                                  kpoint_operator_context_type,&
+                                                  kpoint_operator_get,&
+                                                  kpoint_operator_prepare,&
+                                                  kpoint_slot_ks
+   USE qs_ks_methods,                       ONLY: qs_ks_build_kohn_sham_matrix
+   USE qs_rho_methods,                      ONLY: qs_rho_update_rho
+   USE qs_rho_types,                        ONLY: qs_rho_type
+   USE qs_tensors,                          ONLY: build_3c_integrals,&
+                                                  build_3c_neighbor_lists,&
+                                                  get_tensor_occupancy,&
+                                                  neighbor_list_3c_destroy
+   USE qs_tensors_types,                    ONLY: create_2c_tensor,&
+                                                  create_3c_tensor,&
+                                                  distribution_3d_create,&
+                                                  distribution_3d_type,&
+                                                  neighbor_list_3c_type
+   USE ri_rs_types,                         ONLY: gamma_corr_type,&
+                                                  ri_rs_env,&
+                                                  ri_rs_grid_opt_type
+   USE ri_rs_utils,                         ONLY: min_screening_exponent
+   USE rpa_gw,                              ONLY: continuation_pade
+   USE rpa_gw_im_time_util,                 ONLY: build_ao_propagator
+   USE time_frequency_grids,                ONLY: build_minimax_time_frequency_grid
+   USE util,                                ONLY: sort
 #include "base/base_uses.f90"
 
    IMPLICIT NONE
@@ -156,22 +162,13 @@ MODULE gw_utils
              de_init_bs_env, &
              compute_xkp, &
              analyt_conti_and_print, &
+             report_gw_level_marks, &
              add_R, &
              is_cell_in_index_to_cell, &
              rtbse_resolve_rirs_flag, &
-             G_occ_vir, &
-             gw_qp_summary_type
+             G_occ_vir
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils'
-
-!> \brief Nevanlinna diagnostics for one GW cycle. n_kpoints is the number of target k-points per spin.
-   TYPE gw_qp_summary_type
-      PRIVATE
-      INTEGER, PUBLIC                                    :: n_kpoints = 1
-      INTEGER(KIND=int_8)                               :: n_reliable = 0_int_8, n_unstable = 0_int_8, &
-                                                           n_multi = 0_int_8, n_pade = 0_int_8
-      REAL(KIND=dp)                                      :: start_time = 0.0_dp
-   END TYPE gw_qp_summary_type
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils'
 
 CONTAINS
 
@@ -180,11 +177,14 @@ CONTAINS
 !> \param qs_env ...
 !> \param bs_env Band-structure environment containing GW parameters.
 !> \param bs_sec BAND_STRUCTURE input section
+!> \param rpa_sec WF_CORRELATION%RI_RS_RPA section; when present, it holds the χ/ε keywords and
+!>        qs_env stays complete for the following SCF steps
 ! **************************************************************************************************
-   SUBROUTINE create_and_init_bs_env_for_gw(qs_env, bs_env, bs_sec)
+   SUBROUTINE create_and_init_bs_env_for_gw(qs_env, bs_env, bs_sec, rpa_sec)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(section_vals_type), POINTER                   :: bs_sec
+      TYPE(section_vals_type), OPTIONAL, POINTER         :: rpa_sec
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'create_and_init_bs_env_for_gw'
 
@@ -196,7 +196,7 @@ CONTAINS
 
       CALL get_parameters_from_qs_env(qs_env, bs_env)
 
-      CALL read_gw_input_parameters(bs_env, bs_sec)
+      CALL read_gw_input_parameters(qs_env, bs_env, bs_sec, rpa_sec)
 
       CALL print_header_and_input_parameters(bs_env)
 
@@ -267,7 +267,7 @@ CONTAINS
       ! Recommendation in case of memory issues: first perform GW calculation without calculating
       !                                          LDOS (to save memory). Then, use GW restart files
       !                                          in a subsequent calculation to calculate the LDOS
-      IF (.NOT. bs_env%do_ldos .AND. &
+      IF (.NOT. bs_env%do_ldos .AND. .NOT. PRESENT(rpa_sec) .AND. &
           bs_env%rtp_method /= rtp_method_bse .AND. &
           bs_env%rtp_method /= rtp_method_bse_linearized) THEN
          CALL qs_env_part_release(qs_env)
@@ -286,48 +286,59 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
 
-      TYPE(section_vals_type), POINTER                   :: input, rtbse_sec
-
-      NULLIFY (input, rtbse_sec)
       CALL get_qs_env(qs_env, atomic_kind_set=bs_env%ri_rs%atomic_kind_set, &
-                      cell=bs_env%ri_rs%cell, particle_set=bs_env%ri_rs%particle_set, input=input)
-      rtbse_sec => section_vals_get_subs_vals(input, "DFT%REAL_TIME_PROPAGATION%RTBSE")
-      CALL section_vals_val_get(rtbse_sec, "CUTOFF_RADIUS_W0", r_val=bs_env%ri_rs%cutoff_radius_w0)
+                      cell=bs_env%ri_rs%cell, particle_set=bs_env%ri_rs%particle_set)
 
    END SUBROUTINE get_parameters_from_qs_env
 
 ! **************************************************************************************************
 !> \brief Reads the GW input parameters.
+!> \param qs_env ...
 !> \param bs_env ...
 !> \param bs_sec BAND_STRUCTURE input section
+!> \param rpa_sec WF_CORRELATION%RI_RS_RPA section; when present, its χ/ε keywords are read
+!>        instead of those of BANDSTRUCTURE%GW
 ! **************************************************************************************************
-   SUBROUTINE read_gw_input_parameters(bs_env, bs_sec)
+   SUBROUTINE read_gw_input_parameters(qs_env, bs_env, bs_sec, rpa_sec)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(section_vals_type), POINTER                   :: bs_sec
+      TYPE(section_vals_type), OPTIONAL, POINTER         :: rpa_sec
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_gw_input_parameters'
 
       INTEGER                                            :: handle
-      LOGICAL                                            :: do_evgw0
-      TYPE(section_vals_type), POINTER                   :: auto_ri_sec, cohsex_sec, evgw0_sec, &
-                                                            grid_opt_sec, gw_sec, ri_rs_sec
+      LOGICAL                                            :: cutoff_ri_explicit, do_evgw0
+      TYPE(section_vals_type), POINTER                   :: auto_ri_sec, chi_sec, cohsex_sec, &
+                                                            evgw0_sec, grid_opt_sec, gw_sec, &
+                                                            input, ri_rs_sec, rtbse_sec
 
       CALL timeset(routineN, handle)
 
-      NULLIFY (auto_ri_sec, cohsex_sec, evgw0_sec, grid_opt_sec, gw_sec, ri_rs_sec)
+      NULLIFY (auto_ri_sec, chi_sec, cohsex_sec, evgw0_sec, grid_opt_sec, gw_sec, ri_rs_sec)
       gw_sec => section_vals_get_subs_vals(bs_sec, "GW")
-      auto_ri_sec => section_vals_get_subs_vals(gw_sec, "AUTO_RI")
+      chi_sec => gw_sec
+      IF (PRESENT(rpa_sec)) chi_sec => rpa_sec
+      auto_ri_sec => section_vals_get_subs_vals(chi_sec, "AUTO_RI")
       cohsex_sec => section_vals_get_subs_vals(gw_sec, "COHSEX")
       evgw0_sec => section_vals_get_subs_vals(gw_sec, "EVGW0")
-      ri_rs_sec => section_vals_get_subs_vals(gw_sec, "RI_RS")
+      ri_rs_sec => section_vals_get_subs_vals(chi_sec, "RI_RS")
       grid_opt_sec => section_vals_get_subs_vals(ri_rs_sec, "GRID_OPTIMIZATION")
 
-      CALL section_vals_val_get(gw_sec, "NUM_TIME_FREQ_POINTS", i_val=bs_env%num_time_freq_points)
-      CALL section_vals_val_get(gw_sec, "EPS_FILTER", r_val=bs_env%eps_filter)
-      CALL section_vals_val_get(gw_sec, "REGULARIZATION_RI", r_val=bs_env%input_regularization_RI)
-      CALL section_vals_val_get(gw_sec, "REGULARIZATION_MINIMAX", r_val=bs_env%input_regularization_minimax)
-      CALL section_vals_val_get(gw_sec, "CUTOFF_RADIUS_RI", r_val=bs_env%ri_metric%cutoff_radius)
-      CALL section_vals_val_get(gw_sec, "RI_CUTOFF_ATTENUATION", r_val=bs_env%ri_metric%omega)
+      CALL section_vals_val_get(chi_sec, "NUM_TIME_FREQ_POINTS", i_val=bs_env%num_time_freq_points)
+      CALL section_vals_val_get(chi_sec, "EPS_FILTER", r_val=bs_env%eps_filter)
+      CALL section_vals_val_get(chi_sec, "REGULARIZATION_RI", r_val=bs_env%input_regularization_RI)
+      CALL section_vals_val_get(gw_sec, "REGULARIZATION_RI_CORRECTION", &
+                                r_val=bs_env%ri_rs%gamma_corr%metric_cut)
+      CALL section_vals_val_get(chi_sec, "REGULARIZATION_MINIMAX", r_val=bs_env%input_regularization_minimax)
+      CALL section_vals_val_get(chi_sec, "CUTOFF_RADIUS_RI", r_val=bs_env%ri_metric%cutoff_radius, &
+                                explicit=cutoff_ri_explicit)
+      ! Γ-only RI-RS uses the erfc metric, whose range follows from RI_CUTOFF_ATTENUATION
+      IF (cutoff_ri_explicit .AND. bs_env%gw_implementation == ri_rs_large_cell_Gamma) THEN
+         CALL cp_warn(__LOCATION__, "CUTOFF_RADIUS_RI is ignored in Gamma-only RI-RS GW: its RI "// &
+                      "metric is erfc(omega r)/r with omega = RI_CUTOFF_ATTENUATION")
+      END IF
+      CALL section_vals_val_get(chi_sec, "RI_CUTOFF_ATTENUATION", r_val=bs_env%ri_metric%omega)
       CALL section_vals_val_get(gw_sec, "MEMORY_PER_PROC", r_val=bs_env%input_memory_per_proc_GB)
       CALL section_vals_val_get(gw_sec, "APPROX_KP_EXTRAPOL", l_val=bs_env%approx_kp_extrapol)
       CALL section_vals_val_get(gw_sec, "SIZE_LATTICE_SUM", i_val=bs_env%size_lattice_sum_V)
@@ -348,7 +359,10 @@ CONTAINS
       CALL read_rirs_grid_opt(bs_env%ri_rs, grid_opt_sec)
       CALL read_evgw0_input(bs_env, evgw0_sec, do_evgw0)
       CALL read_auto_ri_input(bs_env%auto_ri, auto_ri_sec)
-      CALL check_gw_input(bs_env, do_evgw0)
+      ! AUTO_RI depends on a subsequent RT-BSE (checked in check_gw_input)
+      CALL get_qs_env(qs_env, input=input)
+      rtbse_sec => section_vals_get_subs_vals(input, "DFT%REAL_TIME_PROPAGATION%RTBSE")
+      CALL check_gw_input(bs_env, do_evgw0, rtbse_sec, rpa_sec)
 
       CALL timestop(handle)
 
@@ -371,6 +385,7 @@ CONTAINS
 
       CALL section_vals_val_get(ri_rs_sec, "TIKHONOV", r_val=ri_rs%tikhonov)
       CALL section_vals_val_get(ri_rs_sec, "GRID_SELECT", i_val=ri_rs%grid_select)
+      CALL section_vals_val_get(ri_rs_sec, "D_LP_COMPUTATION", i_val=ri_rs%d_lP_computation)
       CALL section_vals_val_get(ri_rs_sec, "CUTOFF_RADIUS_RL_AO", r_val=ri_rs%cutoff_radius_ri_ao)
       CALL section_vals_val_get(ri_rs_sec, "CUTOFF_RADIUS_RL_W", r_val=ri_rs%cutoff_radius_v_w)
 
@@ -458,7 +473,9 @@ CONTAINS
       END IF
 
       CALL section_vals_val_get(auto_ri_sec, "RI_AO_RATIO", r_val=auto_ri%ri_ao_ratio)
-      CALL section_vals_val_get(auto_ri_sec, "OCC_EMPTY_FRONTIER_ORBITAL_WINDOW", r_val=auto_ri%occ_energy_window)
+      CALL section_vals_val_get(auto_ri_sec, "OCC_EMPTY_FRONTIER_ORBITAL_WINDOW", &
+                                r_val=auto_ri%energy_window_below_homo)
+      auto_ri%energy_window_above_lumo = auto_ri%energy_window_below_homo
 
       CALL timestop(handle)
 
@@ -468,14 +485,20 @@ CONTAINS
 !> \brief Checks compatibility among the GW input sections and assigns the GW flavour.
 !> \param bs_env ...
 !> \param do_evgw0 whether eigenvalue self-consistency is requested
+!> \param rtbse_sec REAL_TIME_PROPAGATION%RTBSE section, read when AUTO_RI precedes an RT-BSE
+!> \param rpa_sec WF_CORRELATION%RI_RS_RPA section, present for RI-RS RPA
 ! **************************************************************************************************
-   SUBROUTINE check_gw_input(bs_env, do_evgw0)
+   SUBROUTINE check_gw_input(bs_env, do_evgw0, rtbse_sec, rpa_sec)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       LOGICAL, INTENT(IN)                                :: do_evgw0
+      TYPE(section_vals_type), POINTER                   :: rtbse_sec
+      TYPE(section_vals_type), OPTIONAL, POINTER         :: rpa_sec
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'check_gw_input'
 
-      INTEGER                                            :: handle
+      INTEGER                                            :: handle, kernel_ri
+      LOGICAL                                            :: explicit, linearized
+      REAL(KIND=dp)                                      :: energy_cutoff_empty, energy_cutoff_occ
 
       CALL timeset(routineN, handle)
 
@@ -492,23 +515,33 @@ CONTAINS
       END IF
       IF (bs_env%do_gw_ri_rs) THEN
          IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
-            IF (.NOT. bs_env%ri_rs%grid_opt%enabled) THEN
-               CPABORT("Full-k RI-RS GW requires RI_RS%GRID_OPTIMIZATION")
-            END IF
-            IF (bs_env%size_lattice_sum_V < 1) THEN
+            IF (bs_env%do_gw .AND. bs_env%size_lattice_sum_V < 1) THEN
                CPABORT("GW%SIZE_LATTICE_SUM must be positive")
             END IF
          END IF
       END IF
-      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
-         IF (.NOT. (bs_env%ri_metric%omega > 0.0_dp)) THEN
-            CPABORT("RI_CUTOFF_ATTENUATION must be positive for periodic RI-RS GW")
-         END IF
+      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp .OR. &
+          bs_env%gw_implementation == ri_rs_large_cell_Gamma) THEN
          IF (.NOT. (ALL(bs_env%periodic == [1, 1, 0]) .OR. ALL(bs_env%periodic == 1))) THEN
             CPABORT("Periodic RI-RS GW requires PERIODIC XY or XYZ")
          END IF
          IF (bs_env%approx_kp_extrapol) THEN
             CPABORT("APPROX_KP_EXTRAPOL cannot be combined with RI-RS GW")
+         END IF
+      END IF
+      ! Gamma-only RI-RS GW: W = W(q = 0) plus the Gamma-point head-and-wing correction
+      ! (gw_ri_rs_large_cell_Gamma_q0_corr), so KPOINTS_W must be 1 1 1 or the input default
+      ! -1 -1 -1. No RT-BSE on top: RT-BSE is set up for non-periodic cells only, and in 3D the
+      ! head and wings enter Σ^c (gamma_corr_sigma_shifts), not W(iω = 0).
+      IF (bs_env%gw_implementation == ri_rs_large_cell_Gamma) THEN
+         IF (ANY(bs_env%nkp_grid_chi_eps_W_input /= 1) .AND. &
+             ANY(bs_env%nkp_grid_chi_eps_W_input /= -1)) THEN
+            CPABORT("Gamma-only RI-RS GW requires KPOINTS_W 1 1 1, which is its default")
+         END IF
+         IF (bs_env%rtp_method == rtp_method_bse .OR. &
+             bs_env%rtp_method == rtp_method_bse_linearized) THEN
+            CALL cp_abort(__LOCATION__, "RT-BSE on top of RI-RS GW requires a non-periodic "// &
+                          "cell (PERIODIC NONE)")
          END IF
       END IF
       IF (.NOT. do_evgw0) bs_env%evgw0_n_iter = 1
@@ -526,8 +559,56 @@ CONTAINS
             CPABORT('Periodic AUTO_RI requires RI_RS_SMALL_CELL_FULL_KP')
          END IF
          IF (.NOT. (bs_env%auto_ri%ri_ao_ratio > 0.0_dp)) CPABORT("AUTO_RI%RI_AO_RATIO must be positive")
-         IF (.NOT. (bs_env%auto_ri%occ_energy_window >= 0.0_dp)) THEN
+         IF (.NOT. (bs_env%auto_ri%energy_window_below_homo >= 0.0_dp)) THEN
             CPABORT("AUTO_RI%OCC_EMPTY_FRONTIER_ORBITAL_WINDOW must be nonnegative")
+         END IF
+         ! RT-BSE: the RI basis must also represent the empty-empty products of the BSE kernel.
+         bs_env%auto_ri%include_empty_empty_products = (bs_env%rtp_method == rtp_method_bse .OR. &
+                                                        bs_env%rtp_method == rtp_method_bse_linearized)
+         IF (bs_env%auto_ri%include_empty_empty_products) THEN
+            IF (bs_env%do_periodic) CPABORT("AUTO_RI with RT-BSE requires PERIODIC NONE")
+            ! bs_env%rtp_method is rtp_method_bse also for the linearized RT-BSE, so read the keyword.
+            CALL section_vals_val_get(rtbse_sec, "LINEARIZED_BSE_PROPAGATION", l_val=linearized)
+            IF (.NOT. linearized) THEN
+               CPABORT("AUTO_RI with RT-BSE requires RTBSE%LINEARIZED_BSE_PROPAGATION")
+            END IF
+            ! The AO-RI kernels integrate over the reference RI basis, not over the AUTO_RI functions.
+            ! AUTO_RI implies RI-RS GW, so KERNEL_RI DEFAULT resolves to RS.
+            CALL section_vals_val_get(rtbse_sec, "KERNEL_RI", i_val=kernel_ri)
+            IF (kernel_ri == rtp_bse_kernel_ri_ao) THEN
+               CPABORT("AUTO_RI with RT-BSE requires RTBSE%KERNEL_RI RS or DEFAULT")
+            END IF
+            ! The RT-BSE propagates the orbitals within ENERGY_CUTOFF_OCC below the HOMO and
+            ! ENERGY_CUTOFF_EMPTY above the LUMO, all orbitals for a non-positive cutoff. The RI
+            ! basis is optimized for the larger of the cutoff and OCC_EMPTY_FRONTIER_ORBITAL_WINDOW.
+            CALL section_vals_val_get(rtbse_sec, "ENERGY_CUTOFF_OCC", r_val=energy_cutoff_occ)
+            CALL section_vals_val_get(rtbse_sec, "ENERGY_CUTOFF_EMPTY", r_val=energy_cutoff_empty)
+            IF (energy_cutoff_occ > 0.0_dp) THEN
+               bs_env%auto_ri%energy_window_below_homo = MAX(bs_env%auto_ri%energy_window_below_homo, &
+                                                             energy_cutoff_occ)
+            ELSE
+               bs_env%auto_ri%energy_window_below_homo = HUGE(1.0_dp)
+            END IF
+            IF (energy_cutoff_empty > 0.0_dp) THEN
+               bs_env%auto_ri%energy_window_above_lumo = MAX(bs_env%auto_ri%energy_window_above_lumo, &
+                                                             energy_cutoff_empty)
+            ELSE
+               bs_env%auto_ri%energy_window_above_lumo = HUGE(1.0_dp)
+            END IF
+         END IF
+      END IF
+
+      ! Keywords of the sections shared with GW that RI-RS RPA does not use
+      IF (PRESENT(rpa_sec)) THEN
+         CALL section_vals_val_get(rpa_sec, "CUTOFF_RADIUS_RI", explicit=explicit)
+         IF (explicit) CALL cp_abort(__LOCATION__, "RI_RS_RPA: CUTOFF_RADIUS_RI is not used, "// &
+                                     "the RI metric is set by RI_CUTOFF_ATTENUATION")
+         CALL section_vals_val_get(rpa_sec, "AUTO_RI%OCC_EMPTY_FRONTIER_ORBITAL_WINDOW", explicit=explicit)
+         IF (explicit) CALL cp_abort(__LOCATION__, "RI_RS_RPA: AUTO_RI%OCC_EMPTY_FRONTIER_ORBITAL_WINDOW "// &
+                                     "is a GW keyword and cannot be set")
+         IF (bs_env%ri_rs%cutoff_radius_v_w > 0.0_dp) THEN
+            CALL cp_abort(__LOCATION__, "RI_RS_RPA: RI_RS%CUTOFF_RADIUS_RL_W is a GW keyword "// &
+                          "and must stay -1")
          END IF
       END IF
 
@@ -647,6 +728,7 @@ CONTAINS
          END IF
          IF (bs_env%do_gw_ri_rs) CALL print_gw_rirs_input(bs_env)
          IF (bs_env%do_static_cohsex) THEN
+            IF (bs_env%do_gw_ri_rs) WRITE (u, '(A)') ' '
             IF (bs_env%cohsex_flavor == cohsex_qp_update) THEN
                WRITE (u, FMT="(T2,A,T71,A10)") "static COHSEX approximation (COHSEX)", "QP_UPDATE"
             ELSE
@@ -693,8 +775,8 @@ CONTAINS
          WRITE (unit_nr, '(T2,A,T80,L1)') &
             'Input: RI-RS grid optimization activated', .TRUE.
          IF (bs_env%ri_rs%grid_opt%cutoff_atomic_cluster < 0.0_dp) THEN
-            WRITE (unit_nr, '(T2,A,T52,A29)') &
-               'Input: Atomic cluster radius', 'Automatic: 1.4 x nearest atom'
+            WRITE (unit_nr, '(T2,A,T44,A37)') &
+               'Input: Atomic cluster radius', 'Automatic: first shell, up to 8 atoms'
          ELSE
             WRITE (unit_nr, '(T2,A,T73,F6.1,A)') &
                'Input: Cutoff radius for atomic clusters', &
@@ -711,8 +793,25 @@ CONTAINS
             'Input: AUTO_RI basis optimization activated:', .TRUE.
          WRITE (unit_nr, '(T2,A,T69,F12.1)') &
             'Input: AUTO_RI number of RI functions per AO function:', bs_env%auto_ri%ri_ao_ratio
-         WRITE (unit_nr, '(T2,A,T74,F4.1,A)') &
-            'Input: AUTO_RI frontier orbital window:', bs_env%auto_ri%occ_energy_window*evolt, ' eV'
+         IF (.NOT. bs_env%auto_ri%include_empty_empty_products) THEN
+            WRITE (unit_nr, '(T2,A,T74,F4.1,A)') &
+               'Input: AUTO_RI frontier orbital window:', bs_env%auto_ri%energy_window_below_homo*evolt, ' eV'
+         ELSE
+            IF (bs_env%auto_ri%energy_window_below_homo == HUGE(1.0_dp)) THEN
+               WRITE (unit_nr, '(T2,A,T60,A)') 'Input: AUTO_RI window below HOMO (RT-BSE):', &
+                  'all occupied orbitals'
+            ELSE
+               WRITE (unit_nr, '(T2,A,T72,F6.1,A)') 'Input: AUTO_RI window below HOMO (RT-BSE):', &
+                  bs_env%auto_ri%energy_window_below_homo*evolt, ' eV'
+            END IF
+            IF (bs_env%auto_ri%energy_window_above_lumo == HUGE(1.0_dp)) THEN
+               WRITE (unit_nr, '(T2,A,T63,A)') 'Input: AUTO_RI window above LUMO (RT-BSE):', &
+                  'all empty orbitals'
+            ELSE
+               WRITE (unit_nr, '(T2,A,T72,F6.1,A)') 'Input: AUTO_RI window above LUMO (RT-BSE):', &
+                  bs_env%auto_ri%energy_window_above_lumo*evolt, ' eV'
+            END IF
+         END IF
       END IF
 
       IF (bs_env%gw_flavour == evGW0) THEN
@@ -721,7 +820,6 @@ CONTAINS
          WRITE (unit_nr, '(T2,A,F42.5,A)') 'Input: evGW0 convergence threshold', &
             bs_env%evgw0_eps_iter*evolt, ' eV'
       END IF
-      WRITE (unit_nr, '(A)') ' '
 
       CALL timestop(handle)
 
@@ -810,6 +908,34 @@ CONTAINS
    END SUBROUTINE setup_AO_and_RI_basis_set
 
 ! **************************************************************************************************
+!> \brief Length of the shortest nonzero lattice vector L = n1 a1 + n2 a2 + n3 a3 with n_i = 0 in
+!>        non-periodic directions (|n_i| <= 2 covers any reasonably reduced cell).
+!> \param cell ...
+!> \return ...
+! **************************************************************************************************
+   FUNCTION shortest_periodic_lattice_vector(cell) RESULT(l_min)
+      TYPE(cell_type), POINTER                           :: cell
+      REAL(KIND=dp)                                      :: l_min
+
+      INTEGER                                            :: n1, n2, n3, nmax(3), periodic(3)
+      REAL(KIND=dp)                                      :: vec(3)
+
+      CALL get_cell(cell=cell, periodic=periodic)
+      nmax(:) = 2*periodic(:)
+      l_min = HUGE(1.0_dp)
+      DO n1 = -nmax(1), nmax(1)
+         DO n2 = -nmax(2), nmax(2)
+            DO n3 = -nmax(3), nmax(3)
+               IF (n1 == 0 .AND. n2 == 0 .AND. n3 == 0) CYCLE
+               vec(:) = REAL(n1, dp)*cell%hmat(:, 1) + REAL(n2, dp)*cell%hmat(:, 2) + &
+                        REAL(n3, dp)*cell%hmat(:, 3)
+               l_min = MIN(l_min, NORM2(vec))
+            END DO
+         END DO
+      END DO
+   END FUNCTION shortest_periodic_lattice_vector
+
+! **************************************************************************************************
 !> \brief Sets internal GW heuristics that are not exposed as user input.
 !> \param bs_env ...
 !> \param qs_env ...
@@ -819,9 +945,12 @@ CONTAINS
       TYPE(qs_environment_type), OPTIONAL, POINTER       :: qs_env
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'set_heuristic_parameters'
+      REAL(KIND=dp), PARAMETER :: omega_ri_full_kp = 0.3_dp, omega_ri_gamma = 0.8_dp, &
+         regularization_ri_gamma = 1.0E-8_dp
 
       INTEGER                                            :: exchange_grid(3), handle, u
       LOGICAL                                            :: do_BvK_cell
+      TYPE(cell_type), POINTER                           :: cell
 
       CALL timeset(routineN, handle)
 
@@ -852,22 +981,45 @@ CONTAINS
       ! solution of largest weight Z
       IF (bs_env%ac_method == gw_ac_nevanlinna) THEN
          bs_env%nevanlinna%rcond_weights = 1.0E-10_dp
+         bs_env%nevanlinna%sigma_fit_scale = 2.0_dp
          bs_env%nevanlinna%window_min_points = 6
          bs_env%nevanlinna%window_freq_min = 10.0_dp/evolt
          bs_env%nevanlinna%window_freq_max = 100.0_dp/evolt
          bs_env%nevanlinna%window_spread = 0.05_dp/evolt
          bs_env%nevanlinna%qp_newton_max_step = 1.0_dp/evolt
          bs_env%nevanlinna%qp_maxz_radius = 1.5_dp/evolt
+         bs_env%nevanlinna%qp_wide_below = 8.0_dp/evolt
+         bs_env%nevanlinna%qp_wide_above = 5.0_dp/evolt
       END IF
 
-      ! Resolution of the identity with the truncated Coulomb metric.
-      bs_env%ri_metric%potential_type = do_potential_truncated
-      bs_env%ri_metric%filename = "t_c_g.dat"
-      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+      ! Tie rule of the RI-RS grid selection: lexicographic in the atom-relative coordinates for
+      ! periodic Gamma-only RI-RS GW, whose grids are copied to translated images; elsewhere the
+      ! first point within 1e-8 of the maximum.
+      bs_env%ri_rs%grid_opt%reproducible_ties = &
+         bs_env%gw_implementation == ri_rs_large_cell_Gamma .AND. bs_env%do_periodic
+
+      ! Operator v of the RI metric M_PQ = (P|v|Q) and of the 3-center integrals (mu nu|v|P):
+      ! erfc(omega r)/r for full-k and for periodic Gamma-only RI-RS GW, truncated Coulomb
+      ! otherwise (the truncated-Coulomb v(k) vanishes on |k| = 2 pi j/R, where the fit is unconstrained).
+      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp .OR. &
+          (bs_env%gw_implementation == ri_rs_large_cell_Gamma .AND. bs_env%do_periodic)) THEN
+         ! v(r) = erfc(omega r)/r,  v(k) = 4 pi (1 - exp(-k^2/4omega^2))/k^2. Default
+         ! attenuation 0.3 bohr^-1 for full-k RI-RS, 0.8 bohr^-1 otherwise;
+         ! cutoff_radius = range where v drops below 1e-10 (screening)
+         IF (.NOT. (bs_env%ri_metric%omega > 0.0_dp)) THEN
+            IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+               bs_env%ri_metric%omega = omega_ri_full_kp
+            ELSE
+               bs_env%ri_metric%omega = omega_ri_gamma
+            END IF
+         END IF
          bs_env%ri_metric%potential_type = do_potential_short
          CALL erfc_cutoff(1.0E-10_dp, bs_env%ri_metric%omega, bs_env%ri_metric%cutoff_radius)
          bs_env%ri_metric%filename = ""
       ELSE
+         ! v(r) = theta(R - r)/r,  v(k) = 4 pi (1 - cos kR)/k^2
+         bs_env%ri_metric%potential_type = do_potential_truncated
+         bs_env%ri_metric%filename = "t_c_g.dat"
          bs_env%ri_metric%omega = 0.0_dp
       END IF
 
@@ -878,6 +1030,11 @@ CONTAINS
       ELSE IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
          ! periodic RI-RS: relative eigenvalue cutoff when inverting the RI metric M(q)
          bs_env%regularization_RI = 1.0E-4_dp
+      ELSE IF (bs_env%gw_implementation == ri_rs_large_cell_Gamma .AND. bs_env%do_periodic .AND. &
+               .NOT. bs_env%auto_ri%enabled) THEN
+         ! periodic Gamma-only RI-RS: relative eigenvalue cut x_g of the metric pseudo-inverse
+         ! (set_metric_pseudo_inverse)
+         bs_env%regularization_RI = regularization_ri_gamma
       ELSE
          ! default case:
 
@@ -905,6 +1062,13 @@ CONTAINS
                                          rel_cutoff_trunc_coulomb_ri_x=0.5_dp, &
                                          cell_grid=exchange_grid, &
                                          do_BvK_cell=do_BvK_cell)
+
+         ! Gamma-only supercell: the lattice-summed truncated operator sum_L theta(R_c - |r + L|)/|r + L|
+         ! counts every pair separation once for R_c <= |L_min|/2, half the shortest lattice vector.
+         IF (bs_env%gw_implementation == ri_rs_large_cell_Gamma) THEN
+            CALL get_qs_env(qs_env, cell=cell)
+            bs_env%trunc_coulomb%cutoff_radius = 0.5_dp*shortest_periodic_lattice_vector(cell)
+         END IF
       ELSE
          bs_env%trunc_coulomb%potential_type = do_potential_coulomb
          bs_env%trunc_coulomb%cutoff_radius = -1.0_dp
@@ -970,6 +1134,8 @@ CONTAINS
 
       CALL set_AO_RI_basis_function_indices(qs_env, bs_env)
       CALL setup_kpoints_chi_eps_W(bs_env, bs_env%kpoints_chi_eps_W)
+      ! must precede compute_Minv_Gamma
+      CALL set_metric_pseudo_inverse(bs_env)
       IF (bs_env%gw_implementation == tensor_small_cell_full_kp .OR. &
           bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
          CALL setup_cells_3c(qs_env, bs_env)
@@ -1085,9 +1251,10 @@ CONTAINS
       TYPE(kpoint_type), POINTER                         :: kpoints_chi_eps_W
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_chi_eps_W'
+      INTEGER, PARAMETER                                 :: max_kp_batch = 4
 
-      INTEGER                                            :: handle, i_dim, n_dim, nkp, nkp_extra, &
-                                                            nkp_orig, u
+      INTEGER                                            :: handle, i_batch, i_dim, n_dim, nkp, &
+                                                            nkp_extra, nkp_orig, u
       INTEGER, DIMENSION(3)                              :: nkp_grid, nkp_grid_extra, periodic
       REAL(KIND=dp)                                      :: exp_s_p, n_dim_inv
 
@@ -1104,11 +1271,23 @@ CONTAINS
 
       periodic(1:3) = bs_env%periodic(1:3)
 
-      CPASSERT(SIZE(bs_env%nkp_grid_chi_eps_W_input) == 3)
+      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
 
-      IF (bs_env%nkp_grid_chi_eps_W_input(1) > 0 .AND. &
-          bs_env%nkp_grid_chi_eps_W_input(2) > 0 .AND. &
-          bs_env%nkp_grid_chi_eps_W_input(3) > 0) THEN
+         ! periodic RI-RS evaluates χ, ε and W on the SCF mesh
+         nkp_grid(1:3) = bs_env%kpoints_scf_desymm%nkp_grid(1:3)
+         nkp_grid_extra(1:3) = 1
+
+      ELSE IF (bs_env%gw_implementation == ri_rs_large_cell_Gamma) THEN
+
+         ! 0. Γ-only RI-RS GW: the single point q = 0 without extrapolation mesh. W is W(Γ) plus
+         !    the analytic head-and-wing integral over the whole small Brillouin zone
+         !    (gw_ri_rs_large_cell_Gamma_q0_corr).
+         nkp_grid(1:3) = 1
+         nkp_grid_extra(1:3) = 1
+
+      ELSE IF (bs_env%nkp_grid_chi_eps_W_input(1) > 0 .AND. &
+               bs_env%nkp_grid_chi_eps_W_input(2) > 0 .AND. &
+               bs_env%nkp_grid_chi_eps_W_input(3) > 0) THEN
 
          ! 1. k-point mesh for χ, ε, W from input
 
@@ -1118,6 +1297,11 @@ CONTAINS
                nkp_grid(i_dim) = 1
                nkp_grid_extra(i_dim) = 1
             CASE (1)
+               ! N = 1 puts k = 0, where V(k) diverges, into the mesh, with a negative
+               ! extrapolation weight
+               IF (bs_env%nkp_grid_chi_eps_W_input(i_dim) == 1) THEN
+                  CPABORT("KPOINTS_W needs N >= 2 along periodic directions, or the default -1 -1 -1.")
+               END IF
                nkp_grid(i_dim) = bs_env%nkp_grid_chi_eps_W_input(i_dim)
                nkp_grid_extra(i_dim) = nkp_grid(i_dim)*2
             CASE DEFAULT
@@ -1141,12 +1325,9 @@ CONTAINS
                nkp_grid_extra(i_dim) = 1
             CASE (1)
                SELECT CASE (bs_env%gw_implementation)
-               CASE (tensor_large_cell_Gamma, ri_rs_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
+               CASE (tensor_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
                   nkp_grid(i_dim) = 4
                   nkp_grid_extra(i_dim) = 6
-               CASE (ri_rs_small_cell_full_kp)
-                  nkp_grid(i_dim) = bs_env%kpoints_scf_desymm%nkp_grid(i_dim)
-                  nkp_grid_extra(i_dim) = 1
                CASE (tensor_small_cell_full_kp)
                   nkp_grid(i_dim) = bs_env%kpoints_scf_desymm%nkp_grid(i_dim)*4
                   nkp_grid_extra(i_dim) = bs_env%kpoints_scf_desymm%nkp_grid(i_dim)*8
@@ -1166,7 +1347,6 @@ CONTAINS
       nkp_orig = MAX(PRODUCT(nkp_grid)/2, 1)
       nkp_extra = PRODUCT(nkp_grid_extra)/2
       IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
-         CPASSERT(ALL(nkp_grid == bs_env%kpoints_scf_desymm%nkp_grid))
          nkp_orig = PRODUCT(nkp_grid)
          nkp_extra = 0
          CPASSERT(nkp_orig == bs_env%nkp_scf_desymm)
@@ -1206,15 +1386,21 @@ CONTAINS
 
          n_dim_inv = 1.0_dp/REAL(n_dim, KIND=dp)
 
-         ! k-point weights are chosen to automatically extrapolate the k-point mesh
-         CALL compute_wkp(kpoints_chi_eps_W%wkp(1:nkp_orig), nkp_orig, nkp_extra, n_dim_inv)
-         CALL compute_wkp(kpoints_chi_eps_W%wkp(nkp_orig + 1:nkp), &
-                          nkp_extra, nkp_orig, n_dim_inv)
+         IF (nkp_extra == 0) THEN
+            ! Gamma only: one point, weight one, for every element class of W.
+            kpoints_chi_eps_W%wkp(1:nkp_orig) = 1.0_dp/REAL(nkp_orig, KIND=dp)
+            bs_env%wkp_no_extra(1:nkp_orig) = 1.0_dp/REAL(nkp_orig, KIND=dp)
+         ELSE
+            ! k-point weights are chosen to automatically extrapolate the k-point mesh
+            CALL compute_wkp(kpoints_chi_eps_W%wkp(1:nkp_orig), nkp_orig, nkp_extra, n_dim_inv)
+            CALL compute_wkp(kpoints_chi_eps_W%wkp(nkp_orig + 1:nkp), &
+                             nkp_extra, nkp_orig, n_dim_inv)
 
-         bs_env%wkp_no_extra(1:nkp_orig) = 0.0_dp
-         bs_env%wkp_no_extra(nkp_orig + 1:nkp) = 1.0_dp/REAL(nkp_extra, KIND=dp)
+            bs_env%wkp_no_extra(1:nkp_orig) = 0.0_dp
+            bs_env%wkp_no_extra(nkp_orig + 1:nkp) = 1.0_dp/REAL(nkp_extra, KIND=dp)
+         END IF
 
-         IF (n_dim == 3) THEN
+         IF (n_dim == 3 .AND. nkp_extra > 0) THEN
             ! W_PQ(k) for an s-function P and a p-function Q diverges as 1/k at k=0
             ! (instead of 1/k^2 for P and Q both being s-functions).
             exp_s_p = 2.0_dp*n_dim_inv
@@ -1233,7 +1419,17 @@ CONTAINS
       ! heuristic parameter: how many k-points for χ, ε, and W are used simultaneously
       ! (less simultaneous k-points: less memory, but more computational effort because of
       !  recomputation of V(k))
-      bs_env%nkp_chi_eps_W_batch = 4
+      !
+      ! Largest batch size up to max_kp_batch that divides nkp_orig: a batch of
+      ! compute_V_k_by_lattice_sum must not straddle the two k-meshes, which use different
+      ! lattice-sum boxes.
+      bs_env%nkp_chi_eps_W_batch = 1
+      DO i_batch = MIN(max_kp_batch, bs_env%nkp_chi_eps_W_orig), 2, -1
+         IF (MODULO(bs_env%nkp_chi_eps_W_orig, i_batch) == 0) THEN
+            bs_env%nkp_chi_eps_W_batch = i_batch
+            EXIT
+         END IF
+      END DO
 
       bs_env%num_chi_eps_W_batches = (bs_env%nkp_chi_eps_W_orig_plus_extra - 1)/ &
                                      bs_env%nkp_chi_eps_W_batch + 1
@@ -1247,8 +1443,12 @@ CONTAINS
             WRITE (u, '(T2,A,T71,3I4)') "K-point mesh for χ, ε, W", nkp_grid
          CASE DEFAULT
             WRITE (u, FMT="(T2,1A,T71,3I4)") "K-point mesh 1 for χ, ε, W", nkp_grid(1:3)
-            WRITE (u, FMT="(T2,2A,T71,3I4)") "K-point mesh 2 for χ, ε, W ", &
-               "(for k-point extrapolation of W)", nkp_grid_extra(1:3)
+            IF (nkp_extra > 0) THEN
+               WRITE (u, FMT="(T2,2A,T71,3I4)") "K-point mesh 2 for χ, ε, W ", &
+                  "(for k-point extrapolation of W)", nkp_grid_extra(1:3)
+            ELSE
+               WRITE (u, FMT="(T2,A,T77,A)") "K-point mesh 2 for χ, ε, W", "Γ-only"
+            END IF
             WRITE (u, FMT="(T2,A,T80,L)") "Approximate the k-point extrapolation", &
                bs_env%approx_kp_extrapol
          END SELECT
@@ -1336,22 +1536,21 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'setup_cells_3c'
 
-      INTEGER :: atom_i, atom_j, atom_k, block_count, handle, i, i_cell_x, i_cell_x_max, &
-         i_cell_x_min, i_size, ikind, img, j, j_cell, j_cell_max, j_cell_y, j_cell_y_max, &
-         j_cell_y_min, j_size, k_cell, k_cell_max, k_cell_z, k_cell_z_max, k_cell_z_min, k_size, &
+      INTEGER :: atom_i, atom_j, atom_k, block_count, handle, i, i_cell_x, i_size, ikind, img, &
+         j_cell, j_cell_max, j_cell_y, j_size, k_cell, k_cell_max, k_cell_z, k_size, &
          nimage_pairs_3c, nimages_3c, nimages_3c_max, nkind, u
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: kind_of, n_other_3c_images_max
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: index_to_cell_3c_max, nblocks_3c_max
-      INTEGER, DIMENSION(3)                              :: cell_index, n_max
-      REAL(KIND=dp) :: avail_mem_per_proc_GB, cell_dist, cell_radius_3c, dij, dik, djk, eps, &
-         exp_min_ao, exp_min_RI, frobenius_norm, mem_3c_GB, mem_occ_per_proc_GB, radius_ao, &
-         radius_ao_product, radius_RI
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: exp_ao_kind, exp_RI_kind, &
-                                                            radius_ao_kind, &
-                                                            radius_ao_product_kind, radius_RI_kind
+      INTEGER, DIMENSION(3)                              :: cell_index, cell_max, cell_min, n_max
+      LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: active_cell
+      REAL(KIND=dp) :: alpha_ao, alpha_ri, avail_mem_per_proc_GB, cell_dist, cell_radius_3c, dij, &
+         dik, distance_to_cell, djk, eps, exp_min_ao, frobenius_norm, mem_3c_GB, &
+         mem_occ_per_proc_GB, radius_ao, radius_ao_product, radius_RI
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: radius_ao_kind, radius_RI_kind
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: positions
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: int_3c
-      REAL(KIND=dp), DIMENSION(3)                        :: rij, rik, rjk, vec_cell_j, vec_cell_k
-      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: exp_ao, exp_RI
+      REAL(KIND=dp), DIMENSION(3)                        :: image_scaled, rij, rik, rjk, vec_cell_j, &
+                                                            vec_cell_k
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: cell
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
@@ -1360,47 +1559,19 @@ CONTAINS
 
       CALL get_qs_env(qs_env, nkind=nkind, atomic_kind_set=atomic_kind_set, particle_set=particle_set, cell=cell)
 
-      ALLOCATE (exp_ao_kind(nkind), exp_RI_kind(nkind), radius_ao_kind(nkind), &
-                radius_ao_product_kind(nkind), radius_RI_kind(nkind))
-
-      exp_min_RI = 10.0_dp
-      exp_min_ao = 10.0_dp
-      exp_RI_kind = 10.0_dp
-      exp_AO_kind = 10.0_dp
-
+      ALLOCATE (radius_ao_kind(nkind), radius_RI_kind(nkind))
       eps = bs_env%eps_filter*bs_env%heuristic_filter_factor
-
+      exp_min_ao = 10.0_dp
       DO ikind = 1, nkind
-
-         CALL get_gto_basis_set(bs_env%basis_set_RI(ikind)%gto_basis_set, zet=exp_RI)
-         CALL get_gto_basis_set(bs_env%basis_set_ao(ikind)%gto_basis_set, zet=exp_ao)
-
-         ! we need to remove all exponents lower than a lower bound, e.g. 1E-3, because
-         ! for contracted basis sets, there might be exponents = 0 in zet
-         DO i = 1, SIZE(exp_RI, 1)
-            DO j = 1, SIZE(exp_RI, 2)
-               IF (exp_RI(i, j) < exp_min_RI .AND. exp_RI(i, j) > 1E-3_dp) exp_min_RI = exp_RI(i, j)
-               IF (exp_RI(i, j) < exp_RI_kind(ikind) .AND. exp_RI(i, j) > 1E-3_dp) THEN
-                  exp_RI_kind(ikind) = exp_RI(i, j)
-               END IF
-            END DO
-         END DO
-         DO i = 1, SIZE(exp_ao, 1)
-            DO j = 1, SIZE(exp_ao, 2)
-               IF (exp_ao(i, j) < exp_min_ao .AND. exp_ao(i, j) > 1E-3_dp) exp_min_ao = exp_ao(i, j)
-               IF (exp_ao(i, j) < exp_ao_kind(ikind) .AND. exp_ao(i, j) > 1E-3_dp) THEN
-                  exp_ao_kind(ikind) = exp_ao(i, j)
-               END IF
-            END DO
-         END DO
-         radius_ao_kind(ikind) = SQRT(-LOG(eps)/exp_ao_kind(ikind))
-         radius_ao_product_kind(ikind) = SQRT(-LOG(eps)/(2.0_dp*exp_ao_kind(ikind)))
-         radius_RI_kind(ikind) = SQRT(-LOG(eps)/exp_RI_kind(ikind))
+         alpha_ao = MIN(10.0_dp, min_screening_exponent(bs_env%basis_set_ao(ikind)%gto_basis_set%zet))
+         alpha_ri = MIN(10.0_dp, min_screening_exponent(bs_env%basis_set_RI(ikind)%gto_basis_set%zet))
+         radius_ao_kind(ikind) = SQRT(-LOG(eps)/alpha_ao)
+         radius_RI_kind(ikind) = SQRT(-LOG(eps)/alpha_ri)
+         exp_min_ao = MIN(exp_min_ao, alpha_ao)
       END DO
-
       radius_ao = SQRT(-LOG(eps)/exp_min_ao)
       radius_ao_product = SQRT(-LOG(eps)/(2.0_dp*exp_min_ao))
-      radius_RI = SQRT(-LOG(eps)/exp_min_RI)
+      radius_RI = MAXVAL(radius_RI_kind)
 
       CALL get_atomic_kind_set(atomic_kind_set=atomic_kind_set, kind_of=kind_of)
 
@@ -1411,12 +1582,8 @@ CONTAINS
 
       nimages_3c_max = 0
 
-      i_cell_x_min = 0
-      i_cell_x_max = 0
-      j_cell_y_min = 0
-      j_cell_y_max = 0
-      k_cell_z_min = 0
-      k_cell_z_max = 0
+      cell_min = 0
+      cell_max = 0
 
       DO i_cell_x = -n_max(1), n_max(1)
          DO j_cell_y = -n_max(2), n_max(2)
@@ -1428,12 +1595,8 @@ CONTAINS
 
                IF (cell_dist < cell_radius_3c) THEN
                   nimages_3c_max = nimages_3c_max + 1
-                  i_cell_x_min = MIN(i_cell_x_min, i_cell_x)
-                  i_cell_x_max = MAX(i_cell_x_max, i_cell_x)
-                  j_cell_y_min = MIN(j_cell_y_min, j_cell_y)
-                  j_cell_y_max = MAX(j_cell_y_max, j_cell_y)
-                  k_cell_z_min = MIN(k_cell_z_min, k_cell_z)
-                  k_cell_z_max = MAX(k_cell_z_max, k_cell_z)
+                  cell_min = MIN(cell_min, cell_index)
+                  cell_max = MAX(cell_max, cell_index)
                END IF
 
             END DO
@@ -1445,9 +1608,9 @@ CONTAINS
       ALLOCATE (index_to_cell_3c_max(3, nimages_3c_max))
 
       img = 0
-      DO i_cell_x = -n_max(1), n_max(1)
-         DO j_cell_y = -n_max(2), n_max(2)
-            DO k_cell_z = -n_max(3), n_max(3)
+      DO i_cell_x = cell_min(1), cell_max(1)
+         DO j_cell_y = cell_min(2), cell_max(2)
+            DO k_cell_z = cell_min(3), cell_max(3)
 
                cell_index(1:3) = [i_cell_x, j_cell_y, k_cell_z]
 
@@ -1461,6 +1624,58 @@ CONTAINS
             END DO
          END DO
       END DO
+
+      u = bs_env%unit_nr
+      IF (u > 0) THEN
+         WRITE (u, FMT="(T2,A,F52.1,A)") "Radius of atomic orbitals", radius_ao*angstrom, " Å"
+         WRITE (u, FMT="(T2,A,F55.1,A)") "Radius of RI functions", radius_RI*angstrom, " Å"
+      END IF
+
+      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+         ! A cell R occurs in a geometrically allowed (jR kS | i0) block iff
+         ! some jR is within range of i0: choosing kS = jR satisfies the other two bounds.
+         ! RI-RS also folds every grid point on its own into the cell (fractional coordinates in
+         ! [-1/2, 1/2] along the periodic directions), so a cell R is also needed when an AO image jR
+         ! reaches the cell. Distance of jR to the cell: largest excess of a fractional coordinate
+         ! beyond 1/2 times the perpendicular width of the cell (a lower bound of the true distance).
+         ALLOCATE (positions(3, bs_env%n_atom), active_cell(nimages_3c_max))
+         DO i = 1, bs_env%n_atom
+            positions(:, i) = pbc(particle_set(i)%r, cell)
+         END DO
+         !$OMP PARALLEL DO DEFAULT(NONE) SHARED(active_cell, nimages_3c_max, index_to_cell_3c_max, &
+         !$OMP    cell, positions, bs_env, kind_of, radius_ao_kind, radius_RI_kind) &
+         !$OMP PRIVATE(vec_cell_j, atom_j, atom_i, rij, image_scaled, distance_to_cell, i)
+         DO img = 1, nimages_3c_max
+            CALL scaled_to_real(vec_cell_j, REAL(index_to_cell_3c_max(:, img), dp), cell)
+            active_cell(img) = .FALSE.
+            ao_atoms: DO atom_j = 1, bs_env%n_atom
+               image_scaled = MATMUL(cell%h_inv, positions(:, atom_j) + vec_cell_j)
+               distance_to_cell = 0.0_dp
+               DO i = 1, 3
+                  IF (bs_env%periodic(i) == 0) CYCLE
+                  distance_to_cell = MAX(distance_to_cell, (ABS(image_scaled(i)) - 0.5_dp)/NORM2(cell%h_inv(i, :)))
+               END DO
+               IF (distance_to_cell <= MAX(radius_ao_kind(kind_of(atom_j)), bs_env%ri_rs%cutoff_radius_ri_ao)) THEN
+                  active_cell(img) = .TRUE.
+                  EXIT ao_atoms
+               END IF
+               DO atom_i = 1, bs_env%n_atom
+                  rij = positions(:, atom_j) - positions(:, atom_i) + vec_cell_j
+                  IF (NORM2(rij) > radius_ao_kind(kind_of(atom_j)) + radius_RI_kind(kind_of(atom_i)) &
+                      + bs_env%ri_metric%cutoff_radius) CYCLE
+                  active_cell(img) = .TRUE.
+                  EXIT ao_atoms
+               END DO
+            END DO ao_atoms
+         END DO
+         !$OMP END PARALLEL DO
+         bs_env%nimages_3c = COUNT(active_cell)
+         ALLOCATE (bs_env%index_to_cell_3c(3, bs_env%nimages_3c))
+         bs_env%index_to_cell_3c(:, :) = index_to_cell_3c_max(:, PACK([(img, img=1, nimages_3c_max)], active_cell))
+         IF (u > 0) WRITE (u, FMT="(T2,A,I47)") "Number of cells for 3c integrals", bs_env%nimages_3c
+         CALL timestop(handle)
+         RETURN
+      END IF
 
       ! get pairs of R and S which have non-zero 3c integral (μR υS | P0)
       ALLOCATE (nblocks_3c_max(nimages_3c_max, nimages_3c_max))
@@ -1477,8 +1692,8 @@ CONTAINS
                block_count = block_count + 1
                IF (MODULO(block_count, bs_env%para_env%num_pe) /= bs_env%para_env%mepos) CYCLE
 
-               CALL scaled_to_real(vec_cell_j, REAL(index_to_cell_3c_max(1:3, j_cell), kind=dp), cell)
-               CALL scaled_to_real(vec_cell_k, REAL(index_to_cell_3c_max(1:3, k_cell), kind=dp), cell)
+               CALL scaled_to_real(vec_cell_j, REAL(index_to_cell_3c_max(1:3, j_cell), KIND=dp), cell)
+               CALL scaled_to_real(vec_cell_k, REAL(index_to_cell_3c_max(1:3, k_cell), KIND=dp), cell)
 
                rij = pbc(particle_set(atom_j)%r(:), cell) - pbc(particle_set(atom_i)%r(:), cell) + vec_cell_j(:)
                rjk = pbc(particle_set(atom_k)%r(:), cell) - pbc(particle_set(atom_j)%r(:), cell) &
@@ -1492,12 +1707,6 @@ CONTAINS
                    + bs_env%ri_metric%cutoff_radius) CYCLE
                IF (dik > radius_RI_kind(kind_of(atom_i)) + radius_ao_kind(kind_of(atom_k)) &
                    + bs_env%ri_metric%cutoff_radius) CYCLE
-
-               IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
-                  ! RI-RS forms its integrals later; only geometric cell support is needed here.
-                  nblocks_3c_max(j_cell, k_cell) = nblocks_3c_max(j_cell, k_cell) + 1
-                  CYCLE
-               END IF
 
                j_size = bs_env%i_ao_end_from_atom(atom_j) - bs_env%i_ao_start_from_atom(atom_j) + 1
                k_size = bs_env%i_ao_end_from_atom(atom_k) - bs_env%i_ao_start_from_atom(atom_k) + 1
@@ -1554,9 +1763,7 @@ CONTAINS
 
       bs_env%nimages_3c = nimages_3c
       ALLOCATE (bs_env%index_to_cell_3c(3, nimages_3c))
-      ALLOCATE (bs_env%cell_to_index_3c(i_cell_x_min:i_cell_x_max, &
-                                        j_cell_y_min:j_cell_y_max, &
-                                        k_cell_z_min:k_cell_z_max))
+      ALLOCATE (bs_env%cell_to_index_3c(cell_min(1):cell_max(1), cell_min(2):cell_max(2), cell_min(3):cell_max(3)))
       bs_env%cell_to_index_3c(:, :, :) = -1
 
       ALLOCATE (bs_env%nblocks_3c(nimages_3c, nimages_3c))
@@ -1592,11 +1799,7 @@ CONTAINS
       ! careful: downconvering real to integer, 1.9 -> 1; thus add 1.0 for upconversion, 1.9 -> 2
       bs_env%group_size_tensor = MAX(INT(mem_3c_GB/avail_mem_per_proc_GB + 1.0_dp), 1)
 
-      u = bs_env%unit_nr
-
       IF (u > 0) THEN
-         WRITE (u, FMT="(T2,A,F52.1,A)") "Radius of atomic orbitals", radius_ao*angstrom, " Å"
-         WRITE (u, FMT="(T2,A,F55.1,A)") "Radius of RI functions", radius_RI*angstrom, " Å"
          WRITE (u, FMT="(T2,A,I47)") "Number of cells for 3c integrals", nimages_3c
          WRITE (u, FMT="(T2,A,I42)") "Number of cell pairs for 3c integrals", nimage_pairs_3c
          WRITE (u, '(T2,A)') ''
@@ -1622,32 +1825,17 @@ CONTAINS
 !> \param hmat ...
 !> \param cell_dist ...
 ! **************************************************************************************************
-   SUBROUTINE get_cell_dist(cell_index, hmat, cell_dist)
+   PURE SUBROUTINE get_cell_dist(cell_index, hmat, cell_dist)
 
-      INTEGER, DIMENSION(3)                              :: cell_index
-      REAL(KIND=dp)                                      :: hmat(3, 3), cell_dist
+      INTEGER, DIMENSION(3), INTENT(IN)                  :: cell_index
+      REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN)         :: hmat
+      REAL(KIND=dp), INTENT(OUT)                         :: cell_dist
 
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_cell_dist'
-
-      INTEGER                                            :: handle, i_dim
       INTEGER, DIMENSION(3)                              :: cell_index_adj
-      REAL(KIND=dp)                                      :: cell_dist_3(3)
 
-      CALL timeset(routineN, handle)
-
-      ! the distance of cells needs to be taken to adjacent neighbors, not
-      ! between the center of the cells. We thus need to rescale the cell index
-      DO i_dim = 1, 3
-         IF (cell_index(i_dim) > 0) cell_index_adj(i_dim) = cell_index(i_dim) - 1
-         IF (cell_index(i_dim) < 0) cell_index_adj(i_dim) = cell_index(i_dim) + 1
-         IF (cell_index(i_dim) == 0) cell_index_adj(i_dim) = cell_index(i_dim)
-      END DO
-
-      cell_dist_3(1:3) = MATMUL(hmat, REAL(cell_index_adj, KIND=dp))
-
-      cell_dist = NORM2(cell_dist_3)
-
-      CALL timestop(handle)
+      ! Measure from the adjacent cells by moving each nonzero index one step toward zero.
+      cell_index_adj = cell_index - MAX(-1, MIN(1, cell_index))
+      cell_dist = NORM2(MATMUL(hmat, REAL(cell_index_adj, dp)))
 
    END SUBROUTINE get_cell_dist
 
@@ -1879,6 +2067,8 @@ CONTAINS
       CALL cp_fm_struct_create(fm_struct_RI_global, context=blacs_env, nrow_global=bs_env%n_RI, &
                                ncol_global=bs_env%n_RI, para_env=para_env)
       CALL cp_fm_create(bs_env%fm_RI_RI, fm_struct_RI_global)
+      bs_env%fm_struct_RI_RI => fm_struct_RI_global
+      CALL cp_fm_struct_retain(bs_env%fm_struct_RI_RI)
       CALL cp_fm_create(bs_env%fm_chi_Gamma_freq, fm_struct_RI_global)
       CALL cp_fm_create(bs_env%fm_W_MIC_freq, fm_struct_RI_global)
       IF (bs_env%approx_kp_extrapol) THEN
@@ -1924,7 +2114,29 @@ CONTAINS
    END SUBROUTINE allocate_matrices
 
 ! **************************************************************************************************
+!> \brief Decide whether M^-1 is the relative-cut pseudo-inverse (bs_env%metric_pinv).
+!>
+!>        REGULARIZATION_RI is then the relative cut x of M^+ = U diag(1/m_i, m_i >= x m_max) U^T,
+!>        used for M^-1 everywhere, with no diagonal shift; the cut removes near-linear dependences
+!>        of the RI basis. Active for periodic Gamma-only RI-RS GW without AUTO_RI and for x > 0.
+!> \param bs_env band-structure environment
+! **************************************************************************************************
+   SUBROUTINE set_metric_pseudo_inverse(bs_env)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+
+      bs_env%metric_pinv = bs_env%gw_implementation == ri_rs_large_cell_Gamma .AND. &
+                           bs_env%do_periodic .AND. .NOT. bs_env%auto_ri%enabled .AND. &
+                           bs_env%regularization_RI > 0.0_dp
+
+   END SUBROUTINE set_metric_pseudo_inverse
+
+! **************************************************************************************************
 !> \brief Computes and stores the inverse RI metric at the Γ point.
+!>
+!>        With metric_pinv: M⁺ = Σ_{i∈K} u_i u_iᵀ/m_i, K = {i : m_i ≥ x_g m_max},
+!>        x_g = REGULARIZATION_RI. For x_g < x_c = REGULARIZATION_RI_CORRECTION, the modes
+!>        L = {i ∈ K : m_i < x_c m_max} are kept as U_L, m_L in bs_env%ri_rs%gamma_corr for the
+!>        correction's own inverse M⁺_c = M⁺ − U_L diag(1/m_L) U_Lᵀ.
 !> \param qs_env ...
 !> \param bs_env ...
 ! **************************************************************************************************
@@ -1934,28 +2146,57 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_Minv_Gamma'
 
-      INTEGER                                            :: handle
-      REAL(KIND=dp)                                      :: eigenvalue_threshold, &
+      INTEGER                                            :: handle, n_dropped
+      LOGICAL                                            :: corr_cut
+      REAL(KIND=dp)                                      :: eigenvalue_threshold, m_kept, m_max, &
                                                             metric_regularization
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :)     :: fm_M
+      TYPE(gamma_corr_type), POINTER                     :: gc
 
       CALL timeset(routineN, handle)
 
-      CALL cp_fm_create(bs_env%fm_Minv_Gamma, bs_env%fm_RI_RI%matrix_struct)
+      CALL cp_fm_create(bs_env%fm_Minv_Gamma, bs_env%fm_struct_RI_RI)
       IF (bs_env%auto_ri%enabled) THEN
          CPASSERT(bs_env%auto_ri%ready)
          CALL cp_fm_to_fm(bs_env%auto_ri%M_pq_inv, bs_env%fm_Minv_Gamma)
       ELSE
+         ! M^-1(k=0), folded into W by compute_W_MIC: bare metric here, inverted below as the
+         ! relative-cut pseudo-inverse (metric_pinv) or plainly.
          metric_regularization = 0.0_dp
          eigenvalue_threshold = 0.0_dp
-         IF (bs_env%do_gw_ri_rs) THEN
-            metric_regularization = bs_env%regularization_RI
-            eigenvalue_threshold = bs_env%eps_eigval_mat_RI
-         END IF
-         CALL RI_2c_integral_mat(qs_env, fm_M, bs_env%fm_RI_RI%matrix_struct, bs_env%n_RI, &
+         CALL RI_2c_integral_mat(qs_env, fm_M, bs_env%fm_struct_RI_RI, bs_env%n_RI, &
                                  bs_env%ri_metric, &
                                  regularization_RI=metric_regularization)
-         CALL fm_invert(fm_M(1, 1), eigenvalue_threshold, bs_env%unit_nr)
+         IF (bs_env%metric_pinv) THEN
+            ! Periodic Gamma-only RI-RS: M^+(0) = U diag(1/m_i, m_i >= x m_max) U^T of the bare
+            ! metric, x = REGULARIZATION_RI; also used for M^-1(0) inside ε (compute_MinvVsqrt_Vsqrt).
+            gc => bs_env%ri_rs%gamma_corr
+            ! the Γ-point correction needs its separate set of modes only when its cut x_c lies above x_g
+            corr_cut = bs_env%regularization_RI < gc%metric_cut
+            IF (corr_cut) THEN
+               CALL fm_pseudo_inverse_relative(fm_M(1, 1), bs_env%regularization_RI, n_dropped, &
+                                               m_kept, m_max, rel_cut_low=gc%metric_cut, &
+                                               n_low=gc%n_low, fm_U_low=gc%fm_U_low, m_low=gc%m_low)
+            ELSE
+               CALL fm_pseudo_inverse_relative(fm_M(1, 1), bs_env%regularization_RI, n_dropped, &
+                                               m_kept, m_max)
+            END IF
+            IF (bs_env%unit_nr > 0) THEN
+               WRITE (bs_env%unit_nr, '(A)') ' '
+               WRITE (bs_env%unit_nr, '(T2,A,T71,ES10.2)') &
+                  'RI metric: relative eigenvalue cut of the pseudo-inverse', bs_env%regularization_RI
+               WRITE (bs_env%unit_nr, '(T2,A,T71,I10)') 'RI metric: removed auxiliary functions', &
+                  n_dropped
+               IF (corr_cut) THEN
+                  WRITE (bs_env%unit_nr, '(T2,A,T72,ES10.2)') &
+                     'RI metric: relative eigenvalue cut of the Γ-point correction', gc%metric_cut
+                  WRITE (bs_env%unit_nr, '(T2,A,T72,I10)') &
+                     'RI metric: auxiliary functions not used by the Γ-point correction', gc%n_low
+               END IF
+            END IF
+         ELSE
+            CALL fm_invert(fm_M(1, 1), eigenvalue_threshold, bs_env%unit_nr)
+         END IF
          CALL cp_fm_to_fm(fm_M(1, 1), bs_env%fm_Minv_Gamma)
          CALL cp_fm_release(fm_M)
       END IF
@@ -2357,6 +2598,11 @@ CONTAINS
       IF (.NOT. ALLOCATED(bs_env%eigenval_HF)) THEN
          ALLOCATE (bs_env%eigenval_HF(n_ao, nkp, n_spin))
       END IF
+      IF (.NOT. ALLOCATED(bs_env%gw_unreliable)) THEN
+         ALLOCATE (bs_env%gw_unreliable(n_ao, nkp, n_spin), bs_env%gw_multi_solution(n_ao, nkp, n_spin))
+         bs_env%gw_unreliable(:, :, :) = .FALSE.
+         bs_env%gw_multi_solution(:, :, :) = .FALSE.
+      END IF
 
       SELECT CASE (bs_env%gw_flavour)
       CASE (G0W0, evGW0)
@@ -2698,7 +2944,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'check_for_restart_files'
 
       CHARACTER(LEN=9)                                   :: frmt
-      CHARACTER(len=default_path_length)                 :: f_chi, f_s_n, f_s_p, f_s_x, f_w_t, &
+      CHARACTER(LEN=default_path_length)                 :: f_chi, f_s_n, f_s_p, f_s_x, f_w_t, &
                                                             prefix, project_name, Z_lP_name
       INTEGER                                            :: handle, i_spin, i_t_or_w, ind, n_spin, &
                                                             num_time_freq_points
@@ -3508,7 +3754,9 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_time_and_frequency_minimax_grid'
+      INTEGER, PARAMETER                                 :: n_fit_pade_warn = 4
 
+      CHARACTER(LEN=512)                                 :: message
       INTEGER                                            :: handle, homo, ispin, n_mo, n_top, &
                                                             num_time_freq_points, u
       REAL(KIND=dp)                                      :: E_max, E_max_ispin, E_min, E_min_ispin, &
@@ -3565,8 +3813,9 @@ CONTAINS
                                              prefer_external_backend=.FALSE.)
 
       ! Σ^c(iτ) -> Σ^c(iω) has its own weights: for NEVANLINNA, a truncated SVD keeps the samples
-      ! of Σ^c(iω) causal; χ and W keep the regularized weights and do not depend on the
-      ! analytic continuation
+      ! of Σ^c(iω) causal, and the fit reaches up to sigma_fit_scale*E_max, as the poles of Σ^c at
+      ! ϵ_a + Ω_s lie beyond the largest KS transition; χ and W keep the regularized weights on
+      ! [E_min, E_max] and do not depend on the analytic continuation
       IF (bs_env%ac_method == gw_ac_nevanlinna) THEN
          CALL build_minimax_time_frequency_grid(num_time_freq_points, E_min, E_max, bs_env%regularization_minimax, &
                                                 bs_env%num_points_per_magnitude, bs_env%time_frequency_grid_sigma, &
@@ -3574,7 +3823,8 @@ CONTAINS
                                                 build_sine=.TRUE., time_scaling=2.0_dp, time_weight_scaling=1.0_dp, &
                                                 max_fit_error=max_error_sigma, print_warning=.FALSE., unit_nr=0, &
                                                 prefer_external_backend=.FALSE., &
-                                                rcond=bs_env%nevanlinna%rcond_weights)
+                                                rcond=bs_env%nevanlinna%rcond_weights, &
+                                                fit_energy_max=bs_env%nevanlinna%sigma_fit_scale*E_max)
       ELSE
          bs_env%time_frequency_grid_sigma = bs_env%time_frequency_grid
       END IF
@@ -3603,12 +3853,31 @@ CONTAINS
          bs_env%imag_freq_points_fit(:) = bs_env%time_frequency_grid%frequency
       END IF
 
+      ! PADE continuation with n <= n_fit_pade_warn fit points averages the Padé orders n, ..., 2
+      ! without outlier rejection, which biases Σ(ϵ); warn, do not change the fit.
+      IF (bs_env%ac_method /= gw_ac_nevanlinna .AND. bs_env%num_freq_points_fit <= n_fit_pade_warn) THEN
+         WRITE (message, '(A,I0,A)') 'Only ', bs_env%num_freq_points_fit, &
+            ' imaginary-frequency points lie below FREQ_MAX_FIT; the analytic continuation '// &
+            'then averages in very low Pade orders. Raise FREQ_MAX_FIT (e.g. 27.211 eV) or '// &
+            'NUM_TIME_FREQ_POINTS.'
+         CALL cp_warn(__LOCATION__, TRIM(message))
+      END IF
       u = bs_env%unit_nr
       IF (u > 0) THEN
          WRITE (u, '(T2,A)') ''
-         WRITE (u, '(T2,A,F50.2)') 'SCF fundamental band gap (eV)', E_min*evolt
+         IF (bs_env%do_periodic) THEN
+            WRITE (u, '(T2,A,F50.2)') 'SCF fundamental band gap (eV)', E_min*evolt
+         ELSE
+            ! smallest energy of an excitation within one spin channel; for open shells, it
+            ! differs from the HOMO-LUMO gap printed with the eigenvalues
+            WRITE (u, '(T2,A,F53.2)') 'Min. SCF eigval diff. (eV)', E_min*evolt
+         END IF
          WRITE (u, '(T2,A,F53.2)') 'Max. SCF eigval diff. (eV)', E_max*evolt
          WRITE (u, '(T2,A,F55.2)') 'E-Range for minimax grid', E_range
+         IF (bs_env%ac_method == gw_ac_nevanlinna) THEN
+            WRITE (u, '(T2,A,F37.2)') 'Max. energy of the fit Σ(iτ) -> Σ(iω) (eV)', &
+               bs_env%nevanlinna%sigma_fit_scale*E_max*evolt
+         END IF
          WRITE (u, '(T2,A,I27)') 'Number of Padé parameters for analytic continuation:', &
             bs_env%nparam_pade
          WRITE (u, '(T2,A)') ''
@@ -3733,9 +4002,9 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'analyt_conti_and_print'
       INTEGER, PARAMETER                                 :: max_pade_orders = 7
 
-      CHARACTER(len=3)                                   :: occ_vir
-      CHARACTER(len=default_path_length)                 :: fname
-      CHARACTER(len=default_string_length)               :: gw_label
+      CHARACTER(LEN=3)                                   :: occ_vir
+      CHARACTER(LEN=default_path_length)                 :: fname
+      CHARACTER(LEN=default_string_length)               :: gw_label
       INTEGER :: ac_used, first_mo, handle, i_central, i_mo, i_order, icycle, ikp_for_print, &
          iunit, n_ac_pade, n_central, n_mo, n_orders, n_ranks, n_window, nkp
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: multi_count
@@ -3814,7 +4083,9 @@ CONTAINS
                                    num_fit_points_pade=bs_env%num_freq_points_pade, &
                                    qp_start_eigenval=.TRUE., &
                                    qp_newton_max_step=bs_env%nevanlinna%qp_newton_max_step, &
-                                   qp_maxz_radius=bs_env%nevanlinna%qp_maxz_radius, qp_multi=multi_i)
+                                   qp_maxz_radius=bs_env%nevanlinna%qp_maxz_radius, qp_multi=multi_i, &
+                                   qp_wide_below=bs_env%nevanlinna%qp_wide_below, &
+                                   qp_wide_above=bs_env%nevanlinna%qp_wide_above)
             IF (multi_i) multi_count(i_mo) = 1
             IF (ac_used /= gw_ac_nevanlinna) n_ac_pade = n_ac_pade + 1
             pick_min = MIN(pick_min, ac_pick)
@@ -3831,6 +4102,10 @@ CONTAINS
                                      eigenval_G, eigenval_scf, first_mo, ispin, Sigma_c_ikp_n_qp, unstable, &
                                      multi, n_window)
          CALL propagate_unstable_marks(unstable, multi, bs_env%n_occ(ispin))
+         ! kept for the RT-BSE and LR-BSE reports; evGW0 keeps its last cycle's, as eigenval_GW does
+         bs_env%gw_unreliable(:, ikp, ispin) = unstable(:)
+         bs_env%gw_multi_solution(:, ikp, ispin) = multi(:)
+         bs_env%gw_marks_assessed = .TRUE.
 
       ELSE
 
@@ -3951,8 +4226,8 @@ CONTAINS
             " * not reliable: the fit windows disagree, or an unstable or multi-solution level "// &
             "lies between this level and the HOMO (occupied) or the LUMO (virtual)"
          IF (ANY(multi)) WRITE (iunit, "(A)") &
-            " m multi-solution level: a second quasiparticle solution carries more than a quarter "// &
-            "of the weight"
+            " m multi-solution level: a second quasiparticle solution within 1.5 eV carries more than "// &
+            "a quarter of the weight, or a solution of larger weight lies further away"
 
          CALL close_file(iunit)
 
@@ -3964,6 +4239,88 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE analyt_conti_and_print
+
+! **************************************************************************************************
+!> \brief Reports the Nevanlinna marks of the GW levels first_mo..last_mo at the first k-point for
+!>        the BSE that builds on them, and warns when the quasiparticle HOMO or LUMO of a spin is marked.
+!>
+!> A level is marked when gw_unreliable (*) or gw_multi_solution (m) is set, as the GW table of
+!> PROPERTIES%BANDSTRUCTURE%GW prints it. The frontier is taken by quasiparticle energy, as the RT-BSE
+!> takes the gap: the occupied level of largest and the virtual level of smallest eigenval_GW. A spin
+!> without occupied or virtual levels is skipped. Without Nevanlinna continuation no level is
+!> assessed, and a hint says so; a Pade continuation and the static COHSEX set no marks.
+!> \param bs_env bandstructure environment with the GW energies and their marks
+!> \param first_mo first level counted, absolute
+!> \param last_mo last level counted, absolute
+!> \param tag output tag, "BSE|" or "RTBSE|"
+!> \param window_name name of first_mo..last_mo in the output line, "active window" or "active MOs"
+!> \param consumer input section of the BSE that builds on the GW energies, named in the warning
+!> \param unit_nr output unit, positive on the I/O rank
+!> \author Maximilian Graml
+! **************************************************************************************************
+   SUBROUTINE report_gw_level_marks(bs_env, first_mo, last_mo, tag, window_name, consumer, unit_nr)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      INTEGER, INTENT(IN)                                :: first_mo, last_mo
+      CHARACTER(LEN=*), INTENT(IN)                       :: tag, window_name, consumer
+      INTEGER, INTENT(IN)                                :: unit_nr
+
+      CHARACTER(LEN=13), DIMENSION(2)                    :: marked_frontier
+      INTEGER                                            :: homo, ispin, lumo, n_levels, n_marked, &
+                                                            n_occ
+      LOGICAL                                            :: homo_marked, lumo_marked
+
+      ! Steps:
+      !   1. Without Nevanlinna continuation, hint that no level is assessed
+      !   2. Count the marked levels and name the marked frontier of each spin
+      !   3. Print the count and warn for each spin with a marked frontier
+
+      ! 1. Without Nevanlinna continuation, hint that no level is assessed
+      ! only the Nevanlinna branch of analyt_conti_and_print sets the marks
+      IF (.NOT. bs_env%gw_marks_assessed) THEN
+         CALL cp_hint(__LOCATION__, &
+                      "The GW energies that "//consumer//" builds on are not assessed for reliability: only "// &
+                      "PROPERTIES%BANDSTRUCTURE%GW%ANALYTIC_CONTINUATION NEVANLINNA marks unreliable or "// &
+                      "multi-solution levels (* or m in its table)")
+         RETURN
+      END IF
+
+      ! 2. Count the marked levels and name the marked frontier of each spin
+      n_marked = 0
+      n_levels = 0
+      marked_frontier(:) = ""
+      DO ispin = 1, bs_env%n_spin
+         n_occ = bs_env%n_occ(ispin)
+         IF (n_occ < 1 .OR. n_occ >= bs_env%n_ao) CYCLE
+         n_levels = n_levels + last_mo - first_mo + 1
+         n_marked = n_marked + COUNT(bs_env%gw_unreliable(first_mo:last_mo, 1, ispin) .OR. &
+                                     bs_env%gw_multi_solution(first_mo:last_mo, 1, ispin))
+         homo = MAXLOC(bs_env%eigenval_GW(1:n_occ, 1, ispin), 1)
+         lumo = n_occ + MINLOC(bs_env%eigenval_GW(n_occ + 1:bs_env%n_ao, 1, ispin), 1)
+         homo_marked = bs_env%gw_unreliable(homo, 1, ispin) .OR. bs_env%gw_multi_solution(homo, 1, ispin)
+         lumo_marked = bs_env%gw_unreliable(lumo, 1, ispin) .OR. bs_env%gw_multi_solution(lumo, 1, ispin)
+         IF (homo_marked .AND. lumo_marked) THEN
+            marked_frontier(ispin) = "HOMO and LUMO"
+         ELSE IF (homo_marked) THEN
+            marked_frontier(ispin) = "HOMO"
+         ELSE IF (lumo_marked) THEN
+            marked_frontier(ispin) = "LUMO"
+         END IF
+      END DO
+
+      ! 3. Print the count and warn for each spin with a marked frontier
+      IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T61,2I10)') &
+         tag//' GW levels of the '//window_name//' (marked * or m, total)', n_marked, n_levels
+      DO ispin = 1, bs_env%n_spin
+         IF (LEN_TRIM(marked_frontier(ispin)) == 0) CYCLE
+         CALL cp_warn(__LOCATION__, &
+                      "PROPERTIES%BANDSTRUCTURE%GW marks the quasiparticle "//TRIM(marked_frontier(ispin))// &
+                      " of spin "//TRIM(ADJUSTL(cp_to_string(ispin)))//" as not reliable or multi-solution "// &
+                      "(* or m in its table). "//consumer//" builds on these energies, so its lowest "// &
+                      "excitations are uncertain as well: check the convergence of the GW, for example in "// &
+                      "PROPERTIES%BANDSTRUCTURE%GW%NUM_TIME_FREQ_POINTS, before relying on them")
+      END DO
+
+   END SUBROUTINE report_gw_level_marks
 
 ! **************************************************************************************************
 !> \brief quasiparticle energies as median over Nevanlinna continuations from fit windows; each
@@ -4061,7 +4418,9 @@ CONTAINS
                                    0.0_dp, .TRUE., .FALSE., 1, e_fermi_ext=bs_env%e_fermi(ispin), &
                                    ac_method=gw_ac_nevanlinna, qp_start_eigenval=.TRUE., &
                                    qp_newton_max_step=bs_env%nevanlinna%qp_newton_max_step, &
-                                   qp_maxz_radius=bs_env%nevanlinna%qp_maxz_radius, qp_multi=multi_i, window_fit=fits(i_win))
+                                   qp_maxz_radius=bs_env%nevanlinna%qp_maxz_radius, qp_multi=multi_i, window_fit=fits(i_win), &
+                                   qp_wide_below=bs_env%nevanlinna%qp_wide_below, &
+                                   qp_wide_above=bs_env%nevanlinna%qp_wide_above)
             IF (multi_i) multi_count(i_mo) = multi_count(i_mo) + 1
          END DO
       END DO

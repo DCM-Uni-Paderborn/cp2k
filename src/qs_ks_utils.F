@@ -128,6 +128,9 @@ MODULE qs_ks_utils
                                               zero_rho_atom_integrals
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
+   USE qs_upf_inverse_forces,           ONLY: qs_upf_inverse_force
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_integrate
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom
    USE skala_gpw_functional,            ONLY: native_skala_gapw_composite_direct_ao,&
                                               native_skala_gapw_composite_reference
@@ -145,10 +148,10 @@ MODULE qs_ks_utils
    PRIVATE
 
    LOGICAL, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_ks_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_ks_utils'
 
-   PUBLIC :: low_spin_roks, sic_explicit_orbitals, calc_v_sic_rspace, check_sum_energies, print_densities, &
-             print_detailed_energy, compute_matrix_vxc, sum_up_and_integrate, &
+   PUBLIC :: low_spin_roks, sic_explicit_orbitals, calc_v_sic_rspace, check_sum_energies, &
+             print_densities, print_detailed_energy, compute_matrix_vxc, sum_up_and_integrate, &
              calculate_zmp_potential, get_embed_potential_energy
 
 CONTAINS
@@ -931,7 +934,7 @@ CONTAINS
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
 
       INTEGER                                            :: i, nelec, nelec_a, nelec_b, nforce
-      REAL(kind=dp)                                      :: ener, full_scaling, scaling
+      REAL(KIND=dp)                                      :: ener, full_scaling, scaling
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: store_forces
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mo_array
       TYPE(pw_c1d_gs_type)                               :: work_rho, work_v
@@ -1053,6 +1056,9 @@ CONTAINS
       CALL check_sum_energy(energy%total, energy%hartree_1c, "Energy from GAPW local Eh = 1 center integrals")
       CALL check_sum_energy(energy%total, energy%exc, "Exchange-correlation energy")
       CALL check_sum_energy(energy%total, energy%exc1, "Exc1 energy")
+      CALL check_sum_energy(energy%total, energy%paw_hartree, "PAW one-center Hartree energy")
+      CALL check_sum_energy(energy%total, energy%paw_xc, "PAW one-center XC energy")
+      CALL check_sum_energy(energy%total, energy%paw_core, "PAW frozen-core energy")
       CALL check_sum_energy(energy%total, energy%ex, "Ex energy")
       CALL check_sum_energy(energy%total, energy%dispersion, "Dispersion energy")
       CALL check_sum_energy(energy%total, energy%gcp, "gCP energy")
@@ -1525,7 +1531,7 @@ CONTAINS
                                                             v_sccs_rspace
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: v_rspace_embed
       TYPE(cdft_control_type), POINTER                   :: cdft_control
-      LOGICAL, INTENT(in)                                :: calculate_forces
+      LOGICAL, INTENT(IN)                                :: calculate_forces
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'sum_up_and_integrate'
 
@@ -1533,9 +1539,8 @@ CONTAINS
       INTEGER                                            :: handle, igroup, ikind, img, ispin, &
                                                             nkind, nspins
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
-      LOGICAL                                            :: do_ppl, gapw, gapw_composite_direct_ao, &
-                                                            gapw_composite_reference, gapw_xc, &
-                                                            lrigpw, rigpw, use_work_v_rspace
+      LOGICAL :: do_ppl, gapw, gapw_composite_direct_ao, gapw_composite_reference, gapw_xc, &
+         inverse_scf, lrigpw, rigpw, use_work_v_rspace
       REAL(KIND=dp)                                      :: csign, dvol, fadm
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
@@ -1552,6 +1557,7 @@ CONTAINS
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_poisson_type), POINTER                     :: poisson_env
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
+      TYPE(pw_r3d_rs_type), ALLOCATABLE                  :: inverse_potential(:)
       TYPE(pw_r3d_rs_type), POINTER                      :: v_rspace, v_rspace_used, vee
       TYPE(pw_r3d_rs_type), TARGET                       :: v_rspace_work
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
@@ -1571,8 +1577,9 @@ CONTAINS
                       input=input, &
                       pw_env=pw_env, &
                       v_hartree_rspace=v_rspace, &
-                      vee=vee)
+                      ks_env=ks_env, vee=vee)
 
+      inverse_scf = qs_upf_inverse_scf_active(ks_env)
       CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp)
       CALL pw_env_get(pw_env, poisson_env=poisson_env, auxbas_pw_pool=auxbas_pw_pool)
       gapw = dft_control%qs_control%gapw
@@ -1594,6 +1601,7 @@ CONTAINS
       END IF
 
       nspins = dft_control%nspins
+      IF (inverse_scf .AND. calculate_forces) ALLOCATE (inverse_potential(nspins))
 
       ! sum up potentials and integrate
       IF (ASSOCIATED(v_rspace_new)) THEN
@@ -1739,6 +1747,12 @@ CONTAINS
                DO ikind = 1, nkind
                   CALL para_env%sum(lri_v_int(ikind)%v_int)
                END DO
+            ELSE IF (inverse_scf) THEN
+               IF (calculate_forces) THEN
+                  CALL inverse_potential(ispin)%create(v_rspace_new(ispin)%pw_grid)
+                  CALL pw_copy(v_rspace_new(ispin), inverse_potential(ispin))
+               END IF
+             CALL qs_upf_inverse_scf_integrate(ks_env, v_rspace_new(ispin), ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin)
             ELSE
                rho_ao => my_rho(ispin, :)
                ksmat => ks_matrix(ispin, :)
@@ -1843,6 +1857,12 @@ CONTAINS
                DO ikind = 1, nkind
                   CALL para_env%sum(lri_v_int(ikind)%v_int)
                END DO
+            ELSE IF (inverse_scf) THEN
+               IF (calculate_forces) THEN
+                  CALL inverse_potential(ispin)%create(v_rspace_used%pw_grid)
+                  CALL pw_copy(v_rspace_used, inverse_potential(ispin))
+               END IF
+               CALL qs_upf_inverse_scf_integrate(ks_env, v_rspace_used, ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin)
             ELSE
                rho_ao => my_rho(ispin, :)
                ksmat => ks_matrix(ispin, :)
@@ -1856,6 +1876,13 @@ CONTAINS
             IF (use_work_v_rspace) CALL auxbas_pw_pool%give_back_pw(v_rspace_work)
          END DO
       END IF ! ASSOCIATED(v_rspace_new)
+
+      IF (ALLOCATED(inverse_potential)) THEN
+         CALL qs_upf_inverse_force(qs_env, inverse_potential)
+         DO ispin = 1, nspins
+            CALL inverse_potential(ispin)%release()
+         END DO
+      END IF
 
       ! **** LRIGPW: KS matrix from integrated potential
       IF (lrigpw) THEN
