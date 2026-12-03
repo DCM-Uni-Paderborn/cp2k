@@ -36,7 +36,7 @@ MODULE skala_torch_api
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'skala_torch_api'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'skala_torch_api'
 
    PUBLIC :: skala_torch_model_type, skala_torch_model_load, skala_torch_model_release
    PUBLIC :: skala_torch_model_get_exc, skala_torch_model_get_exc_density
@@ -46,7 +46,7 @@ MODULE skala_torch_api
    TYPE skala_torch_model_type
       PRIVATE
       INTEGER                                            :: protocol_version = -1
-      CHARACTER(len=default_string_length), ALLOCATABLE, &
+      CHARACTER(LEN=default_string_length), ALLOCATABLE, &
          DIMENSION(:)                                    :: features
       TYPE(torch_model_type)                             :: torch_model
    END TYPE skala_torch_model_type
@@ -62,7 +62,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE skala_torch_model_load(model, filename, fp64, higher_derivatives)
       TYPE(skala_torch_model_type), INTENT(INOUT)        :: model
-      CHARACTER(len=*), INTENT(IN)                       :: filename
+      CHARACTER(LEN=*), INTENT(IN)                       :: filename
       LOGICAL, INTENT(IN), OPTIONAL                      :: fp64, higher_derivatives
 
       CHARACTER(:), ALLOCATABLE                          :: features_json, protocol_string
@@ -116,10 +116,10 @@ CONTAINS
 ! **************************************************************************************************
    FUNCTION skala_torch_model_needs_feature(model, feature) RESULT(needs_feature)
       TYPE(skala_torch_model_type), INTENT(IN)           :: model
-      CHARACTER(len=*), INTENT(IN)                       :: feature
+      CHARACTER(LEN=*), INTENT(IN)                       :: feature
       LOGICAL                                            :: needs_feature
 
-      CHARACTER(len=default_string_length)               :: feature_key, model_feature
+      CHARACTER(LEN=default_string_length)               :: feature_key, model_feature
       INTEGER                                            :: i
 
       feature_key = ADJUSTL(feature)
@@ -346,8 +346,8 @@ CONTAINS
 !> \param features ...
 ! **************************************************************************************************
    SUBROUTINE parse_feature_list(features_json, features)
-      CHARACTER(len=*), INTENT(IN)                       :: features_json
-      CHARACTER(len=default_string_length), &
+      CHARACTER(LEN=*), INTENT(IN)                       :: features_json
+      CHARACTER(LEN=default_string_length), &
          ALLOCATABLE, DIMENSION(:), INTENT(OUT)          :: features
 
       INTEGER                                            :: end_pos, feature_count, i, pos, quote1, &

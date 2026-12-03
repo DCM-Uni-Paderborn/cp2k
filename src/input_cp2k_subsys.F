@@ -13,49 +13,55 @@
 ! **************************************************************************************************
 MODULE input_cp2k_subsys
 
-   USE bibliography, ONLY: Goedecker1996, &
-                           Guidon2010, &
-                           Hartwigsen1998, &
-                           Krack2005, &
-                           VandeVondele2005a, &
-                           VandeVondele2007
-   USE cell_types, ONLY: &
-      cell_sym_cubic, cell_sym_hexagonal_gamma_120, cell_sym_hexagonal_gamma_60, &
-      cell_sym_monoclinic, cell_sym_monoclinic_gamma_ab, cell_sym_none, cell_sym_orthorhombic, &
-      cell_sym_rhombohedral, cell_sym_tetragonal_ab, cell_sym_tetragonal_ac, &
-      cell_sym_tetragonal_bc, cell_sym_triclinic, use_perd_none, use_perd_x, use_perd_xy, &
-      use_perd_xyz, use_perd_xz, use_perd_y, use_perd_yz, use_perd_z
-   USE cp_output_handling, ONLY: cp_print_key_section_create, debug_print_level, &
-                                 high_print_level, medium_print_level
-   USE cp_units, ONLY: cp_unit_to_cp2k
-   USE input_constants, ONLY: canonicalize_cell_auto, canonicalize_cell_false, &
-                              canonicalize_cell_true, do_add, do_bondparm_covalent, do_bondparm_vdw, &
-                              do_cell_cif, do_cell_cp2k, do_cell_xsc, &
-                              do_cell_extxyz, do_cell_pdb, &
-                              do_conn_amb7, do_conn_g87, do_conn_g96, &
-                              do_conn_generate, do_conn_mol_set, do_conn_off, &
-                              do_conn_psf, do_conn_psf_u, do_conn_user, &
-                              do_coord_cif, do_coord_cp2k, do_coord_crd, &
-                              do_coord_g96, do_coord_off, do_coord_pdb, &
-                              do_coord_xtl, do_coord_xyz, do_remove, &
-                              do_skip_11, do_skip_12, do_skip_13, do_skip_14, &
-                              dump_pdb, gaussian
-   USE input_cp2k_colvar, ONLY: create_colvar_section
-   USE input_cp2k_mm, ONLY: create_neighbor_lists_section
-   USE input_keyword_types, ONLY: keyword_create, keyword_release, keyword_type
-   USE input_section_types, ONLY: section_add_keyword, section_add_subsection, &
-                                  section_create, section_release, section_type
-   USE input_val_types, ONLY: char_t, integer_t, lchar_t, real_t
-   USE kinds, ONLY: dp
-   USE physcon, ONLY: bohr
-   USE string_utilities, ONLY: newline, s2a
+   USE bibliography,                    ONLY: Goedecker1996,&
+                                              Guidon2010,&
+                                              Hartwigsen1998,&
+                                              Krack2005,&
+                                              VandeVondele2005a,&
+                                              VandeVondele2007
+   USE cell_types,                      ONLY: &
+        cell_sym_cubic, cell_sym_hexagonal_gamma_120, cell_sym_hexagonal_gamma_60, &
+        cell_sym_monoclinic, cell_sym_monoclinic_gamma_ab, cell_sym_none, cell_sym_orthorhombic, &
+        cell_sym_rhombohedral, cell_sym_tetragonal_ab, cell_sym_tetragonal_ac, &
+        cell_sym_tetragonal_bc, cell_sym_triclinic, use_perd_none, use_perd_x, use_perd_xy, &
+        use_perd_xyz, use_perd_xz, use_perd_y, use_perd_yz, use_perd_z
+   USE cp_output_handling,              ONLY: cp_print_key_section_create,&
+                                              debug_print_level,&
+                                              high_print_level,&
+                                              medium_print_level
+   USE cp_units,                        ONLY: cp_unit_to_cp2k
+   USE input_constants,                 ONLY: &
+        canonicalize_cell_auto, canonicalize_cell_false, canonicalize_cell_true, do_add, &
+        do_bondparm_covalent, do_bondparm_vdw, do_cell_cif, do_cell_cp2k, do_cell_extxyz, &
+        do_cell_pdb, do_cell_xsc, do_conn_amb7, do_conn_g87, do_conn_g96, do_conn_generate, &
+        do_conn_mol_set, do_conn_off, do_conn_psf, do_conn_psf_u, do_conn_user, do_coord_cif, &
+        do_coord_cp2k, do_coord_crd, do_coord_g96, do_coord_off, do_coord_pdb, do_coord_xtl, &
+        do_coord_xyz, do_remove, do_skip_11, do_skip_12, do_skip_13, do_skip_14, dump_pdb, gaussian
+   USE input_cp2k_colvar,               ONLY: create_colvar_section
+   USE input_cp2k_mm,                   ONLY: create_neighbor_lists_section
+   USE input_keyword_types,             ONLY: keyword_create,&
+                                              keyword_release,&
+                                              keyword_type
+   USE input_section_types,             ONLY: section_add_keyword,&
+                                              section_add_subsection,&
+                                              section_create,&
+                                              section_release,&
+                                              section_type
+   USE input_val_types,                 ONLY: char_t,&
+                                              integer_t,&
+                                              lchar_t,&
+                                              real_t
+   USE kinds,                           ONLY: dp
+   USE physcon,                         ONLY: bohr
+   USE string_utilities,                ONLY: newline,&
+                                              s2a
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_subsys'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_subsys'
 
    PUBLIC :: create_subsys_section, &
              create_cell_section, &
@@ -763,24 +769,42 @@ CONTAINS
       TYPE(keyword_type), POINTER                        :: keyword
 
       CPASSERT(.NOT. ASSOCIATED(section))
-      CALL section_create(section, __LOCATION__, name="velocity", &
-                          description="The velocities for simple systems or "// &
-                          "the centroid mode in PI runs, xyz format by default", &
-                          n_keywords=1, n_subsections=0, repeats=.FALSE.)
+      CALL section_create(section, __LOCATION__, name="VELOCITY", &
+                          description="The initial velocities for simple systems in MD runs "// &
+                          "or the centroid mode in PI runs. This section does not set up any "// &
+                          "constant velocity of particle motion throughout the run. For MD "// &
+                          "runs, if velocities are read from this section then the option "// &
+                          "MOTION/MD/INITIALIZATION_METHOD will not be active; however, all "// &
+                          "velocities read from this section are still adjusted to match the "// &
+                          "MOTION/CONSTRAINT/FIXED_ATOM control (by resetting fixed components "// &
+                          "to 0 if any) and the MOTION/MD/THERMAL_REGION/FORCE_RESCALING "// &
+                          "switch (if thermal regions are used).", &
+                          n_keywords=2, n_subsections=0, repeats=.FALSE.)
       NULLIFY (keyword)
-      CALL keyword_create(keyword, __LOCATION__, name="PINT_UNIT", &
-                          description="Specify the units of measurement for the velocities "// &
-                          "(currently works only for the path integral code). "// &
-                          "All available CP2K units can be used.", &
-                          usage="PINT_UNIT angstrom*au_t^-1", &
+      CALL keyword_create(keyword, __LOCATION__, name="UNIT", &
+                          description="Specify the units of measurement for the velocities. "// &
+                          "Formerly named PINT_UNIT that works only for the path integral code, "// &
+                          "this keyword is now renamed UNIT to generalize to conventional MD, "// &
+                          "retaining the old name as an alias for compatibility."//newline//newline// &
+                          "All available CP2K units can be used; the default is atomic unit "// &
+                          "[bohr\*au_t^-1], which is about 1/137.036-th of the speed of light "// &
+                          "or $2.18769 \times 10^6$ [m\*s^-1]. The kinetic energy $K_i$ "// &
+                          "in [hartree] of an atom $i$ with mass $m_i$ in atomic mass units "// &
+                          "[amu] (or just [u]) and velocity $v_i$ can be obtained from "// &
+                          "$K_i = \frac{1}{2}f_u\,m_i\,v_i^2$ with $f_u = 1822.888$ as the "// &
+                          "conversion factor from [u] to [a.u.]. All relevant conversion "// &
+                          "factors can be printed in full precision in the top of the CP2K "// &
+                          "output by setting the GLOBAL/PRINT/PHYSCON keyword to ON.", &
+                          variants=["PINT_UNIT"], &
+                          usage="UNIT angstrom*au_t^-1", &
                           default_c_val="bohr*au_t^-1")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="_DEFAULT_KEYWORD_", &
                           description="The atomic velocities in the format: "// &
-                          "$ v_x \ v_y \ v_z$ "// &
-                          "The same order as for the atomic coordinates is assumed.", &
+                          "$ v_x \ v_y \ v_z$. No need to specify kind or index; "// &
+                          "the same order as for the atomic coordinates is assumed.", &
                           repeats=.TRUE., usage="{Real} {Real} {Real}", &
                           type_of_var=real_t, n_var=3)
       CALL section_add_keyword(section, keyword)
@@ -802,13 +826,22 @@ CONTAINS
       CALL section_create(section, __LOCATION__, name="shell_velocity", &
                           description="The velocities of shells for shell-model potentials, "// &
                           "in xyz format  ", &
-                          n_keywords=1, n_subsections=0, repeats=.FALSE.)
+                          n_keywords=2, n_subsections=0, repeats=.FALSE.)
       NULLIFY (keyword)
 
+      CALL keyword_create(keyword, __LOCATION__, name="UNIT", &
+                          description="Specify the units of measurement for the velocities. "// &
+                          "All available CP2K units can be used; the default is atomic unit "// &
+                          "[bohr\*au_t^-1], which is about 1/137.036-th of the speed of light "// &
+                          "or $2.18769 \times 10^6$ [m\*s^-1].", &
+                          usage="UNIT angstrom*au_t^-1", &
+                          default_c_val="bohr*au_t^-1")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="_DEFAULT_KEYWORD_", &
                           description="The shell particle velocities in the format: "// &
-                          "$v_x \ v_y \ v_z$ "// &
-                          "The same order as for the shell particle coordinates is assumed.", &
+                          "$v_x \ v_y \ v_z$. No need to specify kind or index; "// &
+                          "the same order as for the shell particle coordinates is assumed.", &
                           repeats=.TRUE., usage="{Real} {Real} {Real}", &
                           type_of_var=real_t, n_var=3)
       CALL section_add_keyword(section, keyword)
@@ -830,13 +863,22 @@ CONTAINS
       CALL section_create(section, __LOCATION__, name="core_velocity", &
                           description="The velocities of cores for shell-model potentials, "// &
                           "in xyz format  ", &
-                          n_keywords=1, n_subsections=0, repeats=.FALSE.)
+                          n_keywords=2, n_subsections=0, repeats=.FALSE.)
       NULLIFY (keyword)
 
+      CALL keyword_create(keyword, __LOCATION__, name="UNIT", &
+                          description="Specify the units of measurement for the velocities. "// &
+                          "All available CP2K units can be used; the default is atomic unit "// &
+                          "[bohr\*au_t^-1], which is about 1/137.036-th of the speed of light "// &
+                          "or $2.18769 \times 10^6$ [m\*s^-1].", &
+                          usage="UNIT angstrom*au_t^-1", &
+                          default_c_val="bohr*au_t^-1")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="_DEFAULT_KEYWORD_", &
                           description="The core particle velocities in the format: "// &
-                          "$v_x \ v_y \ v_z$ "// &
-                          "The same order as for the core particle coordinates is assumed.", &
+                          "$v_x \ v_y \ v_z$. No need to specify kind or index; "// &
+                          "the same order as for the core particle coordinates is assumed.", &
                           repeats=.TRUE., usage="{Real} {Real} {Real}", &
                           type_of_var=real_t, n_var=3)
       CALL section_add_keyword(section, keyword)
@@ -1971,10 +2013,10 @@ CONTAINS
       TYPE(section_type), POINTER                        :: section
 
       TYPE(keyword_type), POINTER                        :: keyword
-      TYPE(section_type), POINTER                        :: subsection, subsubsection
+      TYPE(section_type), POINTER                        :: subsection
 
       CPASSERT(.NOT. ASSOCIATED(section))
-      NULLIFY (keyword, subsection, subsubsection)
+      NULLIFY (keyword, subsection)
       CALL section_create(section, __LOCATION__, name="FRAGMENTS", &
                           description="Specify the fragments of a full system.", &
                           n_keywords=1, n_subsections=0, repeats=.FALSE.)
