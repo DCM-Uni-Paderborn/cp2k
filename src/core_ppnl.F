@@ -59,7 +59,7 @@ MODULE core_ppnl
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'core_ppnl'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'core_ppnl'
 
    PUBLIC :: build_core_ppnl
 
@@ -135,20 +135,20 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(1)                        :: rprjc, zetc
       REAL(KIND=dp), DIMENSION(3)                        :: fa, fb, rab, rac, rbc
       REAL(KIND=dp), DIMENSION(3, 3)                     :: pv_thread
-      TYPE(gto_basis_set_type), POINTER                  :: orb_basis_set
-      TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set
-      TYPE(gth_potential_type), POINTER                  :: gth_potential
-      TYPE(gth_potential_p_type), DIMENSION(:), POINTER  :: gpotential
-      TYPE(clist_type), POINTER                          :: clist
-      TYPE(alist_type), POINTER                          :: alist_ac, alist_bc
-      REAL(KIND=dp), DIMENSION(SIZE(particle_set))       :: at_thread
-      REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: achint, acint, alkint, bchint, bcint, &
-                                                            blkint
+      REAL(KIND=dp), DIMENSION(:), POINTER               :: a_nl, alpha_ppnl, hprj, set_radius_a
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: cprj, h_block, l_block_x, l_block_y, &
                                                             l_block_z, p_block, r_2block, &
                                                             r_3block, rpgfa, sphi_a, vprj_ppnl, &
                                                             wprj_ppnl, zeta
-      REAL(KIND=dp), DIMENSION(:), POINTER               :: a_nl, alpha_ppnl, hprj, set_radius_a
+      REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: achint, acint, alkint, bchint, bcint, &
+                                                            blkint
+      TYPE(alist_type), POINTER                          :: alist_ac, alist_bc
+      TYPE(clist_type), POINTER                          :: clist
+      TYPE(gth_potential_p_type), DIMENSION(:), POINTER  :: gpotential
+      TYPE(gth_potential_type), POINTER                  :: gth_potential
+      TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set
+      TYPE(gto_basis_set_type), POINTER                  :: orb_basis_set
+      REAL(KIND=dp), DIMENSION(SIZE(particle_set))       :: at_thread
       REAL(KIND=dp), DIMENSION(3, SIZE(particle_set))    :: force_thread
       TYPE(sap_int_type), DIMENSION(:), POINTER          :: sap_int
       TYPE(sgp_potential_p_type), DIMENSION(:), POINTER  :: spotential
@@ -369,6 +369,8 @@ CONTAINS
                IF (nprjc == 0) CYCLE
                do_upf = ALLOCATED(spotential(kkind)%sgp_potential%upf_data)
                IF (do_upf) THEN
+                  ! USPP D0 is assembled with the full projector-mediated AO pattern.
+                  IF (spotential(kkind)%sgp_potential%upf_data%is_ultrasoft) CYCLE
                   upf => spotential(kkind)%sgp_potential%upf_projectors
                   nppnl = upf%nproj
                ELSE
@@ -537,7 +539,7 @@ CONTAINS
 !$OMP PARALLEL &
 !$OMP DEFAULT (NONE) &
 !$OMP SHARED  (do_kp, basis_set, matrix_h, matrix_l, cell_to_index,&
-!$OMP          sab_orb, matrix_p, sap_int, nkind, eps_ppnl, force, &
+!$OMP          sab_orb, matrix_p, sap_int, nkind, eps_ppnl, force, spotential, &
 !$OMP          doat, do_dR, deltaR, maxder, nder, &
 !$OMP          locks, virial, use_virial, calculate_forces, do_soc, natom) &
 !$OMP PRIVATE (ikind, jkind, iatom, jatom, cell_b, rab, &
@@ -622,6 +624,11 @@ CONTAINS
 !$             hash = INT(MOD(iatom8, INT(nlock, int_8)) + 1)
 
                DO kkind = 1, nkind
+                  IF (ASSOCIATED(spotential(kkind)%sgp_potential)) THEN
+                     IF (ALLOCATED(spotential(kkind)%sgp_potential%upf_data)) THEN
+                        IF (spotential(kkind)%sgp_potential%upf_data%is_ultrasoft) CYCLE
+                     END IF
+                  END IF
                   iac = ikind + nkind*(kkind - 1)
                   ibc = jkind + nkind*(kkind - 1)
                   IF (.NOT. ASSOCIATED(sap_int(iac)%alist)) CYCLE

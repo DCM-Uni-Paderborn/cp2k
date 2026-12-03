@@ -81,14 +81,15 @@ MODULE qs_scf_output
    USE qs_scf_types,                    ONLY: ot_method_nr,&
                                               qs_scf_env_type,&
                                               special_diag_method_nr
-   USE scf_control_types,               ONLY: scf_control_type
+   USE scf_control_types,               ONLY: has_fixed_ot_virtuals,&
+                                              scf_control_type
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_scf_output'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_scf_output'
 
    PUBLIC :: qs_scf_loop_info, &
              qs_scf_print_summary, &
@@ -203,9 +204,8 @@ CONTAINS
                                                             nspin, numo
       INTEGER, DIMENSION(2)                              :: kp_range, nmos_occ
       INTEGER, DIMENSION(:), POINTER                     :: mo_index_range
-      LOGICAL                                            :: do_kpoints, do_printout, print_eigvals, &
-                                                            print_eigvecs, print_mo_info, &
-                                                            print_occup, print_occup_stats
+      LOGICAL :: do_kpoints, do_printout, print_eigvals, print_eigvecs, print_mo_info, &
+         print_occup, print_occup_stats, scf_virtuals
       REAL(KIND=dp)                                      :: flexible_electron_count, maxocc, n_el_f, &
                                                             occup_stats_occ_threshold
       REAL(KIND=dp), DIMENSION(:), POINTER               :: mo_eigenvalues, umo_eigenvalues
@@ -266,6 +266,7 @@ CONTAINS
       END IF
 
       do_printout = .TRUE.
+      scf_virtuals = has_fixed_ot_virtuals(scf_control, dft_control%smear)
       nspin = dft_control%nspins
       nmos_occ = 0
 
@@ -323,7 +324,7 @@ CONTAINS
          NULLIFY (fm_struct_tmp, mo_coeff, mo_coeff_deriv, mo_eigenvalues, &
                   mo_set, umo_coeff, umo_eigenvalues, umo_set)
 
-         CALL get_qs_env(qs_env, matrix_ks=ks, matrix_s=s, mos=mos)
+         CALL get_qs_env(qs_env, matrix_ks=ks, matrix_metric=s, mos=mos)
          CPASSERT(ASSOCIATED(ks))
          CPASSERT(ASSOCIATED(s))
          CPASSERT(ASSOCIATED(mos))
@@ -366,20 +367,20 @@ CONTAINS
                   END IF
 
                   ! Update the eigenvalues of the occupied orbitals
-                  CALL calculate_subspace_eigenvalues(orbitals=mo_coeff, &
-                                                      ks_matrix=matrix_ks, &
-                                                      evals_arg=mo_eigenvalues, &
-                                                      co_rotate_dbcsr=mo_coeff_deriv)
-                  CALL set_mo_occupation(mo_set=mo_set)
+                  IF (.NOT. scf_virtuals) THEN
+                     CALL calculate_subspace_eigenvalues(orbitals=mo_coeff, &
+                                                         ks_matrix=matrix_ks, &
+                                                         evals_arg=mo_eigenvalues, &
+                                                         co_rotate_dbcsr=mo_coeff_deriv)
+                     CALL set_mo_occupation(mo_set=mo_set)
+                  END IF
 
                   ! Retrieve the index of the last MO for which a printout is requested
                   mo_index_range => section_get_ivals(dft_section, "PRINT%MO%MO_INDEX_RANGE")
                   CPASSERT(ASSOCIATED(mo_index_range))
-                  IF (mo_index_range(2) < 0) THEN
-                     numo = nao - homo
-                  ELSE
-                     numo = MIN(mo_index_range(2) - homo, nao - homo)
-                  END IF
+                  numo = nao
+                  IF (mo_index_range(2) >= 0) numo = MIN(mo_index_range(2), nao)
+                  numo = numo - MERGE(nmo, homo, scf_virtuals)
 
                   ! Calculate the unoccupied MO set (umo_set) with OT if needed
                   IF (numo > 0) THEN
@@ -603,7 +604,7 @@ CONTAINS
                END IF
                IF (scf_env%raw_map_delta_valid) THEN
                   WRITE (UNIT=output_unit, FMT="(T4,A,ES11.3,A,ES11.3)") &
-                     "ADIIS metrics: step_norm=", scf_env%step_norm, &
+                     "SCF metrics: step_norm=", scf_env%step_norm, &
                      " raw_map_delta=", scf_env%raw_map_delta
                END IF
 
@@ -646,7 +647,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_scf_print_scf_summary'
 
       INTEGER                                            :: bc, handle, ispin, psolver
-      REAL(kind=dp)                                      :: e_extrapolated, exc1_energy, exc_energy, &
+      REAL(KIND=dp)                                      :: e_extrapolated, exc1_energy, exc_energy, &
                                                             implicit_ps_ehartree, tot1_h, tot1_s
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_r
       TYPE(pw_env_type), POINTER                         :: pw_env
@@ -1048,7 +1049,7 @@ CONTAINS
             IF (scf_env%method == special_diag_method_nr) THEN
                CALL calculate_orthonormality(orthonormality, mos)
             ELSE
-               CALL get_qs_env(qs_env=qs_env, matrix_s_kp=matrix_s)
+               CALL get_qs_env(qs_env=qs_env, matrix_metric_kp=matrix_s)
                CALL calculate_orthonormality(orthonormality, mos, matrix_s(1, 1)%matrix)
             END IF
             iw = cp_print_key_unit_nr(logger, scf_section, "PRINT%MO_ORTHONORMALITY", &

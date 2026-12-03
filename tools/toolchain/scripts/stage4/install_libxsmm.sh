@@ -6,8 +6,8 @@
 [ "${BASH_SOURCE[0]}" ] && SCRIPT_NAME="${BASH_SOURCE[0]}" || SCRIPT_NAME=$0
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_NAME")/.." && pwd -P)"
 
-libxsmm_ver="5fdf801"
-libxsmm_sha256="567d0519d24eca37e9033f00626a130fc03ed06d381bbe6feca5b5014f98ee68"
+libxsmm_ver="2ad15df"
+libxsmm_sha256="05414627b6a0cea115d78b43f501d804da93839e058ff643fa539f97fdefb419"
 source "${SCRIPT_DIR}"/common_vars.sh
 source "${SCRIPT_DIR}"/tool_kit.sh
 source "${SCRIPT_DIR}"/signal_trap.sh
@@ -44,7 +44,8 @@ EOF
       [ -d libxsmm-${libxsmm_ver} ] && rm -rf libxsmm-${libxsmm_ver}
       tar -xzf libxsmm-${libxsmm_ver}.tar.gz
       cd libxsmm-${libxsmm_ver}
-      mkdir build && cd build
+      # Not "build": the source has a file BUILD, and macOS file names ignore case.
+      mkdir build-cp2k && cd build-cp2k
       cmake \
         -DCMAKE_INSTALL_PREFIX="${pkg_install_dir}" \
         -DCMAKE_INSTALL_LIBDIR="lib" \
