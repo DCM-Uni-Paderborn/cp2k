@@ -47,6 +47,7 @@ MODULE rt_propagation
    USE input_constants,                 ONLY: do_admm_basis_projection,&
                                               do_admm_exch_scaling_none,&
                                               do_admm_purify_none,&
+                                              do_loc_none,&
                                               real_time_propagation,&
                                               use_restart_wfn,&
                                               use_rt_restart,&
@@ -114,7 +115,7 @@ MODULE rt_propagation
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'rt_propagation'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'rt_propagation'
 
    PUBLIC :: rt_prop_setup
 
@@ -379,17 +380,17 @@ CONTAINS
       TYPE(force_env_type), POINTER                      :: force_env
       TYPE(global_environment_type), POINTER             :: globenv
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'run_propagation'
-      CHARACTER(len=17), DIMENSION(9), PARAMETER :: loc_print_keys = ["MOLECULAR_DIPOLES", &
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'run_propagation'
+      CHARACTER(LEN=17), DIMENSION(9), PARAMETER :: loc_print_keys = ["MOLECULAR_DIPOLES", &
          "TOTAL_DIPOLE     ", "WANNIER_CENTERS  ", "WANNIER_SPREADS  ", "WANNIER_CUBES    ", &
          "MOLECULAR_STATES ", "MOLECULAR_MOMENTS", "LOCALIZED_MOMENTS", "WANNIER_STATES   "]
 
       INTEGER                                            :: aspc_order, handle, i_iter, i_step, &
-                                                            ikey, max_iter, max_steps, &
+                                                            ikey, loc_method, max_iter, max_steps, &
                                                             output_unit, unit_nr
-      LOGICAL                                            :: explicit, loc_print, moments_read, &
-                                                            should_stop
-      REAL(Kind=dp)                                      :: eps_ener, time_iter_start, &
+      LOGICAL                                            :: explicit, loc_print, magnetic, &
+                                                            moments_read, should_stop, vel_reprs
+      REAL(KIND=dp)                                      :: eps_ener, time_iter_start, &
                                                             time_iter_stop, used_time
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: rho_new
@@ -450,6 +451,18 @@ CONTAINS
                       "LIST_UNOCCUPIED are ignored). The localized properties (Wannier centers and "// &
                       "spreads, dipoles, moments) can deviate strongly from those of the time-dependent "// &
                       "density, compare e.g. LOCALIZE%PRINT%TOTAL_DIPOLE with DFT%PRINT%MOMENTS.")
+         ! Operators that couple the real and imaginary parts need a unitary localization of
+         ! the complex MOs, which is not implemented
+         print_key => section_vals_get_subs_vals(loc_print_section, "LOCALIZED_MOMENTS")
+         CALL section_vals_get(print_key, explicit=explicit)
+         CALL section_vals_val_get(print_key, "MAGNETIC", l_val=magnetic)
+         CALL section_vals_val_get(print_key, "VEL_REPRS", l_val=vel_reprs)
+         CALL section_vals_val_get(input, "DFT%LOCALIZE%METHOD", i_val=loc_method)
+         IF (explicit .AND. (magnetic .OR. vel_reprs) .AND. loc_method /= do_loc_none) THEN
+            CALL cp_abort(__LOCATION__, "LOCALIZE%PRINT%LOCALIZED_MOMENTS with MAGNETIC or "// &
+                          "VEL_REPRS is not implemented along RTP with a localization method: "// &
+                          "the localization of the complex propagated MOs is not implemented")
+         END IF
       END IF
 
       ! Add the zero iteration moments to the moment trace
@@ -542,7 +555,7 @@ CONTAINS
       TYPE(qs_environment_type), OPTIONAL, POINTER       :: qs_env
       TYPE(force_env_type), POINTER                      :: force_env
 
-      CHARACTER(len=default_path_length)                 :: file_name
+      CHARACTER(LEN=default_path_length)                 :: file_name
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tmp_vals
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -670,7 +683,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE rt_init_complex_quantities(qs_env, imag_p, imag_ks, imag_h)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      LOGICAL, INTENT(in)                                :: imag_p, imag_ks, imag_h
+      LOGICAL, INTENT(IN)                                :: imag_p, imag_ks, imag_h
 
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
@@ -713,7 +726,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
       INTEGER                                            :: k, nspin, output_unit
-      REAL(kind=dp), DIMENSION(3)                        :: reference_point
+      REAL(KIND=dp), DIMENSION(3)                        :: reference_point
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_s, rho_old
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -757,11 +770,11 @@ CONTAINS
       ! Allocate the moments trace and output start moments
       CALL get_rtp(rtp, rho_old=rho_old)
       nspin = SIZE(rho_old)/2
-      ALLOCATE (rtp%moments(SIZE(rho_old)/2, 3, rtp%nsteps + 1), source=CMPLX(0.0, 0.0, kind=dp))
+      ALLOCATE (rtp%moments(SIZE(rho_old)/2, 3, rtp%nsteps + 1), source=CMPLX(0.0, 0.0, KIND=dp))
       NULLIFY (rtp%times)
       ALLOCATE (rtp%times(rtp%nsteps + 1))
       NULLIFY (rtp%fields)
-      ALLOCATE (rtp%fields(3, rtp%nsteps + 1), source=CMPLX(0.0, 0.0, kind=dp))
+      ALLOCATE (rtp%fields(3, rtp%nsteps + 1), source=CMPLX(0.0, 0.0, KIND=dp))
 
    END SUBROUTINE rt_init_local_moments
 

@@ -105,8 +105,8 @@ MODULE qs_loc_methods
                                               loc_coeff_index,&
                                               qs_loc_env_type
    USE qs_localization_methods,         ONLY: &
-        approx_l1_norm_sd, cardoso_souloumiac, cardoso_souloumiac_pipek, crazy_rotations, &
-        direct_mini, jacobi_cg_edf_ls, jacobi_rotations, rotate_orbitals, scdm_qrfact, zij_matrix
+        approx_l1_norm_sd, cardoso_souloumiac, crazy_rotations, direct_mini, jacobi_cg_edf_ls, &
+        jacobi_rotations, rotate_orbitals, scdm_qrfact, zij_matrix
    USE qs_matrix_pools,                 ONLY: mpools_get
    USE qs_moments,                      ONLY: build_local_moment_matrix
    USE qs_subsys_types,                 ONLY: qs_subsys_get,&
@@ -120,7 +120,7 @@ MODULE qs_loc_methods
 
 ! *** Global parameters ***
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_loc_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_loc_methods'
 
 ! *** Public ***
    PUBLIC :: qs_print_cubes, centers_spreads_berry, centers_second_moments_loc, &
@@ -178,7 +178,7 @@ CONTAINS
       INTEGER, INTENT(IN), OPTIONAL                      :: nextra, nmo
       TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: vectors_2, guess_mos
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'optimize_loc_berry'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'optimize_loc_berry'
 
       INTEGER                                            :: handle, idim1, idim2, max_iter, nao, &
                                                             nmoloc, out_each, output_unit, sweeps
@@ -361,14 +361,13 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: ispin
       TYPE(section_vals_type), POINTER                   :: print_loc_section
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'optimize_loc_pipek'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'optimize_loc_pipek'
 
-      INTEGER                                            :: handle, iatom, idim1, idim2, isgf, ldz, &
-                                                            max_iter, nao, natom, ncol, nmoloc, &
-                                                            out_each, output_unit, sweeps
+      INTEGER                                            :: handle, iatom, isgf, ldz, max_iter, nao, &
+                                                            natom, ncol, nmoloc, out_each, &
+                                                            output_unit, sweeps
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_sgf, last_sgf, nsgf
       REAL(dp)                                           :: eps
-      TYPE(cp_cfm_type), POINTER                         :: complex_vectors, my_zij_cfm_set(:, :)
       TYPE(cp_fm_pool_type), POINTER                     :: ao_ao_fm_pool
       TYPE(cp_fm_type)                                   :: opvec
       TYPE(cp_fm_type), POINTER                          :: ov_fm
@@ -453,29 +452,7 @@ CONTAINS
       CASE (do_loc_direct)
          CPABORT("Direct and Pipek not implemented.")
       CASE (do_loc_cs)
-         ALLOCATE (my_zij_cfm_set(SIZE(zij_fm_set, 1), SIZE(zij_fm_set, 2)))
-         DO idim1 = 1, SIZE(zij_fm_set, 1)
-            DO idim2 = 1, SIZE(zij_fm_set, 2)
-               CALL cp_cfm_create(my_zij_cfm_set(idim1, idim2), zij_fm_set(idim1, idim2)%matrix_struct)
-               CALL cp_fm_to_cfm(msourcer=zij_fm_set(idim1, idim2), mtarget=my_zij_cfm_set(idim1, idim2))
-            END DO
-         END DO
-         ALLOCATE (complex_vectors)
-         CALL cp_cfm_create(complex_vectors, vectors%matrix_struct)
-         CALL cp_fm_to_cfm(msourcer=vectors, mtarget=complex_vectors)
-
-         CALL cardoso_souloumiac_pipek(my_zij_cfm_set, complex_vectors, sweeps, max_iter, eps, out_each)
-
-         CALL cp_cfm_to_fm(complex_vectors, mtargetr=vectors)
-         CALL cp_cfm_release(complex_vectors)
-         DEALLOCATE (complex_vectors)
-         DO idim1 = 1, SIZE(my_zij_cfm_set, 1)
-            DO idim2 = 1, SIZE(my_zij_cfm_set, 2)
-               CALL cp_cfm_release(my_zij_cfm_set(idim1, idim2))
-            END DO
-         END DO
-         DEALLOCATE (my_zij_cfm_set)
-
+         CPABORT("Cardoso-Souloumiac and Pipek not implemented.")
       CASE (do_loc_none)
          IF (output_unit > 0) WRITE (output_unit, '(A,I6,A)') " No MOS localization applied "
       CASE DEFAULT
@@ -658,7 +635,7 @@ CONTAINS
       TYPE(cp_cfm_p_type), INTENT(INOUT), OPTIONAL       :: c_zij(:, :)
       LOGICAL, INTENT(IN), OPTIONAL                      :: only_initial_out
 
-      CHARACTER(len=default_path_length)                 :: file_tmp, iter
+      CHARACTER(LEN=default_path_length)                 :: file_tmp, iter
       COMPLEX(KIND=dp)                                   :: z
       INTEGER                                            :: idir, istate, jdir, nstates, &
                                                             output_unit, unit_out_s
@@ -792,7 +769,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: ispin
       TYPE(section_vals_type), POINTER                   :: print_loc_section
 
-      CHARACTER(len=default_path_length)                 :: file_tmp, iter
+      CHARACTER(LEN=default_path_length)                 :: file_tmp, iter
       INTEGER                                            :: iatom, istate, natom, nstate, unit_out_s
       INTEGER, DIMENSION(:), POINTER                     :: atom_of_state
       REAL(dp)                                           :: r(3)
@@ -895,7 +872,7 @@ CONTAINS
       INTEGER, OPTIONAL                                  :: state0
       CHARACTER(LEN=default_string_length), OPTIONAL     :: file_position
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_print_cubes'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_print_cubes'
       CHARACTER, DIMENSION(3), PARAMETER                 :: labels = ['x', 'y', 'z']
 
       CHARACTER                                          :: label
@@ -1113,7 +1090,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: init_traj
       REAL(KIND=dp), INTENT(IN)                          :: unit_conv
 
-      CHARACTER(len=default_string_length)               :: iter, remark1, remark2, title
+      CHARACTER(LEN=default_string_length)               :: iter, remark1, remark2, title
       INTEGER                                            :: i, iskip, natom, ntot, outformat
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(atomic_kind_type), POINTER                    :: atomic_kind
@@ -1196,7 +1173,7 @@ CONTAINS
       INTEGER, PARAMETER                                 :: norder = 2
       LOGICAL, PARAMETER :: debug_this_subroutine = .FALSE.
 
-      CHARACTER(len=default_path_length)                 :: file_tmp
+      CHARACTER(LEN=default_path_length)                 :: file_tmp
       INTEGER                                            :: icoeff, imoment, istate, ncol_global, &
                                                             nm, nmoloc, nrow_global, output_unit, &
                                                             output_unit_sm
@@ -1342,7 +1319,7 @@ CONTAINS
       INTEGER, PARAMETER                                 :: taylor_order = 1
       LOGICAL, PARAMETER :: debug_this_subroutine = .FALSE.
 
-      CHARACTER(len=default_path_length)                 :: file_tmp
+      CHARACTER(LEN=default_path_length)                 :: file_tmp
       COMPLEX(KIND=dp)                                   :: z
       INTEGER                                            :: icoeff, icov, imoment, istate, &
                                                             ncol_global, nm, nmoloc, norder, &

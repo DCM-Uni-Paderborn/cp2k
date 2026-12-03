@@ -17,7 +17,7 @@
 !> \par History
 !>      11.2026 created
 ! **************************************************************************************************
-MODULE gw_nevanlinna
+MODULE gw_utils_nevanlinna
    USE double_double,                   ONLY: &
         zdd, zdd_abs2, zdd_add, zdd_conjg, zdd_div, zdd_i, zdd_mul, zdd_one, zdd_sub, zdd_to_dp, &
         zdd_type, zdd_zero
@@ -30,7 +30,7 @@ MODULE gw_nevanlinna
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'gw_nevanlinna'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils_nevanlinna'
 
    ! imaginary shifts delta*max|Sigma| tried in turn until the samples admit an interpolant
    REAL(KIND=dp), DIMENSION(9), PARAMETER :: nevanlinna_deltas = [0.0_dp, 1.0E-14_dp, 1.0E-12_dp, &
@@ -50,6 +50,9 @@ MODULE gw_nevanlinna
       ! relative SVD cutoff of the least-squares minimax weights of Σ^c(iτ) -> Σ^c(iω); the
       ! truncated SVD keeps Σ^c(iω) causal, which the Nevanlinna interpolant requires
       REAL(KIND=dp)                                      :: rcond_weights = 0.0_dp
+      ! the weights of Σ^c(iτ) -> Σ^c(iω) are fitted up to sigma_fit_scale times the largest KS
+      ! transition energy: the poles of Σ^c at ϵ_a + Ω_s reach beyond it
+      REAL(KIND=dp)                                      :: sigma_fit_scale = 0.0_dp
       ! fit windows: the lowest k >= window_min_points imaginary frequencies, with the highest one
       ! in [window_freq_min, window_freq_max]; the quasiparticle energy is the median over windows
       INTEGER                                            :: window_min_points = 0
@@ -61,6 +64,10 @@ MODULE gw_nevanlinna
       ! solution of largest weight Z within qp_maxz_radius of the Newton solution
       REAL(KIND=dp)                                      :: qp_newton_max_step = 0.0_dp, &
                                                             qp_maxz_radius = 0.0_dp
+      ! a level is also marked multi-solution if a solution of larger weight Z exists in
+      ! [min(ϵ_DFT, ϵ_Newton) - qp_wide_below, max(ϵ_DFT, ϵ_Newton) + qp_wide_above]
+      REAL(KIND=dp)                                      :: qp_wide_below = 0.0_dp, &
+                                                            qp_wide_above = 0.0_dp
    END TYPE gw_nevanlinna_env_type
 
 ! **************************************************************************************************
@@ -109,7 +116,7 @@ CONTAINS
       COMPLEX(KIND=dp), DIMENSION(:), INTENT(IN)         :: x, y
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: pick_min
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'nevanlinna_create'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'nevanlinna_create'
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: xx, yy
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: pick, pick_vec
@@ -550,4 +557,4 @@ CONTAINS
 
    END SUBROUTINE sort_by_imag
 
-END MODULE gw_nevanlinna
+END MODULE gw_utils_nevanlinna

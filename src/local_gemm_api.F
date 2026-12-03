@@ -33,9 +33,9 @@ MODULE local_gemm_api
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'local_gemm_api'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'local_gemm_api'
 
-   PUBLIC :: local_gemm_ctxt_type, &
+   PUBLIC :: local_gemm_ctxt_type, local_gemm_pool_type, &
              local_gemm_set_library
 
    INTEGER, PARAMETER, PUBLIC :: &
@@ -56,7 +56,54 @@ MODULE local_gemm_api
       GENERIC :: gemm => gemm_d, gemm_z
    END TYPE
 
+   ! One independent context per concurrent caller on this rank's chosen device.
+   TYPE local_gemm_pool_type
+      TYPE(local_gemm_ctxt_type), ALLOCATABLE :: worker(:)
+      INTEGER, PRIVATE :: backend = -1
+   CONTAINS
+      PROCEDURE :: prepare => local_gemm_pool_prepare
+      PROCEDURE :: release => local_gemm_pool_release
+   END TYPE
+
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Prepare GPU-capable contexts before entering an OpenMP region.
+!> \param pool caller-owned contexts
+!> \param nworkers maximum simultaneous users
+! **************************************************************************************************
+   SUBROUTINE local_gemm_pool_prepare(pool, nworkers)
+      CLASS(local_gemm_pool_type), INTENT(INOUT)         :: pool
+      INTEGER, INTENT(IN)                                :: nworkers
+
+      INTEGER                                            :: j
+
+      IF (ALLOCATED(pool%worker)) THEN
+         IF (pool%backend == do_dgemm .AND. SIZE(pool%worker) >= nworkers) RETURN
+         CALL pool%release()
+      END IF
+      ALLOCATE (pool%worker(nworkers))
+      DO j = 1, nworkers
+         CALL pool%worker(j)%create(LOCAL_GEMM_PU_GPU, timing=.FALSE.)
+      END DO
+      pool%backend = do_dgemm
+   END SUBROUTINE local_gemm_pool_prepare
+
+! **************************************************************************************************
+!> \brief Release contexts after all workers have finished.
+!> \param pool caller-owned contexts
+! **************************************************************************************************
+   SUBROUTINE local_gemm_pool_release(pool)
+      CLASS(local_gemm_pool_type), INTENT(INOUT)         :: pool
+
+      INTEGER                                            :: j
+
+      IF (.NOT. ALLOCATED(pool%worker)) RETURN
+      DO j = 1, SIZE(pool%worker)
+         CALL pool%worker(j)%destroy()
+      END DO
+      DEALLOCATE (pool%worker)
+   END SUBROUTINE local_gemm_pool_release
 
    #:for scalar, prefix in [('REAL', 'd'), ('COMPLEX', 'z')]
 ! **************************************************************************************************
@@ -80,16 +127,16 @@ CONTAINS
       SUBROUTINE local_${prefix}$gemm(opA, opB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, ctx)
          CHARACTER, INTENT(IN)                              :: opA, opB
          INTEGER, INTENT(IN)                                :: m, n, k, lda, ldb, ldc
-         ${scalar}$ (KIND=dp), INTENT(IN)                    :: alpha, beta
-         ${scalar}$ (KIND=dp), INTENT(IN), TARGET            :: A(lda, *), B(ldb, *)
-         ${scalar}$ (KIND=dp), INTENT(INOUT), TARGET         :: C(ldc, *)
-         CLASS(local_gemm_ctxt_type), INTENT(INOUT)        :: ctx
+         ${scalar}$(KIND=dp), INTENT(IN)                    :: alpha, beta
+         ${scalar}$(KIND=dp), INTENT(IN), TARGET            :: A(lda, *), B(ldb, *)
+         ${scalar}$(KIND=dp), INTENT(INOUT), TARGET         :: C(ldc, *)
+         CLASS(local_gemm_ctxt_type), INTENT(INOUT)         :: ctx
 
          INTEGER                                            :: handle
 #if defined(__SPLA) && defined(__OFFLOAD_GEMM)
          INTEGER                                            :: spla_error
 #endif
-         CHARACTER(LEN=*), PARAMETER :: routineN = 'local_gemm'
+         CHARACTER(LEN=*), PARAMETER                        :: routineN = 'local_gemm'
 
          IF (m == 0 .OR. n == 0) RETURN
          IF (ctx%timing) CALL timeset(routineN, handle)

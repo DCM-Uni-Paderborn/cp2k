@@ -302,6 +302,8 @@ MODULE input_constants
                                                do_method_pw = 19, &
                                                do_method_xtb = 20
 
+   INTEGER, PARAMETER, PUBLIC               :: uspp_method_direct = 0, uspp_method_inverse = 1, uspp_method_inverse_1c = 2
+
    INTEGER, PARAMETER, PUBLIC               :: do_multipole_section_on = 0, &
                                                do_multipole_section_off = 1
 
@@ -1037,6 +1039,18 @@ MODULE input_constants
    INTEGER, PARAMETER, PUBLIC               :: rtp_bse_kernel_ri_default = 0, &
                                                rtp_bse_kernel_ri_rs = 1, &
                                                rtp_bse_kernel_ri_ao = 2
+
+   ! header of RTBSE%KERNEL, the method of the linearized RT-BSE kernel
+   INTEGER, PARAMETER, PUBLIC               :: rtp_bse_header_bse = 1, &
+                                               rtp_bse_header_rpa = 2, &
+                                               rtp_bse_header_tdhf = 3, &
+                                               rtp_bse_header_ipa = 4
+
+   ! RTBSE%KERNEL%SCREENING, the interaction of the exchange kernel
+   INTEGER, PARAMETER, PUBLIC               :: rtp_bse_screening_screened = 1, &
+                                               rtp_bse_screening_bare = 2, &
+                                               rtp_bse_screening_alpha = 3, &
+                                               rtp_bse_screening_none = 4
 
    ! how to solve polarizable force fields
    INTEGER, PARAMETER, PUBLIC               :: do_fist_pol_none = 1, &

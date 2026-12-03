@@ -12,6 +12,9 @@
 ! **************************************************************************************************
 MODULE gw_ri_rs_small_cell_full_kp_lattice
    USE basis_set_types,                 ONLY: gto_basis_set_type
+   USE cell_types,                      ONLY: cell_type,&
+                                              pbc,&
+                                              real_to_scaled
    USE cp_blacs_env,                    ONLY: cp_blacs_env_type
    USE cp_cfm_types,                    ONLY: cp_cfm_get_info,&
                                               cp_cfm_type
@@ -66,7 +69,7 @@ MODULE gw_ri_rs_small_cell_full_kp_lattice
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'gw_ri_rs_small_cell_full_kp_lattice'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'gw_ri_rs_small_cell_full_kp_lattice'
 
    PUBLIC :: assemble_AA_contraction, &
              block_range, &
@@ -76,13 +79,13 @@ MODULE gw_ri_rs_small_cell_full_kp_lattice
              gamma_auxiliary_charges, &
              grid_pair_indices, &
              grid_pair_gemm_panel, &
-             grid_pair_upper_multiply, &
              grid_pair_shift, &
              grid_pair_stencil_weight, &
              image_weight, &
              owned_mo_coefficients, &
              real_bytes, &
              ri_2c_lattice_to_kp, &
+             ri_function_bloch_phases, &
              ri_metric_head_zero
 
    ! Bytes per stored real and complex number.
@@ -154,55 +157,26 @@ CONTAINS
 !> \param first first column of the panel
 !> \param width number of columns
 !> \param left A
-!> \param right B; the caller supplies a Hermitian product
+!> \param right rows first, ..., first+width-1 of B; the caller supplies a Hermitian product
+!> \param ld_right leading dimension of right
 !> \param panel ...
 ! **************************************************************************************************
-   SUBROUTINE grid_pair_gemm_panel(n, ninner, first, width, left, right, panel)
+   SUBROUTINE grid_pair_gemm_panel(n, ninner, first, width, left, right, ld_right, panel)
       INTEGER, INTENT(IN)                                :: n, ninner, first, width
-      COMPLEX(KIND=dp), INTENT(IN)                       :: left(n, ninner), right(n, ninner)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: left(n, ninner)
+      INTEGER, INTENT(IN)                                :: ld_right
+      COMPLEX(KIND=dp), INTENT(IN)                       :: right(ld_right, ninner)
       COMPLEX(KIND=dp), INTENT(OUT)                      :: panel(n, width)
 
       INTEGER                                            :: col, row
 
       CALL zgemm('N', 'C', first + width - 1, width, ninner, z_one, left, n, &
-                 right(first, 1), n, z_zero, panel, n)
+                 right, ld_right, z_zero, panel, n)
       DO col = 1, width
          row = first + col - 1
          panel(row, col) = CMPLX(REAL(panel(row, col), dp), 0.0_dp, dp)
       END DO
    END SUBROUTINE grid_pair_gemm_panel
-
-! **************************************************************************************************
-!> \brief Y=U Z with U=triu(H,1)+diag(H)/2, so that H=U+U^H.
-!> Hermitian projections reconstruct the adjoint after contraction, saving the lower multiply.
-!> \param n grid points
-!> \param nrhs right-hand sides
-!> \param pairs packed upper triangle of H
-!> \param Z dense right-hand sides
-!> \param Y result
-!> \param panel reusable thread-local workspace
-! **************************************************************************************************
-   SUBROUTINE grid_pair_upper_multiply(n, nrhs, pairs, Z, Y, panel)
-      INTEGER, INTENT(IN)                                :: n, nrhs
-      COMPLEX(KIND=dp), INTENT(IN)                       :: pairs(:), Z(n, nrhs)
-      COMPLEX(KIND=dp), INTENT(OUT) :: Y(n, nrhs), panel(n, MIN(grid_pair_panel_cols, n))
-
-      INTEGER                                            :: col, first, j, offset, width
-
-      CPASSERT(SIZE(pairs, KIND=int_8) == INT(n, int_8)*(n + 1)/2)
-      Y = z_zero
-      DO first = 1, n, grid_pair_panel_cols
-         width = MIN(grid_pair_panel_cols, n - first + 1)
-         DO col = 1, width
-            j = first + col - 1
-            offset = INT(INT(j, int_8)*INT(j - 1, int_8)/2_int_8)
-            panel(1:j - 1, col) = pairs(offset + 1:offset + j - 1)
-            panel(j, col) = CMPLX(0.5_dp*REAL(pairs(offset + j), dp), 0.0_dp, dp)
-            panel(j + 1:first + width - 1, col) = z_zero
-         END DO
-         CALL zgemm('N', 'N', first + width - 1, nrhs, width, z_one, panel, n, Z(first, 1), n, z_one, Y, n)
-      END DO
-   END SUBROUTINE grid_pair_upper_multiply
 
 ! **************************************************************************************************
 !> \brief Finite-supercell image weight, averaged over equidistant pair centers.
@@ -738,6 +712,52 @@ CONTAINS
       CPASSERT(first == SIZE(charge))
 
    END SUBROUTINE gamma_auxiliary_charges
+
+! **************************************************************************************************
+!> \brief Bloch phases exp(i q.τ_A(P)) of the atom A(P) of every RI function P at the given q points.
+!> τ_A is the atom position folded into the cell as in the neighbour lists, so that a coefficient vector c_P
+!> multiplied by the phase describes the function Σ_P c_P Σ_R exp(i q.(R + τ_A(P))) φ_P(r - R - τ_A(P)), which does
+!> not change when an atom is moved by a lattice vector, in the convention I_PQ(q) = Σ_R exp(i q.R) I_PQ(R) of
+!> ri_2c_lattice_to_kp.
+!> \param qs_env ...
+!> \param bs_env RI functions per atom: those of AUTO_RI if enabled, of the RI basis otherwise
+!> \param qpoints q in reciprocal fractional coordinates, indexed (direction, q)
+!> \param bloch_phases exp(i q.τ_A(P)), indexed (P, q)
+! **************************************************************************************************
+   SUBROUTINE ri_function_bloch_phases(qs_env, bs_env, qpoints, bloch_phases)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :)
+      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: bloch_phases(:, :)
+
+      INTEGER                                            :: i_RI, iatom, iq
+      INTEGER, ALLOCATABLE                               :: sizes(:)
+      REAL(KIND=dp)                                      :: fractional(3)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(particle_type), POINTER                       :: particles(:)
+      TYPE(qs_kind_type), POINTER                        :: qs_kinds(:)
+
+      CALL get_qs_env(qs_env, cell=cell, particle_set=particles, qs_kind_set=qs_kinds)
+      ALLOCATE (sizes(bs_env%n_atom))
+      IF (bs_env%auto_ri%enabled) THEN
+         sizes(:) = bs_env%auto_ri%sizes_opt_RI
+      ELSE
+         CALL get_particle_set(particles, qs_kinds, nsgf=sizes, basis=bs_env%basis_set_RI)
+      END IF
+      CPASSERT(SUM(sizes) == bs_env%n_RI)
+      ALLOCATE (bloch_phases(bs_env%n_RI, SIZE(qpoints, 2)))
+      i_RI = 0
+      DO iatom = 1, bs_env%n_atom
+         CALL real_to_scaled(fractional, pbc(particles(iatom)%r, cell), cell)
+         DO iq = 1, SIZE(qpoints, 2)
+            bloch_phases(i_RI + 1:i_RI + sizes(iatom), iq) = &
+               EXP(CMPLX(0.0_dp, twopi*DOT_PRODUCT(qpoints(:, iq), fractional), dp))
+         END DO
+         i_RI = i_RI + sizes(iatom)
+      END DO
+      DEALLOCATE (sizes)
+
+   END SUBROUTINE ri_function_bloch_phases
 
 ! **************************************************************************************************
 !> \brief Return the contiguous part of 1..n owned by one rank of a block distribution.
