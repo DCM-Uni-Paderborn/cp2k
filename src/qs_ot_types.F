@@ -48,6 +48,7 @@ MODULE qs_ot_types
    USE input_section_types,             ONLY: section_vals_type,&
                                               section_vals_val_get
    USE kinds,                           ONLY: dp
+   USE local_gemm_api,                  ONLY: local_gemm_pool_type
    USE message_passing,                 ONLY: mp_para_env_release,&
                                               mp_para_env_type
    USE preconditioner_types,            ONLY: preconditioner_type
@@ -146,12 +147,16 @@ MODULE qs_ot_types
       LOGICAL                   :: has_kpoint_context = .FALSE.
       LOGICAL                   :: state_allocated = .FALSE.
       LOGICAL                   :: has_complex_kpoint_state = .FALSE.
+      ! Joint fixed-occupation search, including the requested zero-occupation orbitals.
+      LOGICAL                   :: optimize_virtuals = .FALSE.
 
       ! first part of the variables, for occupied subspace invariant optimisation
 
       ! add a preconditioner matrix. should be symmetric and positive definite
       ! the type of this matrix might change in the future
       TYPE(preconditioner_type), POINTER :: preconditioner => NULL()
+      ! Only the first local channel owns the worker contexts for the whole batch.
+      TYPE(local_gemm_pool_type) :: preconditioner_gemm
 
       ! these will/might change during iterations
 
@@ -298,7 +303,7 @@ MODULE qs_ot_types
       REAL(KIND=dp), POINTER, DIMENSION(:, :) :: ener_h_x => NULL()
    END TYPE qs_ot_type
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_ot_types'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_ot_types'
 
 CONTAINS
 
@@ -729,12 +734,14 @@ CONTAINS
 !> \param fm_struct_ref ...
 !> \param ortho_k ...
 !> \param energy_dimension number of auxiliary energy variables, defaults to the orbital count
+!> \param optimize_virtuals include zero-occupation orbitals in the common OT search
 ! **************************************************************************************************
-   SUBROUTINE qs_ot_allocate(qs_ot_env, matrix_s, fm_struct_ref, ortho_k, energy_dimension)
+   SUBROUTINE qs_ot_allocate(qs_ot_env, matrix_s, fm_struct_ref, ortho_k, energy_dimension, optimize_virtuals)
       TYPE(qs_ot_type)                                   :: qs_ot_env
       TYPE(dbcsr_type), POINTER                          :: matrix_s
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_ref
       INTEGER, OPTIONAL                                  :: ortho_k, energy_dimension
+      LOGICAL, INTENT(IN), OPTIONAL                      :: optimize_virtuals
 
       INTEGER                                            :: i, k, m_diis, my_energy_dimension, &
                                                             my_ortho_k, n, ncoef, nhistory
@@ -744,6 +751,12 @@ CONTAINS
       CALL cite_reference(VandeVondele2003)
 
       CPASSERT(.NOT. qs_ot_env%state_allocated)
+      qs_ot_env%optimize_virtuals = .FALSE.
+      IF (PRESENT(optimize_virtuals)) qs_ot_env%optimize_virtuals = optimize_virtuals
+      IF (qs_ot_env%optimize_virtuals) THEN
+         CPASSERT(qs_ot_env%settings%ks .AND. qs_ot_env%settings%do_rotation)
+         CPASSERT(.NOT. qs_ot_env%settings%do_ener)
+      END IF
       qs_ot_env%has_complex_kpoint_state = .FALSE.
       NULLIFY (qs_ot_env%preconditioner)
       NULLIFY (qs_ot_env%matrix_psc0)
@@ -777,7 +790,7 @@ CONTAINS
 
       SELECT CASE (qs_ot_env%settings%ot_method)
       CASE ("SD")
-         ! nothing
+         qs_ot_env%use_dx = qs_ot_env%optimize_virtuals
       CASE ("CG", "LBFG")
          qs_ot_env%use_gx_old = .TRUE.
          qs_ot_env%use_dx = .TRUE.
@@ -906,7 +919,7 @@ CONTAINS
       CALL cp_dbcsr_m_by_n_from_row_template(qs_ot_env%matrix_gx, template=matrix_s, n=k, &
                                              sym=dbcsr_type_no_symmetry)
 
-      IF (qs_ot_env%settings%occupation_preconditioner) THEN
+      IF (qs_ot_env%settings%occupation_preconditioner .OR. qs_ot_env%optimize_virtuals) THEN
          CALL dbcsr_init_p(qs_ot_env%matrix_preconditioned_gx)
          CALL cp_dbcsr_m_by_n_from_row_template(qs_ot_env%matrix_preconditioned_gx, &
                                                 template=matrix_s, n=k, &
@@ -1108,7 +1121,7 @@ CONTAINS
          CALL cp_dbcsr_m_by_n_from_template(qs_ot_env%rot_mat_gx, template=matrix_s, m=k, n=k, &
                                             sym=dbcsr_type_no_symmetry)
 
-         IF (qs_ot_env%settings%occupation_preconditioner) THEN
+         IF (qs_ot_env%settings%occupation_preconditioner .AND. .NOT. qs_ot_env%optimize_virtuals) THEN
             CALL dbcsr_init_p(qs_ot_env%rot_mat_response_gx)
             CALL cp_dbcsr_m_by_n_from_template(qs_ot_env%rot_mat_response_gx, &
                                                template=matrix_s, m=k, n=k, &
@@ -1198,11 +1211,13 @@ CONTAINS
       CALL dbcsr_init_p(qs_ot_env%matrix_gx_im)
       CALL cp_dbcsr_m_by_n_from_row_template(qs_ot_env%matrix_gx_im, template=matrix_s, n=nmo, &
                                              sym=dbcsr_type_no_symmetry)
-      IF (qs_ot_env%settings%occupation_preconditioner) THEN
+      IF (qs_ot_env%settings%occupation_preconditioner .OR. qs_ot_env%optimize_virtuals) THEN
          CALL dbcsr_init_p(qs_ot_env%matrix_preconditioned_gx_im)
          CALL cp_dbcsr_m_by_n_from_row_template(qs_ot_env%matrix_preconditioned_gx_im, &
                                                 template=matrix_s, n=nmo, &
                                                 sym=dbcsr_type_no_symmetry)
+      END IF
+      IF (qs_ot_env%settings%occupation_preconditioner .AND. .NOT. qs_ot_env%optimize_virtuals) THEN
          IF (qs_ot_env%use_dx) THEN
             CALL dbcsr_init_p(qs_ot_env%matrix_response_gx)
             CALL cp_dbcsr_m_by_n_from_row_template(qs_ot_env%matrix_response_gx, &
@@ -1305,7 +1320,7 @@ CONTAINS
          CALL dbcsr_init_p(qs_ot_env%rot_mat_gx_im)
          CALL cp_dbcsr_m_by_n_from_template(qs_ot_env%rot_mat_gx_im, template=matrix_s, m=nmo, n=nmo, &
                                             sym=dbcsr_type_no_symmetry)
-         IF (qs_ot_env%settings%occupation_preconditioner) THEN
+         IF (qs_ot_env%settings%occupation_preconditioner .AND. .NOT. qs_ot_env%optimize_virtuals) THEN
             CALL dbcsr_init_p(qs_ot_env%rot_mat_response_gx_im)
             CALL cp_dbcsr_m_by_n_from_template(qs_ot_env%rot_mat_response_gx_im, &
                                                template=matrix_s, m=nmo, n=nmo, &
@@ -1362,8 +1377,8 @@ CONTAINS
 !> \param name DBCSR matrix name
 ! **************************************************************************************************
       SUBROUTINE allocate_complex_copy(matrix, template, name)
-      TYPE(dbcsr_type), POINTER                          :: matrix, template
-      CHARACTER(LEN=*), INTENT(IN)                       :: name
+         TYPE(dbcsr_type), POINTER                          :: matrix, template
+         CHARACTER(LEN=*), INTENT(IN)                       :: name
 
          CALL dbcsr_init_p(matrix)
          CALL dbcsr_copy(matrix, template, name=name)
@@ -1381,6 +1396,7 @@ CONTAINS
 
       INTEGER                                            :: physical_spin
 
+      CALL qs_ot_env%preconditioner_gemm%release()
       IF (.NOT. qs_ot_env%state_allocated) RETURN
 
       CALL mp_para_env_release(qs_ot_env%para_env)
@@ -1619,7 +1635,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: output_unit
       LOGICAL, INTENT(IN), OPTIONAL                      :: complex_kpoints, eigensolver
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'ot_readwrite_input'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'ot_readwrite_input'
 
       INTEGER                                            :: handle, ls_method, ot_algorithm, &
                                                             ot_method, ot_ortho_irac

@@ -131,7 +131,7 @@ spack:
     libfabric:
       require:
         - "~cuda ~gdrcopy"
-#       - "fabrics=efa,ucx"
+#       - "fabrics=ucx"
 
     libint:
       require:
@@ -217,7 +217,7 @@ spack:
 
   repos:
     builtin:
-      commit: 04ec59ab6f4327a17a986a2a83e4a521fbead3ef # 2026-11-23
+      commit: 6269388cd226f278d6d201d8d5ab19bfb98cb8dd # 2026-11-27
 
   specs:
     # Build tools
@@ -251,16 +251,16 @@ spack:
     - "libvori@220621"
     - "libwignernj@0.8.0"
     - "libxc@7.1.2"
-    - "libxs@git.cc9188afc9422fda96c9fa0199ea89c49fd78995=main"
-    - "libxsmm@git.5fdf801e9c2bf91a929018ade31ebf1c24235f0a=main"
-#   - "libxstream@git.b0481a7f605e216c46b540a09f01ab67680cc150=main"
+    - "libxs@git.eb6278cf79b4303e27a29c2bb31ea4b5f0ec290a=main"
+    - "libxsmm@git.2ad15df006aa4c43f07277bd747364310f44b6fe=main"
+#   - "libxstream@git.447acea9020d1614adeec5e7b7e9f6421bdf40e5=main"
     - "mimic-mcl@3.0.0"
     - "netlib-scalapack@2.2.3"
     - "openblas@0.3.34"
     - "openpmd-api@0.17.1"
     - "pace@2025.12.4.1"
     - "pexsi@2.0.0"
-    - "plumed@2.10.1"
+    - "plumed@2.10.2"
     - "py-torch@2.15.0"
     - "sirius@7.12.0"
     - "spfft@1.1.1"

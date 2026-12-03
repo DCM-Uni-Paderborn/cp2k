@@ -64,7 +64,7 @@ MODULE input_cp2k_qs
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_qs'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_qs'
 
    PUBLIC :: create_qs_section, create_lrigpw_section, create_ddapc_restraint_section
 
@@ -535,9 +535,7 @@ CONTAINS
 
       CALL keyword_create(keyword, __LOCATION__, name="EMBED_CUBE_FILE_NAME", &
                           description="Root of the file name where to read the embedding "// &
-                          "potential (guess) as a cube. Whitespace-separated cube values are accepted. If "// &
-                          "adjacent values are written without whitespace, each value must occupy a "// &
-                          "13-character E13.5 field.", &
+                          "potential (guess) as a cube with whitespace-separated grid values.", &
                           usage="EMBED_CUBE_FILE_NAME <FILENAME>", &
                           type_of_var=lchar_t)
       CALL section_add_keyword(section, keyword)
@@ -545,9 +543,7 @@ CONTAINS
 
       CALL keyword_create(keyword, __LOCATION__, name="EMBED_SPIN_CUBE_FILE_NAME", &
                           description="Root of the file name where to read the spin part "// &
-                          "of the embedding potential (guess) as a cube. Whitespace-separated cube values are "// &
-                          "accepted. If adjacent values are written without whitespace, each value must occupy "// &
-                          "a 13-character E13.5 field.", &
+                          "of the embedding potential (guess) as a cube with whitespace-separated grid values.", &
                           usage="EMBED_SPIN_CUBE_FILE_NAME <FILENAME>", &
                           type_of_var=lchar_t)
       CALL section_add_keyword(section, keyword)
@@ -647,7 +643,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE create_ddapc_restraint_section(section, section_name)
       TYPE(section_type), POINTER                        :: section
-      CHARACTER(len=*), INTENT(in)                       :: section_name
+      CHARACTER(LEN=*), INTENT(IN)                       :: section_name
 
       TYPE(keyword_type), POINTER                        :: keyword
       TYPE(section_type), POINTER                        :: print_key
