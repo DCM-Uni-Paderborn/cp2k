@@ -16,7 +16,7 @@ MODULE qs_ot
    USE arnoldi_api,                     ONLY: arnoldi_extremal
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_add, dbcsr_copy, dbcsr_create, dbcsr_distribution_type, dbcsr_filter, &
-        dbcsr_finalize, dbcsr_get_block_p, dbcsr_get_info, dbcsr_get_occupation, dbcsr_init_p, &
+        dbcsr_finalize, dbcsr_get_block_p, dbcsr_get_info, dbcsr_init_p, &
         dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, dbcsr_iterator_start, &
         dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, dbcsr_release, dbcsr_release_p, &
         dbcsr_reserve_blocks, dbcsr_scale, dbcsr_set, dbcsr_transposed, dbcsr_type, &
@@ -57,7 +57,7 @@ MODULE qs_ot
    PUBLIC :: qs_ot_spectral_values
    PUBLIC :: qs_ot_square_transpose
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_ot'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_ot'
 
 CONTAINS
 
@@ -167,7 +167,7 @@ CONTAINS
       TYPE(qs_ot_type)                                   :: qs_ot_env
       TYPE(dbcsr_type), POINTER                          :: C_NEW, SC, G_OLD, D
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_on_the_fly_localize'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_on_the_fly_localize'
       INTEGER, PARAMETER                                 :: taylor_order = 50
       REAL(KIND=dp), PARAMETER                           :: alpha = 0.1_dp, f2_eps = 0.01_dp
 
@@ -291,7 +291,7 @@ CONTAINS
       TYPE(dbcsr_type)                                   :: C_OLD, C_TMP, C_NEW, P, SC
       LOGICAL, INTENT(IN)                                :: update
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_ref_chol'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_ref_chol'
 
       INTEGER                                            :: handle, k, n
 
@@ -332,7 +332,7 @@ CONTAINS
       TYPE(dbcsr_type)                                   :: C_OLD, C_TMP, C_NEW, P, SC
       LOGICAL, INTENT(IN)                                :: update
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_ref_lwdn'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_ref_lwdn'
 
       INTEGER                                            :: handle, i, k, n
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: eig, fun
@@ -396,12 +396,11 @@ CONTAINS
       REAL(dp), INTENT(IN)                               :: norm_in
       LOGICAL, INTENT(IN)                                :: update
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_ref_poly'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_ref_poly'
 
       INTEGER                                            :: handle, irefine, k, n
       LOGICAL                                            :: quick_exit
-      REAL(dp)                                           :: norm, norm_fro, norm_gct, occ_in, &
-                                                            occ_out, rescale
+      REAL(dp)                                           :: norm, norm_fro, norm_gct, rescale
       TYPE(dbcsr_type), POINTER                          :: BUF1, BUF2, BUF_NOSYM, FT, FY
 
       CALL timeset(routineN, handle)
@@ -441,9 +440,7 @@ CONTAINS
          ELSE
             CALL dbcsr_multiply('N', 'N', 1.0_dp, FT, FY, 0.0_dp, BUF1)
             IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-               occ_in = dbcsr_get_occupation(buf1)
                CALL dbcsr_filter(buf1, qs_ot_env%settings%eps_irac_filter_matrix)
-               occ_out = dbcsr_get_occupation(buf1)
             END IF
             CALL dbcsr_copy(FT, BUF1, name='FT')
          END IF
@@ -456,15 +453,11 @@ CONTAINS
          ! P = FY^T * P * FY
          CALL dbcsr_multiply('N', 'N', 1.0_dp, P, FY, 0.0_dp, BUF_NOSYM)
          IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(buf_nosym)
             CALL dbcsr_filter(buf_nosym, qs_ot_env%settings%eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(buf_nosym)
          END IF
          CALL dbcsr_multiply('N', 'N', 1.0_dp, FY, BUF_NOSYM, 0.0_dp, P)
          IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(p)
             CALL dbcsr_filter(p, qs_ot_env%settings%eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(p)
          END IF
          !
          ! check ||P-1||_gct
@@ -495,18 +488,14 @@ CONTAINS
       ! C_NEW = C_NEW * FT * rescale
       CALL dbcsr_multiply('N', 'N', rescale, C_OLD, FT, 0.0_dp, C_NEW)
       IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-         occ_in = dbcsr_get_occupation(c_new)
          CALL dbcsr_filter(c_new, qs_ot_env%settings%eps_irac_filter_matrix)
-         occ_out = dbcsr_get_occupation(c_new)
       END IF
       !
       ! update SC = SC * FY * rescale
       IF (update) THEN
          CALL dbcsr_multiply('N', 'N', rescale, SC, FT, 0.0_dp, C_TMP)
          IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(c_tmp)
             CALL dbcsr_filter(c_tmp, qs_ot_env%settings%eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(c_tmp)
          END IF
          CALL dbcsr_copy(SC, C_TMP)
       END IF
@@ -529,7 +518,12 @@ CONTAINS
       CASE ("CG", "SD")
          SELECT CASE (qs_ot_env1%settings%line_search_method)
          CASE ("2PNT")
-            IF (qs_ot_env1%line_search_count == 2) update = .TRUE.
+            update = qs_ot_env1%line_search_count == 2
+            IF (qs_ot_env1%optimize_virtuals) update = qs_ot_env1%line_search_might_be_done
+         CASE ("3PNT", "GOLD", "ADPT")
+            update = qs_ot_env1%line_search_might_be_done
+         CASE ("NONE")
+            update = .TRUE.
          CASE DEFAULT
             CPABORT("NYI")
          END SELECT
@@ -577,12 +571,12 @@ CONTAINS
                                                             matrix_gx_old, matrix_dx
       TYPE(qs_ot_type)                                   :: qs_ot_env, qs_ot_env1
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_get_orbitals_ref'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_get_orbitals_ref'
 
       CHARACTER(LEN=4)                                   :: ortho_irac
       INTEGER                                            :: handle, k, n
       LOGICAL                                            :: on_the_fly_loc, update
-      REAL(dp)                                           :: norm, norm_fro, norm_gct, occ_in, occ_out
+      REAL(dp)                                           :: norm, norm_fro, norm_gct
       TYPE(dbcsr_type), POINTER                          :: C_NEW, C_OLD, C_TMP, D, G_OLD, P, S, SC
 
       CALL timeset(routineN, handle)
@@ -612,9 +606,7 @@ CONTAINS
       IF (ASSOCIATED(S)) THEN
          CALL dbcsr_multiply('N', 'N', 1.0_dp, S, C_OLD, 0.0_dp, SC)
          IF (qs_ot_env1%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(sc)
             CALL dbcsr_filter(sc, qs_ot_env1%settings%eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(sc)
          END IF
       ELSE
          CALL dbcsr_copy(SC, C_OLD)
@@ -623,9 +615,7 @@ CONTAINS
       ! compute P = C'*SC
       CALL dbcsr_multiply('T', 'N', 1.0_dp, C_OLD, SC, 0.0_dp, P)
       IF (qs_ot_env1%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-         occ_in = dbcsr_get_occupation(p)
          CALL dbcsr_filter(p, qs_ot_env1%settings%eps_irac_filter_matrix)
-         occ_out = dbcsr_get_occupation(p)
       END IF
       !
       ! check ||P-1||_f and ||P-1||_gct
@@ -676,14 +666,14 @@ CONTAINS
 !> \param eps_irac_filter_matrix ...
 ! **************************************************************************************************
    SUBROUTINE qs_ot_refine(P, FY, P2, T, irac_degree, eps_irac_filter_matrix)
-      TYPE(dbcsr_type), INTENT(inout)                    :: P, FY, P2, T
-      INTEGER, INTENT(in)                                :: irac_degree
-      REAL(dp), INTENT(in)                               :: eps_irac_filter_matrix
+      TYPE(dbcsr_type), INTENT(INOUT)                    :: P, FY, P2, T
+      INTEGER, INTENT(IN)                                :: irac_degree
+      REAL(dp), INTENT(IN)                               :: eps_irac_filter_matrix
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_refine'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_refine'
 
       INTEGER                                            :: handle, k
-      REAL(dp)                                           :: occ_in, occ_out, r
+      REAL(dp)                                           :: r
 
       CALL timeset(routineN, handle)
 
@@ -694,9 +684,7 @@ CONTAINS
          r = 3.0_dp/8.0_dp
          CALL dbcsr_multiply('N', 'N', r, P, P, 0.0_dp, FY)
          IF (eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(fy)
             CALL dbcsr_filter(fy, eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(fy)
          END IF
          r = -10.0_dp/8.0_dp
          CALL dbcsr_add(FY, P, alpha_scalar=1.0_dp, beta_scalar=r)
@@ -706,16 +694,12 @@ CONTAINS
          ! C_out = C_in * ( 35/16 * I - 35/16 * P + 21/16 * P^2 - 5/16 P^3)
          CALL dbcsr_multiply('N', 'N', 1.0_dp, P, P, 0.0_dp, P2)
          IF (eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(p2)
             CALL dbcsr_filter(p2, eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(p2)
          END IF
          r = -5.0_dp/16.0_dp
          CALL dbcsr_multiply('N', 'N', r, P2, P, 0.0_dp, FY)
          IF (eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(fy)
             CALL dbcsr_filter(fy, eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(fy)
          END IF
          r = 21.0_dp/16.0_dp
          CALL dbcsr_add(FY, P2, alpha_scalar=1.0_dp, beta_scalar=r)
@@ -728,9 +712,7 @@ CONTAINS
          !       = C_in * ( 315/128 * I - 420/128 * P + 378/128 * P^2 + ( - 180/128 * P + 35/128 * P^2 ) * P^2 )
          CALL dbcsr_multiply('N', 'N', 1.0_dp, P, P, 0.0_dp, P2) ! P^2
          IF (eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(p2)
             CALL dbcsr_filter(p2, eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(p2)
          END IF
          r = -180.0_dp/128.0_dp
          CALL dbcsr_add(T, P, alpha_scalar=0.0_dp, beta_scalar=r) ! T=-180/128*P
@@ -738,9 +720,7 @@ CONTAINS
          CALL dbcsr_add(T, P2, alpha_scalar=1.0_dp, beta_scalar=r) ! T=T+35/128*P^2
          CALL dbcsr_multiply('N', 'N', 1.0_dp, T, P2, 0.0_dp, FY) ! Y=T*P^2
          IF (eps_irac_filter_matrix > 0.0_dp) THEN
-            occ_in = dbcsr_get_occupation(fy)
             CALL dbcsr_filter(fy, eps_irac_filter_matrix)
-            occ_out = dbcsr_get_occupation(fy)
          END IF
          r = 378.0_dp/128.0_dp
          CALL dbcsr_add(FY, P2, alpha_scalar=1.0_dp, beta_scalar=r) ! Y=Y+378/128*P^2
@@ -767,10 +747,9 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: matrix_hc, matrix_x, matrix_sx, matrix_gx
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_get_derivative_ref'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_get_derivative_ref'
 
       INTEGER                                            :: handle, k, n
-      REAL(dp)                                           :: occ_in, occ_out
       TYPE(dbcsr_type), POINTER                          :: C, CHC, G, HC, HC_work, SC
 
       CALL timeset(routineN, handle)
@@ -797,16 +776,12 @@ CONTAINS
       ! C'*(H*C)
       CALL dbcsr_multiply('T', 'N', 1.0_dp, C, HC_work, 0.0_dp, CHC)
       IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-         occ_in = dbcsr_get_occupation(chc)
          CALL dbcsr_filter(chc, qs_ot_env%settings%eps_irac_filter_matrix)
-         occ_out = dbcsr_get_occupation(chc)
       END IF
       ! (S*C)*(C'*H*C)
       CALL dbcsr_multiply('N', 'N', 1.0_dp, SC, CHC, 0.0_dp, G)
       IF (qs_ot_env%settings%eps_irac_filter_matrix > 0.0_dp) THEN
-         occ_in = dbcsr_get_occupation(g)
          CALL dbcsr_filter(g, qs_ot_env%settings%eps_irac_filter_matrix)
-         occ_out = dbcsr_get_occupation(g)
       END IF
       ! G = 2*(1-S*C*C')*H*C
       CALL dbcsr_add(G, HC_work, alpha_scalar=-1.0_dp, beta_scalar=1.0_dp)
@@ -845,7 +820,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: matrix_x, matrix_sx
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_get_p'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_get_p'
       REAL(KIND=dp), PARAMETER                           :: rone = 1.0_dp, rzero = 0.0_dp
 
       INTEGER                                            :: handle, k, max_iter, n
@@ -894,7 +869,7 @@ CONTAINS
 
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_generate_rotation'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_generate_rotation'
 
       INTEGER                                            :: handle, k
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: exp_evals_im, exp_evals_re
@@ -956,23 +931,26 @@ CONTAINS
 !>      12.2024 Rewrite to use only real matrices [Ole Schuett]
 ! **************************************************************************************************
    SUBROUTINE qs_ot_rot_mat_derivative(qs_ot_env)
-      TYPE(qs_ot_type)                         :: qs_ot_env
+      TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_rot_mat_derivative'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_rot_mat_derivative'
 
-      INTEGER                                  :: col, handle, i, iblock, j, k, max_blocks, nblocks, row
-      INTEGER, ALLOCATABLE, DIMENSION(:)       :: cols, rows
-      INTEGER, DIMENSION(:), CONTIGUOUS, POINTER           :: col_blk_offset, col_blk_size, row_blk_offset, row_blk_size
-      REAL(KIND=dp)                            :: e1, e2
+      INTEGER                                            :: col, handle, i, iblock, j, k, &
+                                                            max_blocks, nblocks, row
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: cols, rows
+      INTEGER, DIMENSION(:), CONTIGUOUS, POINTER         :: col_blk_offset, col_blk_size, &
+                                                            row_blk_offset, row_blk_size
+      REAL(KIND=dp)                                      :: e1, e2
       TYPE(dbcsr_type)                         :: outer_deriv_re, outer_deriv_im, mat_buf, &
                                                   inner_deriv_re, inner_deriv_im
-      TYPE(dbcsr_distribution_type)            :: dist
-      TYPE(dbcsr_iterator_type)                :: iter
-      REAL(dp), DIMENSION(:, :), POINTER       :: block_in_re, block_in_im, block_out_re, block_out_im
+      TYPE(dbcsr_distribution_type)                      :: dist
+      TYPE(dbcsr_iterator_type)                          :: iter
+      REAL(dp), DIMENSION(:, :), POINTER                 :: block_in_re, block_in_im, &
+                                                            block_out_re, block_out_im
       LOGICAL                                  :: duplicate, found_in_im, found_in_re, found_out_im, &
                                                   found_out_re
-      REAL(KIND=dp)                            :: im_part, re_part
-      COMPLEX(dp)                              :: cval_in, cval_out
+      REAL(KIND=dp)                                      :: im_part, re_part
+      COMPLEX(dp)                                        :: cval_in, cval_out
       CALL timeset(routineN, handle)
 
       CALL dbcsr_get_info(qs_ot_env%rot_mat_u, nfullrows_total=k)
@@ -1115,11 +1093,11 @@ CONTAINS
 !> \return ...
 ! **************************************************************************************************
       FUNCTION cint(e1, e2)
-      REAL(KIND=dp)                                      :: e1, e2
-      COMPLEX(KIND=dp)                                   :: cint
+         REAL(KIND=dp)                                      :: e1, e2
+         COMPLEX(KIND=dp)                                   :: cint
 
-      COMPLEX(KIND=dp)                                   :: l1, l2, x
-      INTEGER                                            :: I
+         COMPLEX(KIND=dp)                                   :: l1, l2, x
+         INTEGER                                            :: I
 
          l1 = (0.0_dp, -1.0_dp)*e1
          l2 = (0.0_dp, -1.0_dp)*e2
@@ -1181,7 +1159,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: matrix_c, matrix_x
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_get_orbitals'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_get_orbitals'
       REAL(KIND=dp), PARAMETER                           :: rone = 1.0_dp, rzero = 0.0_dp
 
       INTEGER                                            :: handle, k, n
@@ -1234,7 +1212,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: matrix_hc, matrix_x, matrix_sx, matrix_gx
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_get_derivative'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_get_derivative'
       REAL(KIND=dp), PARAMETER                           :: rone = 1.0_dp, rzero = 0.0_dp
 
       INTEGER                                            :: handle
@@ -1343,7 +1321,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: matrix_hc, matrix_x, matrix_sx, matrix_gx
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_get_derivative_diag'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_get_derivative_diag'
       REAL(KIND=dp), PARAMETER                           :: rone = 1.0_dp, rzero = 0.0_dp
 
       INTEGER                                            :: handle, k, n
@@ -1417,7 +1395,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: matrix_hc, matrix_x, matrix_sx, matrix_gx
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_ot_get_derivative_taylor'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ot_get_derivative_taylor'
       REAL(KIND=dp), PARAMETER                           :: rone = 1.0_dp, rzero = 0.0_dp
 
       INTEGER                                            :: handle, i, k, n
@@ -1517,7 +1495,7 @@ CONTAINS
    SUBROUTINE qs_ot_p2m_taylor(qs_ot_env)
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_p2m_taylor'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_p2m_taylor'
       REAL(KIND=dp), PARAMETER                           :: rone = 1.0_dp, rzero = 0.0_dp
 
       INTEGER                                            :: handle, i, k
@@ -1579,7 +1557,7 @@ CONTAINS
    SUBROUTINE qs_ot_p2m_diag(qs_ot_env)
       TYPE(qs_ot_type)                                   :: qs_ot_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_ot_p2m_diag'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_ot_p2m_diag'
 
       INTEGER                                            :: handle, phase
       LOGICAL                                            :: cosine

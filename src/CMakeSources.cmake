@@ -65,7 +65,9 @@ list(
   qs_upf_inverse_augmentation.F
   qs_upf_inverse_core.F
   qs_upf_inverse_forces.F
+  qs_upf_inverse_gaussian.F
   qs_upf_inverse_grid.F
+  qs_upf_inverse_kpoints.F
   qs_upf_inverse_paw.F
   qs_upf_inverse_scf.F
   qs_upf_inverse_types.F
@@ -256,16 +258,17 @@ list(
   gw_ri_rs_small_cell_full_kp_utils.F
   gw_auto_ri_generate_RI_basis.F
   gw_auto_ri_types.F
-  gw_compute_V_and_W.F
-  gw_nevanlinna.F
+  gw_utils_compute_V_and_W.F
   gw_utils_dbcsr.F
   gw_utils_fm.F
+  gw_utils_nevanlinna.F
   gw.F
   gw_tensor_large_cell_gamma.F
   gw_tensor_large_cell_gamma_static_cohsex.F
   gw_tensor_small_cell_full_kp.F
   gw_ri_rs_non_periodic.F
   gw_ri_rs_large_cell_gamma.F
+  gw_ri_rs_large_cell_gamma_q0_corr.F
   ri_rs_grid_from_file.F
   ri_rs_grid_initialization.F
   ri_rs_grid_optimization.F
@@ -273,8 +276,10 @@ list(
   ri_rs_setup.F
   ri_rs_types.F
   ri_rs_utils.F
-  ri_rs_kp_fitting.F
-  ri_rs_kp_integrals.F
+  ri_rs_kp_compute_d_lP.F
+  ri_rs_kp_compute_d_lP_analytic.F
+  ri_rs_kp_compute_d_lP_numeric.F
+  ri_rs_kp_compute_Z_lP.F
   ri_rs_kp_types.F
   ri_rs_fitting.F
   ri_rs_matrices.F
@@ -346,6 +351,7 @@ list(
   input_cp2k_read.F
   input_cp2k_resp.F
   input_cp2k_restarts_util.F
+  input_cp2k_ri_rs.F
   input_cp2k_rsgrid.F
   input_cp2k_skala.F
   input_cp2k_subsys.F
@@ -691,6 +697,7 @@ list(
   qs_kinetic.F
   qs_kpoint_operators.F
   qs_kpoint_state.F
+  qs_kpoint_density_state.F
   qs_kpp1_env_methods.F
   qs_kpp1_env_types.F
   qs_ks_apply_restraints.F
@@ -868,6 +875,7 @@ list(
   rpa_gw_static_cohsex.F
   rpa_im_time.F
   rpa_main.F
+  rpa_ri_rs.F
   rpa_sigma_functional.F
   rpa_rse.F
   rpa_im_time_force_types.F
@@ -1072,7 +1080,6 @@ list(
   common/list_routinereport.F
   common/list_routinestat.F
   common/list_timerenv.F
-  common/compensated_arithmetic.F
   common/mathconstants.F
   common/mathlib.F
   common/memory_utilities.F
@@ -1227,6 +1234,8 @@ list(
   motion/dimer_methods.F
   motion/dimer_types.F
   motion/dimer_utils.F
+  motion/fire_minimizer.F
+  motion/fire_optimizer.F
   motion/free_energy_methods.F
   motion/geo_opt.F
   motion/glbopt_callback.F
@@ -1242,6 +1251,7 @@ list(
   motion/helium_types.F
   motion/helium_worm.F
   motion/input_cp2k_constraints.F
+  motion/input_cp2k_fire.F
   motion/input_cp2k_free_energy.F
   motion/input_cp2k_md.F
   motion/input_cp2k_motion.F
@@ -1545,7 +1555,6 @@ list(
   base/machine_cpuid.c
   base/machine_memory.c
   base/openmp_trace.c
-  base/openmp_trace.c
   common/cp_data_dir.c)
 
 list(
@@ -1666,6 +1675,7 @@ set(CP2K_PROGS_F
     common/memory_utilities_unittest.F
     common/parallel_rng_types_unittest.F
     pseudopotentials/upf_inverse_unittest.F
+    fm/cp_cfm_diag_unittest.F
     pseudopotentials/atom_upf_unittest.F
     xc/xc_semilocal_unittest.F
     pseudopotentials/upf_projector_integrals_unittest.F

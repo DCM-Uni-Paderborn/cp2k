@@ -48,7 +48,7 @@ MODULE qs_density_matrices
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_density_matrices'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_density_matrices'
 
    PUBLIC :: calculate_density_matrix
    PUBLIC :: calculate_w_matrix, calculate_w_matrix_ot
@@ -83,7 +83,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: density_matrix
       LOGICAL, INTENT(IN), OPTIONAL                      :: use_dbcsr, retain_sparsity
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_dm_sparse'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_dm_sparse'
 
       INTEGER                                            :: handle
       LOGICAL                                            :: my_retain_sparsity, my_use_dbcsr
@@ -105,11 +105,11 @@ CONTAINS
 
       CALL dbcsr_set(density_matrix, 0.0_dp)
 
-      IF (.NOT. mo_set%uniform_occupation) THEN ! not all orbitals 1..homo are equally occupied
+      IF (.NOT. mo_set%uniform_occupation) THEN
          IF (my_use_dbcsr) THEN
             CALL dbcsr_copy(dbcsr_tmp, mo_set%mo_coeff_b)
-            CALL dbcsr_scale_by_vector(dbcsr_tmp, mo_set%occupation_numbers(1:mo_set%homo), &
-                                       side='right')
+            ! Scaling needs one occupation per stored column, including virtual orbitals.
+            CALL dbcsr_scale_by_vector(dbcsr_tmp, mo_set%occupation_numbers, side='right')
             CALL dbcsr_multiply("N", "T", 1.0_dp, mo_set%mo_coeff_b, dbcsr_tmp, &
                                 1.0_dp, density_matrix, retain_sparsity=my_retain_sparsity, &
                                 last_k=mo_set%homo)
@@ -161,7 +161,7 @@ CONTAINS
       TYPE(mo_set_type), INTENT(IN)                      :: mo_set
       TYPE(dbcsr_type), POINTER                          :: w_matrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_w_matrix_1'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_w_matrix_1'
 
       INTEGER                                            :: handle, imo
       REAL(KIND=dp), DIMENSION(:), POINTER               :: eigocc
@@ -212,7 +212,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: mo_deriv, w_matrix, s_matrix
       LOGICAL, INTENT(IN)                                :: symmetrize
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_w_matrix_ot'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_w_matrix_ot'
       LOGICAL, PARAMETER                                 :: check_gradient = .FALSE., &
                                                             do_symm = .FALSE.
 
@@ -308,7 +308,7 @@ CONTAINS
       TYPE(mo_set_type), INTENT(IN)                      :: mo_set
       TYPE(dbcsr_type), POINTER                          :: matrix_ks, matrix_p, matrix_w
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_w_matrix_roks'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_w_matrix_roks'
 
       INTEGER                                            :: handle, nao
       TYPE(cp_blacs_env_type), POINTER                   :: context
@@ -364,7 +364,7 @@ CONTAINS
       TYPE(cp_fm_type), INTENT(IN)                       :: psi1
       TYPE(dbcsr_type), POINTER                          :: ks_matrix, w_matrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_wz_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_wz_matrix'
 
       INTEGER                                            :: handle, ncol, nocc, nrow
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_tmp
@@ -411,7 +411,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: focc
       INTEGER, INTENT(IN)                                :: nocc
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_whz_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_whz_matrix'
 
       INTEGER                                            :: handle, nao, norb
       REAL(KIND=dp)                                      :: falpha
@@ -459,7 +459,7 @@ CONTAINS
       TYPE(cp_fm_type), INTENT(IN)                       :: mos_active, xvec
       TYPE(dbcsr_type), POINTER                          :: ks_matrix, w_matrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_wx_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_wx_matrix'
 
       INTEGER                                            :: handle, ncol, nrow
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_tmp
@@ -503,7 +503,7 @@ CONTAINS
       TYPE(dbcsr_type), POINTER                          :: s_matrix, ks_matrix, w_matrix
       REAL(KIND=dp), INTENT(IN)                          :: eval
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_xwx_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_xwx_matrix'
 
       INTEGER                                            :: handle, ncol, nrow
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_tmp

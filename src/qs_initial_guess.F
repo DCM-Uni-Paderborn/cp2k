@@ -68,6 +68,8 @@ MODULE qs_initial_guess
    USE qs_density_matrices,             ONLY: calculate_density_matrix
    USE qs_dftb_utils,                   ONLY: get_dftb_atom_param
    USE qs_eht_guess,                    ONLY: calculate_eht_guess
+   USE qs_energy_types,                 ONLY: qs_energy_type,&
+                                              sum_kTS_and_efermi_over_spins
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_kind_types,                   ONLY: get_qs_kind,&
@@ -105,7 +107,7 @@ MODULE qs_initial_guess
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_initial_guess'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_initial_guess'
 
    PUBLIC ::  calculate_first_density_matrix, calculate_mopac_dm
    PUBLIC ::  calculate_atomic_fock_matrix
@@ -172,9 +174,10 @@ CONTAINS
       TYPE(gto_basis_set_type), POINTER                  :: orb_basis_set
       TYPE(hfx_type), DIMENSION(:, :), POINTER           :: x_data
       TYPE(kpoint_type), POINTER                         :: kpoints
-      TYPE(mo_set_type), DIMENSION(:), POINTER           :: mo_array, mos_last_converged
+      TYPE(mo_set_type), DIMENSION(:), POINTER           :: mo_array, mos, mos_last_converged
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
+      TYPE(qs_energy_type), POINTER                      :: energy
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
       TYPE(qs_kind_type), POINTER                        :: qs_kind
       TYPE(qs_rho_type), POINTER                         :: rho
@@ -416,7 +419,8 @@ CONTAINS
                                   mo_coeff=mo_coeff, nmo=nmo, homo=homo)
 
                   IF (has_unit_metric) THEN
-                     CALL make_basis_simple(mo_coeff, nmo)
+                     CALL make_basis_simple(mo_coeff, &
+                                            MERGE(homo, nmo, scf_control%use_ot .AND. .NOT. dft_control%smear))
                   ELSE IF (dft_control%smear) THEN
                      CALL make_basis_lowdin(vmatrix=mo_coeff, ncol=nmo, &
                                             matrix_s=s_sparse(1)%matrix)
@@ -481,7 +485,8 @@ CONTAINS
                   CALL get_mo_set(mo_set=mo_array(ispin), mo_coeff=mo_coeff, nmo=nmo, homo=homo)
 
                   IF (has_unit_metric) THEN
-                     CALL make_basis_simple(mo_coeff, nmo)
+                     CALL make_basis_simple(mo_coeff, &
+                                            MERGE(homo, nmo, scf_control%use_ot .AND. .NOT. dft_control%smear))
                   ELSE
                      ! ortho so that one can restart for different positions (basis sets?)
                      CALL make_basis_sm(mo_coeff, homo, s_sparse(1)%matrix)
@@ -510,6 +515,17 @@ CONTAINS
          END IF
 
          did_guess = .TRUE.
+      END IF
+
+      ! The energy of SCF step 1 is that of the restarted density: it needs the -TS of its occupations
+      IF (density_guess == restart_guess .OR. density_guess == history_guess) THEN
+         IF (do_kpoints) THEN
+            mos => kpoints%kp_env(1)%kpoint_env%mos
+         ELSE
+            mos => mo_array
+         END IF
+         CALL get_qs_env(qs_env, energy=energy)
+         CALL sum_kTS_and_efermi_over_spins(energy, mos)
       END IF
 
       IF (density_guess == random_guess) THEN

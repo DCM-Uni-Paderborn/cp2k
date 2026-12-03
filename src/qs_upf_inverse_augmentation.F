@@ -43,7 +43,8 @@ MODULE qs_upf_inverse_augmentation
    PUBLIC :: qs_upf_inverse_augmentation_type, qs_upf_inverse_augmentation_prepare
    PUBLIC :: qs_upf_inverse_augmentation_collocate, qs_upf_inverse_augmentation_integrate
    PUBLIC :: qs_upf_inverse_augmentation_response, qs_upf_inverse_augmentation_release
-   PUBLIC :: qs_upf_inverse_augmentation_fourier_collocate, qs_upf_inverse_augmentation_fourier_integrate
+   PUBLIC :: qs_upf_inverse_augmentation_fourier_collocate, &
+             qs_upf_inverse_augmentation_fourier_integrate
    PUBLIC :: qs_upf_inverse_augmentation_fourier_response
 
 CONTAINS
@@ -526,8 +527,14 @@ CONTAINS
       CPASSERT((frame%atom_local .OR. frame%inverse%ready) .AND. ASSOCIATED(grid))
       CPASSERT(ASSOCIATED(grid%g) .AND. grid%vol > 0.0_dp)
       ! The quadrature follows the real-space rectangle, not the reciprocal block.
-      CPASSERT(SIZE(frame%weights) == PRODUCT(MAX(0, grid%npts_local)))
-      CPASSERT(ALL(frame%weights == grid%dvol))
+      IF (frame%coarse_points >= 0) THEN
+         CPASSERT(frame%coarse_points == PRODUCT(MAX(0, grid%npts_local)))
+         CPASSERT(SIZE(frame%weights) == frame%coarse_points + 2*frame%patch_points)
+         CPASSERT(ALL(frame%weights(:frame%coarse_points) == grid%dvol))
+      ELSE
+         CPASSERT(SIZE(frame%weights) == PRODUCT(MAX(0, grid%npts_local)))
+         CPASSERT(ALL(frame%weights == grid%dvol))
+      END IF
       CPASSERT(grid%grid_span == FULLSPACE .OR. grid%grid_span == HALFSPACE)
       IF (grid%grid_span == HALFSPACE) THEN
          CPASSERT(ALL(MODULO(grid%npts, 2) == 1))
