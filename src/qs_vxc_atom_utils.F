@@ -16,7 +16,8 @@ MODULE qs_vxc_atom_utils
                                               gth_potential_type,&
                                               sgp_potential_type
    USE kinds,                           ONLY: dp
-   USE mathconstants,                   ONLY: fac
+   USE mathconstants,                   ONLY: fac,&
+                                              pi
    USE orbital_pointers,                ONLY: indso,&
                                               nsoset
    USE paw_basis_types,                 ONLY: get_paw_basis_info
@@ -32,7 +33,7 @@ MODULE qs_vxc_atom_utils
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_vxc_atom_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_vxc_atom_utils'
 
    TYPE tau_basis_cache_type
       INTEGER                                            :: maxso = 0, na = 0, nr = 0, nsatbas = 0, &
@@ -44,7 +45,8 @@ MODULE qs_vxc_atom_utils
       REAL(dp), ALLOCATABLE, DIMENSION(:, :, :)          :: grad
    END TYPE tau_basis_cache_type
 
-   PUBLIC :: evaluate_nlcc_primitive_fields, gapw_atom_grid_support_radius, &
+   PUBLIC :: evaluate_nlcc_primitive_fields, damping_of_grid_point_close_to_atom, &
+             gapw_atom_grid_support_radius, &
              create_tau_basis_cache, release_tau_basis_cache, &
              calc_rho_angular, calc_tau_atom, calc_rho_nlcc, &
              gaVxcgb_noGC, gaVxcgb_GC, dgaVtaudgb
@@ -141,6 +143,45 @@ CONTAINS
          hessian(idir, idir) = hessian(idir, idir) + 2.0_dp*rho_x
       END DO
    END SUBROUTINE evaluate_nlcc_primitive_fields
+
+! **************************************************************************************************
+!> \brief Damping of the weight that a grid point of one atom has in the non-local sums of Skala
+!>        when the point is close to the nucleus of another atom. At a nucleus ∇ρ = 0, so the Skala
+!>        feature ln(|∇ρ|² + 10⁻⁵) has a logarithmic singularity there. A grid point of another atom
+!>        at distance d from this nucleus adds a term ∝ ln d to the energy and ∝ 1/d to forces and
+!>        stress.
+!>        damping = t³ (10 - 15 t + 6 t²) with t = d/(c r_w) for t < 1, damping = 1 for t ≥ 1.
+!>        r_w = (3 w/(4π))^(1/3) is the radius of the sphere with volume w, where w is the
+!>        quadrature weight of the grid point. The damped volume vanishes with finer atom grids.
+!>        The coefficients 10, 15, 6 are not free: this is the only quintic with damping ∝ t³ for
+!>        t → 0 (removes ln d and 1/d) and with damping = 1 and vanishing first and second
+!>        derivative at t = 1. The only free parameter is c = damping_radius_factor = 1.5, chosen
+!>        from tests on zincblende BN: energy and stress are smooth in the lattice constant for
+!>        c = 1.0, 1.5 and 2.0, and a larger c shifts the total energy more on coarse atom grids.
+!> \param distance d, distance between the grid point and the nucleus of the other atom
+!> \param quadrature_weight w, radial times angular quadrature weight of the grid point
+!> \param damping factor for the weight of the grid point in the non-local sums
+!> \param damping_derivative derivative of the damping with respect to d
+! **************************************************************************************************
+   PURE SUBROUTINE damping_of_grid_point_close_to_atom(distance, quadrature_weight, damping, &
+                                                       damping_derivative)
+      REAL(dp), INTENT(IN)                               :: distance, quadrature_weight
+      REAL(dp), INTENT(OUT)                              :: damping, damping_derivative
+
+      REAL(dp), PARAMETER                                :: damping_radius_factor = 1.5_dp
+
+      REAL(dp)                                           :: damping_radius, t
+
+      damping_radius = damping_radius_factor*(0.75_dp*quadrature_weight/pi)**(1.0_dp/3.0_dp)
+      IF (distance >= damping_radius) THEN
+         damping = 1.0_dp
+         damping_derivative = 0.0_dp
+      ELSE
+         t = distance/damping_radius
+         damping = t**3*(10.0_dp - 15.0_dp*t + 6.0_dp*t**2)
+         damping_derivative = 30.0_dp*t**2*(1.0_dp - t)**2/damping_radius
+      END IF
+   END SUBROUTINE damping_of_grid_point_close_to_atom
 
 ! **************************************************************************************************
 !> \brief Compact support radius of one hard-minus-soft atom-grid field.
@@ -433,70 +474,81 @@ CONTAINS
       TYPE(tau_basis_cache_type), INTENT(IN)             :: tau_cache
       INTEGER, INTENT(IN)                                :: nspins
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'calc_tau_atom'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'calc_tau_atom'
+      INTEGER, PARAMETER                                 :: target_points = 512
 
-      INTEGER                                            :: dir, handle, ia, ibas, igrid, ir, ispin, &
-                                                            na, nbas, ngrid, nr
-      REAL(dp)                                           :: tau_sum
-      REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: work
+      INTEGER                                            :: first, handle, ir, ispin, last, na, &
+                                                            nbas, ngrid, npts, nr, nrows
 
       CALL timeset(routineN, handle)
-
       CPASSERT(ALLOCATED(tau_cache%grad))
-
-      !zeroing tau, assuming it is already allocated
-      tau_h = 0.0_dp
-      tau_s = 0.0_dp
 
       nr = tau_cache%nr
       na = tau_cache%na
       nbas = tau_cache%nsatbas
       ngrid = na*nr
-      ALLOCATE (work(ngrid, nbas))
+      IF (ngrid == 0 .OR. nbas == 0) THEN
+         tau_h = 0.0_dp
+         tau_s = 0.0_dp
+         CALL timestop(handle)
+         RETURN
+      END IF
+      nrows = MAX(1, target_points/na)
 
+      ! Reuse each block of gradients for both densities before moving to the next shells.
+!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) IF (nr > nrows) &
+!$OMP SHARED(na, nbas, ngrid, nr, nrows, nspins, rho_atom, tau_cache, tau_h, tau_s) &
+!$OMP PRIVATE(first, last, npts)
       DO ispin = 1, nspins
-         DO dir = 1, 3
-            CALL dgemm('N', 'T', ngrid, nbas, nbas, 0.5_dp, tau_cache%grad(:, :, dir), &
-                       ngrid, rho_atom%cpc_h(ispin)%r_coef, nbas, 0.0_dp, work, ngrid)
-!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
-!$OMP SHARED(dir, ispin, na, nbas, nr, tau_cache, tau_h, work) &
-!$OMP PRIVATE(ia, ibas, igrid, ir, tau_sum)
-            DO ir = 1, nr
-               DO ia = 1, na
-                  igrid = ia + (ir - 1)*na
-                  tau_sum = 0.0_dp
-                  DO ibas = 1, nbas
-                     tau_sum = tau_sum + tau_cache%grad(igrid, ibas, dir)*work(igrid, ibas)
-                  END DO
-                  tau_h(ia, ir, ispin) = tau_h(ia, ir, ispin) + tau_sum
-               END DO
-            END DO
-!$OMP END PARALLEL DO
-
-            CALL dgemm('N', 'T', ngrid, nbas, nbas, 0.5_dp, tau_cache%grad(:, :, dir), &
-                       ngrid, rho_atom%cpc_s(ispin)%r_coef, nbas, 0.0_dp, work, ngrid)
-!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
-!$OMP SHARED(dir, ispin, na, nbas, nr, tau_cache, tau_s, work) &
-!$OMP PRIVATE(ia, ibas, igrid, ir, tau_sum)
-            DO ir = 1, nr
-               DO ia = 1, na
-                  igrid = ia + (ir - 1)*na
-                  tau_sum = 0.0_dp
-                  DO ibas = 1, nbas
-                     tau_sum = tau_sum + tau_cache%grad(igrid, ibas, dir)*work(igrid, ibas)
-                  END DO
-                  tau_s(ia, ir, ispin) = tau_s(ia, ir, ispin) + tau_sum
-               END DO
-            END DO
-!$OMP END PARALLEL DO
+         DO ir = 1, nr, nrows
+            last = MIN(ir + nrows - 1, nr)
+            first = (ir - 1)*na + 1
+            npts = (last - ir + 1)*na
+            CALL contract_tau_block(ngrid, nbas, first, npts, tau_cache%grad, &
+                                    rho_atom%cpc_h(ispin)%r_coef, tau_h(:, ir:last, ispin))
+            CALL contract_tau_block(ngrid, nbas, first, npts, tau_cache%grad, &
+                                    rho_atom%cpc_s(ispin)%r_coef, tau_s(:, ir:last, ispin))
          END DO
       END DO
-
-      DEALLOCATE (work)
+!$OMP END PARALLEL DO
 
       CALL timestop(handle)
 
    END SUBROUTINE calc_tau_atom
+
+! **************************************************************************************************
+!> \brief Contract one density matrix on a block of atom-grid points.
+!> \param ngrid full grid size
+!> \param nbas number of one-center basis functions
+!> \param start first grid point in the full gradient matrix
+!> \param count number of grid points in the block
+!> \param grad gradients of the basis functions on the full grid
+!> \param coeff hard or soft density matrix
+!> \param tau kinetic energy density on the block
+! **************************************************************************************************
+   SUBROUTINE contract_tau_block(ngrid, nbas, start, count, grad, coeff, tau)
+      INTEGER, INTENT(IN)                                :: ngrid, nbas, start, count
+      REAL(dp), DIMENSION(ngrid, nbas, 3), INTENT(IN)    :: grad
+      REAL(dp), DIMENSION(nbas, nbas), INTENT(IN)        :: coeff
+      REAL(dp), DIMENSION(count), INTENT(OUT)            :: tau
+
+      INTEGER                                            :: dir, ibas
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: work
+      REAL(dp), DIMENSION(count)                         :: partial
+
+      ALLOCATE (work(count, nbas))
+      tau = 0.0_dp
+      DO dir = 1, 3
+         CALL dgemm('N', 'T', count, nbas, nbas, 0.5_dp, grad(start, 1, dir), &
+                    ngrid, coeff, nbas, 0.0_dp, work, count)
+         partial = 0.0_dp
+         DO ibas = 1, nbas
+            partial = partial + grad(start:start + count - 1, ibas, dir)*work(:, ibas)
+         END DO
+         tau = tau + partial
+      END DO
+      DEALLOCATE (work)
+   END SUBROUTINE contract_tau_block
 
 ! **************************************************************************************************
 !> \brief ...
@@ -600,7 +652,7 @@ CONTAINS
       TYPE(harmonics_atom_type), POINTER                 :: harmonics
       INTEGER, INTENT(IN)                                :: nspins
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'gaVxcgb_noGC'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'gaVxcgb_noGC'
 
       INTEGER :: handle, ia, ic, icg, ipgf1, ipgf2, ir, iset1, iset2, iso, iso1, iso2, ispin, l, &
          ld, lmax12, lmax_expansion, lmin12, m1, m2, max_iso_not0, max_iso_not0_local, max_s_harm, &
@@ -767,7 +819,7 @@ CONTAINS
       TYPE(harmonics_atom_type), POINTER                 :: harmonics
       INTEGER, INTENT(IN)                                :: nspins
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'gaVxcgb_GC'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'gaVxcgb_GC'
 
       INTEGER :: dmax_iso_not0, dmax_iso_not0_local, handle, ia, ic, icg, ipgf1, ipgf2, ir, iset1, &
          iset2, iso, iso1, iso1_lo, iso2, iso2_lo, ispin, l, ld_rad, lmax12, lmax_expansion, &
@@ -972,87 +1024,89 @@ CONTAINS
       TYPE(tau_basis_cache_type), INTENT(IN)             :: tau_cache
       INTEGER, INTENT(IN)                                :: nspins
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dgaVtaudgb'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dgaVtaudgb'
+      INTEGER, PARAMETER                                 :: column_block = 8
 
-      INTEGER                                            :: dir, handle, ia, ibas, igrid, iold, ir, &
-                                                            ispin, jbas, jold, max_old_basis, na, &
-                                                            nbas, ngrid, nr
-      REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: int_h, int_s, weighted_grad
+      INTEGER                                            :: first, handle, ispin, last, &
+                                                            max_old_basis, nbas, ngrid
 
       CALL timeset(routineN, handle)
 
       CPASSERT(ALLOCATED(tau_cache%grad))
       CPASSERT(ASSOCIATED(tau_cache%n2oindex))
 
-      nr = tau_cache%nr
-      na = tau_cache%na
       nbas = tau_cache%nsatbas
-      ngrid = na*nr
+      ngrid = tau_cache%na*tau_cache%nr
       max_old_basis = MAXVAL(tau_cache%n2oindex)
-      ALLOCATE (int_h(nbas, nbas), int_s(nbas, nbas), weighted_grad(ngrid, nbas))
 
       DO ispin = 1, nspins
          CPASSERT(SIZE(int_hh(ispin)%r_coef, 1) >= max_old_basis)
          CPASSERT(SIZE(int_hh(ispin)%r_coef, 2) >= max_old_basis)
          CPASSERT(SIZE(int_ss(ispin)%r_coef, 1) >= max_old_basis)
          CPASSERT(SIZE(int_ss(ispin)%r_coef, 2) >= max_old_basis)
-         int_h = 0.0_dp
-         int_s = 0.0_dp
-         DO dir = 1, 3
-!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(3) SCHEDULE(STATIC) &
-!$OMP SHARED(dir, ispin, na, nbas, nr, tau_cache, vtau_h, weighted_grad) &
-!$OMP PRIVATE(ia, ibas, igrid, ir)
-            DO ibas = 1, nbas
-               DO ir = 1, nr
-                  DO ia = 1, na
-                     igrid = ia + (ir - 1)*na
-                     weighted_grad(igrid, ibas) = vtau_h(ia, ir, ispin)* &
-                                                  tau_cache%grad(igrid, ibas, dir)
-                  END DO
-               END DO
-            END DO
-!$OMP END PARALLEL DO
-            CALL dgemm('T', 'N', nbas, nbas, ngrid, 0.5_dp, tau_cache%grad(:, :, dir), &
-                       ngrid, weighted_grad, ngrid, 1.0_dp, int_h, nbas)
-
-!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(3) SCHEDULE(STATIC) &
-!$OMP SHARED(dir, ispin, na, nbas, nr, tau_cache, vtau_s, weighted_grad) &
-!$OMP PRIVATE(ia, ibas, igrid, ir)
-            DO ibas = 1, nbas
-               DO ir = 1, nr
-                  DO ia = 1, na
-                     igrid = ia + (ir - 1)*na
-                     weighted_grad(igrid, ibas) = vtau_s(ia, ir, ispin)* &
-                                                  tau_cache%grad(igrid, ibas, dir)
-                  END DO
-               END DO
-            END DO
-!$OMP END PARALLEL DO
-            CALL dgemm('T', 'N', nbas, nbas, ngrid, 0.5_dp, tau_cache%grad(:, :, dir), &
-                       ngrid, weighted_grad, ngrid, 1.0_dp, int_s, nbas)
-         END DO
-
-!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
-!$OMP SHARED(int_h, int_hh, int_s, int_ss, ispin, nbas, tau_cache) &
-!$OMP PRIVATE(ibas, iold, jbas, jold)
-         DO jbas = 1, nbas
-            DO ibas = 1, nbas
-               jold = tau_cache%n2oindex(jbas)
-               iold = tau_cache%n2oindex(ibas)
-               int_hh(ispin)%r_coef(iold, jold) = int_hh(ispin)%r_coef(iold, jold) + &
-                                                  int_h(ibas, jbas)
-               int_ss(ispin)%r_coef(iold, jold) = int_ss(ispin)%r_coef(iold, jold) + &
-                                                  int_s(ibas, jbas)
-            END DO
+!$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC, 1) IF (nbas > column_block) &
+!$OMP SHARED(int_hh, int_ss, ispin, nbas, ngrid, tau_cache, vtau_h, vtau_s) PRIVATE(last)
+         DO first = 1, nbas, column_block
+            last = MIN(nbas, first + column_block - 1)
+            CALL add_tau_columns(ngrid, nbas, first, last, tau_cache%grad, vtau_h(:, :, ispin), &
+                                 tau_cache%n2oindex, int_hh(ispin)%r_coef)
+            CALL add_tau_columns(ngrid, nbas, first, last, tau_cache%grad, vtau_s(:, :, ispin), &
+                                 tau_cache%n2oindex, int_ss(ispin)%r_coef)
          END DO
 !$OMP END PARALLEL DO
       END DO
 
-      DEALLOCATE (int_h, int_s, weighted_grad)
-
       CALL timestop(handle)
 
    END SUBROUTINE dgaVtaudgb
+
+! **************************************************************************************************
+!> \brief Add a column panel of the symmetric one-center tau potential and its transpose.
+!> \param ngrid full grid size
+!> \param nbas number of one-center basis functions
+!> \param first first column of the panel
+!> \param last last column of the panel
+!> \param grad basis gradients on the full grid
+!> \param vtau potential on the atom grid
+!> \param order map from compact to original basis indices
+!> \param matrix one-center matrix to update
+! **************************************************************************************************
+   SUBROUTINE add_tau_columns(ngrid, nbas, first, last, grad, vtau, order, matrix)
+      INTEGER, INTENT(IN)                                :: ngrid, nbas, first, last
+      REAL(dp), DIMENSION(ngrid, nbas, 3), INTENT(IN)    :: grad
+      REAL(dp), DIMENSION(ngrid), INTENT(IN)             :: vtau
+      INTEGER, DIMENSION(:), INTENT(IN)                  :: order
+      REAL(dp), DIMENSION(:, :), INTENT(INOUT)           :: matrix
+
+      INTEGER, PARAMETER                                 :: grid_block = 512
+
+      INTEGER                                            :: col, count, dir, i, j, start
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: panel, weighted
+
+      ALLOCATE (panel(last, first:last), weighted(MIN(ngrid, grid_block), first:last))
+      panel = 0.0_dp
+      DO dir = 1, 3
+         DO start = 1, ngrid, grid_block
+            count = MIN(grid_block, ngrid - start + 1)
+            DO col = first, last
+               weighted(:count, col) = vtau(start:start + count - 1)*grad(start:start + count - 1, col, dir)
+            END DO
+            CALL dgemm('T', 'N', last, last - first + 1, count, 0.5_dp, grad(start, 1, dir), ngrid, &
+                       weighted, SIZE(weighted, 1), 1.0_dp, panel, last)
+         END DO
+      END DO
+
+      ! G^T diag(vtau) G is symmetric even when the potential changes sign.
+      DO col = first, last
+         j = order(col)
+         DO i = 1, col - 1
+            matrix(order(i), j) = matrix(order(i), j) + panel(i, col)
+            matrix(j, order(i)) = matrix(j, order(i)) + panel(i, col)
+         END DO
+         matrix(j, j) = matrix(j, j) + panel(col, col)
+      END DO
+      DEALLOCATE (panel, weighted)
+   END SUBROUTINE add_tau_columns
 
 ! **************************************************************************************************
 !> \brief Calculates the radial weight function for accurate XC integration

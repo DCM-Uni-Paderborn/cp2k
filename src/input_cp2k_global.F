@@ -35,7 +35,6 @@ MODULE input_cp2k_global
    USE cp_fm_elpa,                      ONLY: elpa_kernel_descriptions,&
                                               elpa_kernel_ids,&
                                               elpa_kernel_names,&
-                                              elpa_one_stage,&
                                               elpa_print,&
                                               elpa_qr
    USE cp_fm_struct,                    ONLY: cp_fm_struct_get_ncol_block,&
@@ -50,6 +49,13 @@ MODULE input_cp2k_global
                                               low_print_level,&
                                               medium_print_level,&
                                               silent_print_level
+   USE fft_api,                         ONLY: FFT_LIBRARY_BACKEND_DEFAULT,&
+                                              FFT_LIBRARY_BACKEND_FFTW,&
+                                              FFT_LIBRARY_BACKEND_GPU,&
+                                              FFT_LIBRARY_FFTW_MODE_ESTIMATE,&
+                                              FFT_LIBRARY_FFTW_MODE_EXHAUSTIVE,&
+                                              FFT_LIBRARY_FFTW_MODE_MEASURE,&
+                                              FFT_LIBRARY_FFTW_MODE_PATIENT
    USE grid_api,                        ONLY: GRID_BACKEND_AUTO,&
                                               GRID_BACKEND_CPU,&
                                               GRID_BACKEND_DGEMM,&
@@ -58,9 +64,8 @@ MODULE input_cp2k_global
    USE input_constants,                 ONLY: &
         bsse_run, callgraph_all, callgraph_master, callgraph_none, cell_opt_run, debug_run, &
         do_atom, do_band, do_cosma, do_cp2k, do_dgemm_blas, do_dgemm_spla, do_farming, &
-        do_fft_fftw3, do_fft_sg, do_opt_basis, do_optimize_input, do_scalapack, do_swarm, do_tamc, &
-        do_test, do_tree_mc, do_tree_mc_ana, driver_run, ehrenfest, energy_force_run, energy_run, &
-        fftw_plan_estimate, fftw_plan_exhaustive, fftw_plan_measure, fftw_plan_patient, gaussian, &
+        do_opt_basis, do_optimize_input, do_scalapack, do_swarm, do_tamc, do_test, do_tree_mc, &
+        do_tree_mc_ana, driver_run, ehrenfest, energy_force_run, energy_run, gaussian, &
         geo_opt_run, linear_response_run, mimic_run, mol_dyn_run, mon_car_run, mtlr_run, negf_run, &
         none_run, pint_run, real_time_propagation, tree_mc_run, vib_anal
    USE input_keyword_types,             ONLY: keyword_create,&
@@ -86,7 +91,7 @@ MODULE input_cp2k_global
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_global'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_global'
 
    PUBLIC :: create_global_section
 
@@ -153,7 +158,10 @@ CONTAINS
       CALL keyword_create(keyword, __LOCATION__, name="DIRECT_GENERALIZED_DIAGONALIZATION", &
                           description="Request direct generalized eigenvalue problem diagonalization "// &
                           "without a CP2K-side Cholesky reduction in supported dense matrix paths. "// &
-                          "The eigensolver is still selected by PREFERRED_DIAG_LIBRARY.", &
+                          "When omitted, a one-rank LAPACK solve and suitable one- or two-rank cuSOLVER solves "// &
+                          "can use a direct driver. At Gamma, CP2K normally reuses the overlap decomposition, "// &
+                          "but selects a direct one-rank cuSOLVER solve from order 1248. "// &
+                          "An explicit F disables this automatic selection.", &
                           usage="DIRECT_GENERALIZED_DIAGONALIZATION", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
@@ -221,7 +229,7 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="ELPA_NEIGVEC_MIN", &
-                          description="Minimum number of eigenvectors for the use of the eigensolver from "// &
+                          description="Minimum matrix order for the use of the eigensolver from "// &
                           "the ELPA library. The eigensolver from the ScaLAPACK library is used as fallback "// &
                           "for all smaller cases", &
                           usage="ELPA_NEIGVEC_MIN 32", &
@@ -241,10 +249,11 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="ELPA_ONE_STAGE", &
-                          description="For ELPA, enable the one-stage solver (instead of the two-stage solver). "// &
-                          "Please note, ELPA_QR and ELPA_KERNEL settings may be ignored.", &
+                          description="Force the one-stage (T) or two-stage (F) ELPA solver. When omitted, "// &
+                          "CP2K chooses based on the kernel, process grid, matrix order and number of eigenvectors. "// &
+                          "ELPA_QR and two-stage kernel settings do not apply to a one-stage solve.", &
                           usage="ELPA_ONE_STAGE", &
-                          default_l_val=elpa_one_stage, lone_keyword_l_val=.TRUE.)
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -256,11 +265,19 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="DLAF_NEIGVEC_MIN", &
-                          description="Minimum number of eigenvectors for the use of the eigensolver from "// &
+                          description="Minimum matrix order for the use of the eigensolver from "// &
                           "the DLA-Future library. The eigensolver from the ScaLAPACK library is used as fallback "// &
                           "for all smaller cases", &
                           usage="DLAF_NEIGVEC_MIN 512", &
                           default_i_val=1024)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="CUSOLVER_N_MIN", &
+                          description="Minimum matrix order for cuSOLVER diagonalization. Smaller problems use a CPU solver. "// &
+                          "Zero selects 512 for a one-rank solve and 2048 for a distributed solve. "// &
+                          "A positive value overrides either threshold.", &
+                          usage="CUSOLVER_N_MIN 512", default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -275,22 +292,18 @@ CONTAINS
 
       CALL keyword_create( &
          keyword, __LOCATION__, name="PREFERRED_FFT_LIBRARY", &
-         description="Specifies the FFT library which should be preferred. "// &
-         "If it is not available, use FFTW3 if this is linked in, if FFTW3 is not available use FFTSG. "// &
-         "Improved performance with FFTW3 can be obtained specifying a proper value for FFTW_PLAN_TYPE. "// &
-         "Contrary to earlier CP2K versions, all libraries will result in the same grids, "// &
-         "i.e. the subset of grids which all FFT libraries can transform. "// &
-         "FFTW3 is often (close to) optimal, and well tested with CP2K.", &
+         description="Specifies the preferred FFT library for local FFTs. "// &
+         "Distributed FFTs are unaffected if CP2K was compiled with support for FFT offloading. "// &
+         "Improved performance with FFTW3 can be obtained specifying a proper value for FFTW_PLAN_TYPE. ", &
          usage="PREFERRED_FFT_LIBRARY FFTW3", &
          citations=[Frigo2005], &
-         default_i_val=do_fft_fftw3, &
-         enum_i_vals=[do_fft_sg, do_fft_fftw3, do_fft_fftw3], &
-         enum_c_vals=s2a("FFTSG", "FFTW3", "FFTW"), &
-         enum_desc=s2a("Stefan Goedecker's FFT (FFTSG), always available, "// &
-                       "will be used in case a FFT library is specified and not available.", &
-                       "a fast portable FFT library. Recommended. "// &
+         default_i_val=FFT_LIBRARY_BACKEND_DEFAULT, &
+         enum_i_vals=[FFT_LIBRARY_BACKEND_DEFAULT, FFT_LIBRARY_BACKEND_FFTW, FFT_LIBRARY_BACKEND_GPU], &
+         enum_c_vals=s2a("DEFAULT", "FFTW3", "GPU"), &
+         enum_desc=s2a("Equivalent to GPU if offloading was enabled, FFTW otherwise.", &
+                       "A fast portable FFT library. Recommended. "// &
                        "See also the FFTW_PLAN_TYPE, and FFTW_WISDOM_FILE_NAME keywords.", &
-                       "Same as FFTW3 (for compatibility with CP2K 2.3)"))
+                       "CUFFT/HIPFFT-based backend if offloading was enabled."))
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -345,11 +358,13 @@ CONTAINS
                           "While a plan based on measurements is generally faster, "// &
                           "differences in machine load will lead to different plans for the same input file, "// &
                           "and thus numerics for the FFTs will be slightly different from run to run. "// &
-                          "PATIENT planning is recommended for long ab initio MD runs.", &
+                          "PATIENT planning is recommended for long ab initio MD runs. Ignored if PREFERRED_FFT_LIBRARY "// &
+                          "was set to DEFAULT or GPU and offloading was enabled.", &
                           usage="FFTW_PLAN_TYPE PATIENT", &
                           citations=[Frigo2005], &
-                          default_i_val=fftw_plan_estimate, &
-                          enum_i_vals=[fftw_plan_estimate, fftw_plan_measure, fftw_plan_patient, fftw_plan_exhaustive], &
+                          default_i_val=FFT_LIBRARY_FFTW_MODE_ESTIMATE, &
+                          enum_i_vals=[FFT_LIBRARY_FFTW_MODE_ESTIMATE, FFT_LIBRARY_FFTW_MODE_MEASURE, &
+                                       FFT_LIBRARY_FFTW_MODE_PATIENT, FFT_LIBRARY_FFTW_MODE_EXHAUSTIVE], &
                           enum_c_vals=s2a("ESTIMATE", &
                                           "MEASURE", &
                                           "PATIENT", &
@@ -358,6 +373,15 @@ CONTAINS
                                         "Quick measurement, somewhat faster FFTs.", &
                                         "Measurements trying a wider range of possibilities.", &
                                         "Measurements trying all possibilities - use with caution."))
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="FFTW_USE_GURU_INTERFACE", &
+                          description="Use the FFTW guru interface for local FFTs when it is available. "// &
+                          "This can enable additional optimized plans, but disabling it may help when "// &
+                          "the regular FFTW interface is preferred.", &
+                          usage="FFTW_USE_GURU_INTERFACE .TRUE.", &
+                          default_l_val=.TRUE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -888,6 +912,14 @@ CONTAINS
                           "combination with the cpu backend but it is on by "// &
                           "default for the regtests", default_l_val=.TRUE., &
                           lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="DUMP_TASK_LISTS", &
+                          description="Writes the first N collocate and the first N integrate "// &
+                          "calls of each rank to files grid_collocate_<rank>_<n>.tasklist and "// &
+                          "grid_integrate_<rank>_<n>.tasklist, which grid_miniapp replays "// &
+                          "with any backend.", default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 

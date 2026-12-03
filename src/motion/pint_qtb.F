@@ -18,10 +18,9 @@ MODULE pint_qtb
                                               cp_logger_type
    USE cp_output_handling,              ONLY: debug_print_level,&
                                               silent_print_level
-   USE fft_tools,                       ONLY: FWFFT,&
-                                              fft_1d_many,&
-                                              fft_alloc,&
-                                              fft_dealloc
+   USE fft_api,                         ONLY: fft_1d_local,&
+                                              fft_allocate,&
+                                              fft_deallocate
    USE input_constants,                 ONLY: propagator_rpmd
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
@@ -50,7 +49,7 @@ MODULE pint_qtb
              pint_qtb_release, &
              pint_calc_qtb_energy
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'pint_qtb'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'pint_qtb'
 
 CONTAINS
 
@@ -151,10 +150,10 @@ CONTAINS
    SUBROUTINE pint_qtb_step(vold, vnew, p, ndim, masses, qtb_therm)
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: vold, vnew
       INTEGER, INTENT(IN)                                :: p, ndim
-      REAL(kind=dp), DIMENSION(:, :), INTENT(IN)         :: masses
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: masses
       TYPE(qtb_therm_type), POINTER                      :: qtb_therm
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pint_qtb_step'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pint_qtb_step'
 
       INTEGER                                            :: handle, i, ibead, idim
       REAL(KIND=dp)                                      :: delta_ekin
@@ -256,7 +255,7 @@ CONTAINS
       TYPE(qtb_therm_type), POINTER                      :: qtb_therm
       LOGICAL                                            :: restart
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'pint_qtb_forces_init'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pint_qtb_forces_init'
 
       COMPLEX(KIND=dp)                                   :: tmp1
       COMPLEX(KIND=dp), CONTIGUOUS, DIMENSION(:), &
@@ -295,8 +294,8 @@ CONTAINS
          kT = pint_env%kT*pint_env%propagator%temp_sim2phys
 
          ALLOCATE (fp(nf/2))
-         CALL fft_alloc(filter_in, [nf])
-         CALL fft_alloc(filter_out, [nf])
+         CALL fft_allocate(filter_in, [nf])
+         CALL fft_allocate(filter_out, [nf])
 
          IF (print_level == debug_print_level) THEN
             !create log file if print_level is debug
@@ -359,7 +358,8 @@ CONTAINS
             END DO
 
             !compute the filter in time space - FFT
-            CALL pint_qtb_fft(filter_in, filter_out, nf)
+            CALL fft_1d_local(.TRUE., nf, 1, .FALSE., .FALSE., nf, nf, filter_in, filter_out)
+
             !reordering + normalisation
             !normalisation : 1/nf comes from the DFT, 1/sqrt(step) is to
             !take into account the effective timestep h = step*dt and
@@ -376,8 +376,8 @@ CONTAINS
             END DO
          END DO
 
-         CALL fft_dealloc(filter_in)
-         CALL fft_dealloc(filter_out)
+         CALL fft_deallocate(filter_in)
+         CALL fft_deallocate(filter_out)
          DEALLOCATE (fp)
          IF (p > 1) DEALLOCATE (fp1)
       END IF
@@ -509,7 +509,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dw, aa, bb
       INTEGER, INTENT(IN)                                :: log_unit, ibead, print_level
 
-      CHARACTER(len=200)                                 :: line
+      CHARACTER(LEN=200)                                 :: line
       INTEGER                                            :: i, j, k, n, niter, nx, p
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: kk
       REAL(KIND=dp)                                      :: dx, dx1, err, fprev, hbokT, malpha, op, &
@@ -712,7 +712,7 @@ CONTAINS
       REAL(KIND=dp)                                      :: dw, aa, bb
       INTEGER, INTENT(IN)                                :: log_unit, ibead, print_level
 
-      CHARACTER(len=200)                                 :: line
+      CHARACTER(LEN=200)                                 :: line
       INTEGER                                            :: i, j, k, n, niter, nx, p
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: kk
       REAL(KIND=dp)                                      :: dx, dx1, err, fprev, hbokT, malpha, op, &
@@ -898,7 +898,7 @@ CONTAINS
       REAL(KIND=dp)                                      :: a, b, r2
       INTEGER                                            :: log_unit, print_level
 
-      CHARACTER(len=200)                                 :: line
+      CHARACTER(LEN=200)                                 :: line
       INTEGER                                            :: i, n
       REAL(KIND=dp)                                      :: xav, xvar, xycov, yav, yvar
 
@@ -942,21 +942,5 @@ CONTAINS
       END IF
 
    END SUBROUTINE pint_qtb_linreg
-
-! **************************************************************************************************
-!> \brief ...
-!> \param z_in ...
-!> \param z_out ...
-!> \param n ...
-! **************************************************************************************************
-   SUBROUTINE pint_qtb_fft(z_in, z_out, n)
-
-      INTEGER                                            :: n
-      COMPLEX(KIND=dp), DIMENSION(n)                     :: z_out, z_in
-
-      INTEGER                                            :: stat
-
-      CALL fft_1d_many(FWFFT, n, 1, .FALSE., .FALSE., n, n, z_in, z_out, 1.0_dp, stat)
-   END SUBROUTINE pint_qtb_fft
 
 END MODULE pint_qtb

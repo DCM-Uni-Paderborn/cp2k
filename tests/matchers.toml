@@ -1,0 +1,1716 @@
+# TODO:
+# - Deduplicate entries whenever possible
+# - Mark corresponding write statement in the source code
+
+[TextPresent]
+class   = 'TextMatcher'
+present = true
+
+[TextAbsent]
+class   = 'TextMatcher'
+present = false
+
+[GW_orbital_self_energy]
+class = 'GWOrbitalSelfEnergyMatcher'
+
+# CC4S export invariants (independent of orbital phases).
+[CC4S_vertex_norm]
+class   = 'GenericMatcher'
+pattern = 'CC4S| Vertex norm squared [Ha]:'
+column  = 6
+
+[CC4S_eigenenergy_sum]
+class   = 'GenericMatcher'
+pattern = 'CC4S| Sum of exported orbital energies [Ha]:'
+column  = 8
+
+# Total energy in Hartree
+[E_total]
+class   = 'GenericMatcher'
+pattern = 'Total energy:'
+column  = 3
+
+[OT_SCF_convergence]
+class   = 'GenericMatcher'
+pattern = '^\s*\d+\s+OT\s+\S+\s+\S+\s+\S+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[OT_SCF_initial_energy]
+class   = 'GenericMatcher'
+pattern = '^\s*1\s+OT\s+\S+\s+\S+\s+\S+\s+\S+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+first   = true
+
+[Electronic_entropic_energy]
+class   = 'GenericMatcher'
+pattern = 'Electronic entropic energy:'
+column  = 4
+
+[Integrated_spin_density]
+class   = 'GenericMatcher'
+pattern = 'Integrated spin density:'
+column  = 4
+
+[FOD_orbital_sum]
+class   = 'GenericMatcher'
+pattern = 'FOD| N_FOD (orbital sum)'
+column  = 5
+
+[FOD_grid_integral]
+class   = 'GenericMatcher'
+pattern = 'FOD| Grid integral'
+column  = 4
+
+[COMMUTATOR_HR_X]
+class   = 'GenericMatcher'
+pattern = 'COMMUTATOR_HR| CheckSum X ='
+column  = 5
+
+[COMMUTATOR_HR_Y]
+class   = 'GenericMatcher'
+pattern = 'COMMUTATOR_HR| CheckSum Y ='
+column  = 5
+
+[COMMUTATOR_HR_Z]
+class   = 'GenericMatcher'
+pattern = 'COMMUTATOR_HR| CheckSum Z ='
+column  = 5
+
+[Cube_Si_effective_charge]
+class   = 'GenericMatcher'
+pattern = '^\s*14\s+([-+0-9.EeDd]+)\s+'
+column  = 1
+regex   = true
+first   = true
+
+[Cube_O_effective_charge]
+class   = 'GenericMatcher'
+pattern = '^\s*8\s+([-+0-9.EeDd]+)\s+'
+column  = 1
+regex   = true
+first   = true
+
+[Shake_colvar_multiplier]
+class   = 'GenericMatcher'
+pattern = 'Shake  Lagrangian Multipliers:'
+column  = 4
+
+[M002]
+class   = 'GenericMatcher'
+pattern = 'MD| Potential energy'
+column  = 5
+
+[M003]
+class   = 'GenericMatcher'
+pattern = 'Total energy [eV]:'
+column  = 4
+
+[S2_estimate]
+class   = 'GenericMatcher'
+pattern = 'Ideal and single determinant'
+column  = 8
+
+[M005]
+class   = 'GenericMatcher'
+pattern = 'BSSE-free interaction energy:'
+column  = 5
+
+[M006]
+class   = 'GenericMatcher'
+pattern = 'Average Energy'
+column  = 4
+
+[M007]
+class   = 'GenericMatcher'
+pattern = 'OPT| Total energy [hartree]'
+column  = 5
+
+[Cell_vector_a_y]
+class   = 'GenericMatcher'
+pattern = 'CELL| Vector a [angstrom]:'
+column  = 6
+
+[Cell_angle_alpha]
+class   = 'GenericMatcher'
+pattern = 'CELL| Angle (b,c), alpha [degree]:'
+column  = 6
+
+[Cell_angle_beta]
+class   = 'GenericMatcher'
+pattern = 'CELL| Angle (a,c), beta  [degree]:'
+column  = 6
+
+[Cell_angle_gamma]
+class   = 'GenericMatcher'
+pattern = 'CELL| Angle (a,b), gamma [degree]:'
+column  = 6
+
+# GenericMatcher escapes []()|+*? but not ^. Escape \^ in [angstrom\^3]
+# so regex does not treat ^ as a start-of-line anchor.
+[Cell_volume]
+class   = 'GenericMatcher'
+pattern = 'CELL| Volume [angstrom\^3]:'
+column  = 4
+
+# The '|a| =  ...' column of the cell-vector lines: the vector length,
+# as printed by write_cell_low (last occurrence = the final cell).
+[Cell_length_a]
+class   = 'GenericMatcher'
+pattern = 'CELL| Vector a [angstrom]:'
+column  = 10
+
+[Cell_length_b]
+class   = 'GenericMatcher'
+pattern = 'CELL| Vector b [angstrom]:'
+column  = 10
+
+[Cell_length_c]
+class   = 'GenericMatcher'
+pattern = 'CELL| Vector c [angstrom]:'
+column  = 10
+
+[Vib_freq]
+class   = 'GenericMatcher'
+pattern = 'VIB|Frequency'
+column  = 3
+
+[Vib_frc_const]
+class   = 'GenericMatcher'
+pattern = 'VIB|Frc consts'
+column  = 4
+
+[M009]
+class   = 'GenericMatcher'
+pattern = 'PINT| Total energy ='
+column  = 5
+
+[M010]
+class   = 'GenericMatcher'
+pattern = 'BAND TOTAL ENERGY [au]'
+column  = 6
+
+[IDPP_min_distance_before]
+class   = 'GenericMatcher'
+pattern = 'NEB| IDPP minimum pair distance [angstrom]:'
+column  = 7
+
+[IDPP_min_distance_after]
+class   = 'GenericMatcher'
+pattern = 'NEB| IDPP minimum pair distance [angstrom]:'
+column  = 9
+
+[SIDPP_min_distance]
+class   = 'GenericMatcher'
+pattern = 'NEB\| S-IDPP \d+ images; minimum pair distance \[angstrom\]:'
+column  = 9
+regex   = true
+
+[Ssneb_initial_shear_force]
+class   = 'GenericMatcher'
+pattern = 'SS-NEB| Cell force 2 '
+column  = 8
+first   = true
+
+[Ssneb_final_middle_volume]
+class   = 'GenericMatcher'
+pattern = 'SS-NEB\| Volume \[bohr\^3\] 2\s+(\S+)'
+column  = 1
+regex   = true
+
+[Ssdimer_curvature]
+class   = 'GenericMatcher'
+pattern = 'SS-DIMER| Curvature [au]'
+column  = 4
+
+[Ssdimer_joint_force_norm]
+class   = 'GenericMatcher'
+pattern = 'SS-DIMER| Joint-force norm [au]'
+column  = 5
+
+[M011]
+class   = 'GenericMatcher'
+pattern = 'ENERGY| Total FORCE_EVAL'
+column  = 9
+
+[FIST_periodic_dipole_x]
+class   = 'GenericMatcher'
+pattern = 'MM_DIPOLE| Moment [a.u.]'
+column  = 4
+first   = true
+
+[FIST_periodic_dipole_derivative_x]
+class   = 'GenericMatcher'
+pattern = 'MM_DIPOLE| Derivative [a.u.]'
+column  = 4
+first   = true
+
+[FIST_atom_1_force_x]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+1\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+first   = true
+
+[QS_atom_2_force_y]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+2\s+\S+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[QS_atom_1_force_z]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+1\s+\S+\s+\S+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[N_special_kpoints]
+class   = 'GenericMatcher'
+pattern = 'Number of Special K-points:'
+column  = 5
+
+[QS_number_of_molecular_orbitals]
+class   = 'GenericMatcher'
+pattern = 'Number of molecular orbitals:'
+column  = 5
+
+[Kubo_sigma_iso]
+class   = 'GenericMatcher'
+pattern = 'KUBO_TRANSPORT| sigma_iso[S/cm]'
+column  = 3
+
+[Kubo_sigma_iso_2d]
+class   = 'GenericMatcher'
+pattern = 'KUBO_TRANSPORT| sigma_iso[S]'
+column  = 3
+
+[Kubo_sigma_iso_1d]
+class   = 'GenericMatcher'
+pattern = 'KUBO_TRANSPORT| sigma_iso[S*m]'
+column  = 3
+
+[NLO_chi2_3d_zzz_real]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+ZZZ\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi2_3d_zzz_imag]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+ZZZ\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi2_3d_xxz_real]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+XXZ\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi2_3d_xxz_imag]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+XXZ\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi2_2d_zzz_real]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 2D\s+ZZZ\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi2_3d_zzz_real_first]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+ZZZ\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+first   = true
+
+[NLO_chi2_3d_zzz_imag_first]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+ZZZ\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+first   = true
+
+[NLO_chi2_2d_zzz_real_first]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 2D\s+ZZZ\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+first   = true
+
+# nlo_order=3
+[NLO_chi3_3d_zz_real]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+Z{4}\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi3_3d_zz_imag]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+Z{4}\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+# nlo_order=4
+[NLO_chi4_3d_zz_real]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+Z{5}\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi4_3d_zz_imag]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+Z{5}\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+# nlo_order=5
+[NLO_chi5_3d_zz_real]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+Z{6}\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_chi5_3d_zz_imag]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| 3D\s+Z{6}\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 1
+regex   = true
+
+[NLO_T1_T2_fs]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| T1 = T2:\s+([-+0-9.EeDd]+)\s+fs'
+column  = 1
+regex   = true
+
+[NLO_T1_fs]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| T1:\s+([-+0-9.EeDd]+)\s+fs'
+column  = 1
+regex   = true
+
+[NLO_T2_fs]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| T2:\s+([-+0-9.EeDd]+)\s+fs'
+column  = 1
+regex   = true
+
+[NLO_hbar_T1_meV]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| ℏ/T1:\s+([-+0-9.EeDd]+)\s+meV'
+column  = 1
+regex   = true
+
+[NLO_hbar_T2_meV]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| ℏ/T2:\s+([-+0-9.EeDd]+)\s+meV'
+column  = 1
+regex   = true
+
+[NLO_transition_width_meV]
+class   = 'GenericMatcher'
+pattern = 'NONLINEAR_OPTICS\| Band transition width:\s+([-+0-9.EeDd]+)\s+meV'
+column  = 1
+regex   = true
+
+[SKALA_GPW_feature_electrons]
+class   = 'GenericMatcher'
+pattern = 'SKALA_GPW| Native grid feature electrons'
+column  = 6
+
+[SKALA_GPW_feature_spin_moment]
+class   = 'GenericMatcher'
+pattern = 'SKALA_GPW| Native grid feature spin moment'
+column  = 7
+
+[SKALA_GPW_feature_weight_sum]
+class   = 'GenericMatcher'
+pattern = 'SKALA_GPW| Native grid feature weight sum'
+column  = 7
+
+[SKALA_GAPW_composite_electrons]
+class   = 'GenericMatcher'
+pattern = 'SKALA_GPW| Active atom-composite electrons'
+column  = 5
+
+[WANNIER90_SCF_MO_REUSE]
+class   = 'TextMatcher'
+present = true
+text    = 'WANNIER90| Reused SCF MO coefficients for the Wannier90 full k-point mesh.'
+
+[WANNIER90_PROJECTION_MIN_SVALUE]
+class   = 'GenericMatcher'
+pattern = 'WANNIER90| Minimum projection singular value'
+column  = 6
+
+[WANNIER90_HYBRID_CANDIDATE_COUNT]
+class   = 'GenericMatcher'
+pattern = 'WANNIER90| Exported hybrid projection candidates'
+column  = 6
+
+[TQC_PARITY_INDEX]
+class   = 'GenericMatcher'
+pattern = 'TQC| Fu-Kane parity index:'
+column  = 5
+
+[TQC_INVERSION_Z4]
+class   = 'GenericMatcher'
+pattern = 'TQC| Inversion Z4 (sum odd pairs mod 4):'
+column  = 9
+
+[TOPOLOGY_BERRY_PHASE]
+class     = 'GenericMatcher'
+pattern   = 'Berry phase [rad]:'
+column    = 7
+abs_value = true
+
+[WANNIER90_CANDIDATE_METRIC_DEVIATION]
+class   = 'GenericMatcher'
+pattern = 'WANNIER90\| Best atom/AO candidate.*max metric deviation\s+([^,\s]+)'
+column  = 1
+regex   = true
+
+[M012]
+class   = 'GenericMatcher'
+pattern = 'B2(T) ='
+column  = 4
+
+[M013]
+class   = 'GenericMatcher'
+pattern = 'sparseness function f2 ='
+column  = 5
+
+[M014]
+class   = 'GenericMatcher'
+pattern = 'CheckSum Shifts ='
+column  = 4
+
+[M015]
+class   = 'GenericMatcher'
+pattern = 'CheckSum NICS ='
+column  = 4
+
+[M016]
+class   = 'GenericMatcher'
+pattern = 'CheckSum Chi ='
+column  = 4
+
+[M017]
+class   = 'GenericMatcher'
+pattern = 'Total='
+column  = 8
+
+[Dipole_trajectory_norm]
+class   = 'GenericMatcher'
+pattern = 'MOMENTS|'
+column  = 6
+
+[Dipole_trajectory_cell_xx]
+class   = 'GenericMatcher'
+pattern = 'MOMENTS|'
+column  = 7
+
+[Dipole_z_first]
+class   = 'GenericMatcher'
+pattern = 'X='
+column  = 6
+first   = true
+
+[Dipole_z]
+class   = 'GenericMatcher'
+pattern = 'X='
+column  = 6
+
+[Molecular_moment_x]
+class   = 'GenericMatcher'
+pattern = 'Order: 1'
+column  = 3
+
+[M018]
+class   = 'GenericMatcher'
+pattern = 'MS| TRACKED FREQUENCY'
+column  = 6
+
+[M019]
+class   = 'GenericMatcher'
+pattern = 'CheckSum splines ='
+column  = 4
+
+[M020]
+class   = 'GenericMatcher'
+pattern = 'epr|TOT:checksum'
+column  = 2
+
+[M021]
+class   = 'GenericMatcher'
+pattern = 'VIB|'
+column  = 3
+
+[M022]
+class   = 'GenericMatcher'
+pattern = 'PW exchange energy'
+column  = 5
+
+[M023]
+class   = 'GenericMatcher'
+pattern = 'Total Spread'
+column  = 5
+
+[M024]
+class   = 'GenericMatcher'
+pattern = 'DFT+U energy:'
+column  = 3
+
+[M025]
+class   = 'GenericMatcher'
+pattern = 'OPT| Local curvature'
+column  = 4
+
+[M026]
+class   = 'GenericMatcher'
+pattern = 'Total electronic charge (G-space):'
+column  = 6
+
+[M027]
+class   = 'GenericMatcher'
+pattern = 'Total electronic charge (R-space):'
+column  = 5
+
+[M028]
+class   = 'GenericMatcher'
+pattern = 'Total spin density (R-space)           :'
+column  = 6
+
+[M029]
+class   = 'GenericMatcher'
+pattern = 'Heat of formation [kcal/mol]:'
+column  = 5
+
+# HOMO-LUMO gap / bandgap at Gamma-point of a DFT calculation
+[E_gap_DFT]
+class   = 'GenericMatcher'
+pattern = 'HOMO - LUMO gap [eV]'
+column  = 7
+
+# TODO merge with prev.
+[E_gap_DFT_2]
+class   = 'GenericMatcher'
+pattern = 'Band gap:'
+column  = 4
+
+# HOMO-LUMO gaps reported by frontier-orbital basis optimization.
+[BASOPT_frontier_optimized_gap]
+class   = 'GenericMatcher'
+pattern = '^\s*Opt\. small basis.*\s([-+0-9.EeDd]+)\s*$'
+column  = 9
+regex   = true
+
+[BASOPT_frontier_screened_gap]
+class   = 'GenericMatcher'
+pattern = '^\s*Basis 1\s+([-+0-9.EeDd]+)\s+'
+column  = 3
+regex   = true
+
+[M031]
+class   = 'GenericMatcher'
+pattern = 'STRESS| 1/3 Trace'
+column  = 4
+
+[M032]
+class   = 'GenericMatcher'
+pattern = 'MD| Potential energy'
+column  = 6
+
+[M033]
+class   = 'GenericMatcher'
+pattern = 'Dispersion energy:'
+column  = 3
+
+[M034]
+class   = 'GenericMatcher'
+pattern = 'ISSC| all operator: CheckSum ='
+column  = 6
+
+[M035]
+class   = 'GenericMatcher'
+pattern = 'Energy components'
+column  = 7
+
+[M036]
+class   = 'GenericMatcher'
+pattern = 'ISSC| response: CheckSum ='
+column  = 5
+
+[TDDFPT_Check_Energy]
+class   = 'GenericMatcher'
+pattern = 'TDDFPT : CheckSum E ='
+column  = 6
+
+[TDDFPT_Check_Osc_Strength]
+class   = 'GenericMatcher'
+pattern = 'TDDFPT : CheckSum F ='
+column  = 6
+
+[M038]
+class   = 'GenericMatcher'
+pattern = 'ISSC| CheckSum K ='
+column  = 5
+
+[M039]
+class   = 'GenericMatcher'
+pattern = 'X='
+column  = 2
+
+[M040]
+class   = 'GenericMatcher'
+pattern = 'HELIUM| Total energy ='
+column  = 5
+
+[M041]
+class   = 'GenericMatcher'
+pattern = 'Total charge and spin'
+column  = 9
+
+[M042]
+class   = 'GenericMatcher'
+pattern = 'DEBUG| Sum of differences'
+column  = 5
+
+[M043]
+class   = 'GenericMatcher'
+pattern = 'FORCES| Total core particle force'
+column  = 6
+
+[M044]
+class   = 'GenericMatcher'
+pattern = 'FORCES| Total shell particle force'
+column  = 6
+
+[M045]
+class   = 'GenericMatcher'
+pattern = 'PRM01'
+column  = 2
+
+[M046]
+class   = 'GenericMatcher'
+pattern = 'Final value'
+column  = 6
+
+[M047]
+class   = 'GenericMatcher'
+pattern = 'SUMMARY:: Number of molecule kinds found:'
+column  = 7
+
+[PDB_KIND_H_MASS]
+class   = 'GenericMatcher'
+pattern = 'NEW ATOMIC KIND\s+HW1\s+([-+0-9.EeDd]+)'
+column  = 5
+regex   = true
+
+[M048]
+class   = 'GenericMatcher'
+pattern = 'E(Fermi):'
+column  = 3
+
+[M049]
+class   = 'GenericMatcher'
+pattern = 'Total Multiplication'
+column  = 9
+
+[M050]
+class   = 'GenericMatcher'
+pattern = 'Direct MP2 Canonical Energy ='
+column  = 6
+
+[M051]
+class   = 'GenericMatcher'
+pattern = 'RESP       1'
+column  = 4
+
+[M053]
+class   = 'GenericMatcher'
+pattern = 'Exchange-correlation energy:'
+column  = 3
+
+[M054]
+class   = 'GenericMatcher'
+pattern = 'FORCES| Grand total force'
+column  = 6
+
+[M055]
+class   = 'GenericMatcher'
+pattern = 'BASOPT| Total residuum value:'
+column  = 5
+
+[M056]
+class   = 'GenericMatcher'
+pattern = 'Final value of function'
+column  = 6
+
+[M057]
+class   = 'GenericMatcher'
+pattern = 'Emp2-RI ='
+column  = 3
+
+[M058]
+class   = 'GenericMatcher'
+pattern = 'Final checksums'
+column  = 3
+
+[M059]
+class   = 'GenericMatcher'
+pattern = 'GLBOPT| Lowest reported potential energy'
+column  = 7
+
+[M060]
+class   = 'GenericMatcher'
+pattern = 'POLAR| xx,yy,zz'
+column  = 3
+
+[M061]
+class   = 'GenericMatcher'
+pattern = 'POWELL| Final value of function'
+column  = 6
+
+[M062]
+class   = 'GenericMatcher'
+pattern = 'Gibbs energy correction'
+column  = 6
+
+[M063]
+class   = 'GenericMatcher'
+pattern = '^  C'
+column  = 2
+
+[M064]
+class   = 'GenericMatcher'
+pattern = '^  C'
+column  = 3
+
+[M065]
+class   = 'GenericMatcher'
+pattern = '^  C'
+column  = 4
+
+[M066]
+class   = 'GenericMatcher'
+pattern = 'HF Etotal'
+column  = 3
+
+[M067]
+class   = 'GenericMatcher'
+pattern = 'Energy Level:'
+column  = 9
+
+[M069]
+class   = 'GenericMatcher'
+pattern = 'Log(1-CN):'
+column  = 10
+
+[M070]
+class   = 'GenericMatcher'
+pattern = 'MD| Temperature [K]'
+column  = 4
+
+[M071]
+class   = 'GenericMatcher'
+pattern = 'Current value of constraint'
+column  = 6
+
+[M072]
+class   = 'GenericMatcher'
+pattern = 'FORCES| Total atomic force'
+column  = 5
+
+[Atomic_force_1_x]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+1\s+'
+column  = 3
+regex   = true
+
+[Atomic_force_1_y]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+1\s+'
+column  = 4
+regex   = true
+
+[Atomic_force_1_z]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+1\s+'
+column  = 5
+regex   = true
+
+[Atomic_force_2_x]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+2\s+'
+column  = 3
+regex   = true
+
+[Atomic_force_2_y]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+2\s+'
+column  = 4
+regex   = true
+
+[Atomic_force_2_z]
+class   = 'GenericMatcher'
+pattern = '^\s*FORCES\|\s+2\s+'
+column  = 5
+regex   = true
+
+[M073]
+class   = 'GenericMatcher'
+pattern = 'Diabatic electronic coupling (rotation'
+column  = 6
+
+[M074]
+class   = 'GenericMatcher'
+pattern = 'Diabatic electronic coupling (wfn'
+column  = 7
+
+[M075]
+class   = 'GenericMatcher'
+pattern = 'Charge transfer energy'
+column  = 6
+
+[M076]
+class   = 'GenericMatcher'
+pattern = 'Diabatic electronic coupling (Lowdin'
+column  = 6
+
+[M077]
+class   = 'GenericMatcher'
+pattern = 'Ground state energy'
+column  = 4
+
+# G0W0 HOMO-LUMO gap of molecule
+[E_G0W0_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0 HOMO-LUMO gap (eV)'
+column  = 5
+
+# G0W0 HOMO-LUMO gap of second spin channel of molecule
+[E_G0W0_gap_beta]
+class   = 'GenericMatcher'
+pattern = 'Beta GW HOMO-LUMO gap (eV)'
+column  = 6
+
+# static COHSEX HOMO-LUMO gap of molecule in the O(N^4) GW code, diagonal (DG) and canonical (CN)
+[E_static_COHSEX_gap_DG]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX HOMO-LUMO gap, diagonal (eV)'
+column  = 7
+
+[E_static_COHSEX_gap_CN]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX HOMO-LUMO gap, canonical (eV)'
+column  = 7
+
+[IC_gap]
+class   = 'GenericMatcher'
+pattern = 'IC HOMO-LUMO gap (eV)'
+column  = 5
+
+[M081]
+class   = 'GenericMatcher'
+pattern = 'HOMO SCF Cycle:     4'
+column  = 9
+
+[M082]
+class   = 'GenericMatcher'
+pattern = 'DEBUG| Sum of differences:'
+column  = 5
+
+[DEBUG_stress_sum]
+class   = 'GenericMatcher'
+pattern = 'DEBUG\|\s+Sum of differences\s+([-+0-9.EeDd]+)$'
+column  = 5
+regex   = true
+
+[DEBUG_periodic_stress_sum]
+class   = 'GenericMatcher'
+pattern = 'DEBUG\|\s+Periodic-subspace sum of differences\s+([-+0-9.EeDd]+)$'
+column  = 5
+regex   = true
+
+[DEBUG_force_sum]
+class   = 'GenericMatcher'
+pattern = 'DEBUG\|\s+Sum of differences:\s+([-+0-9.EeDd]+)'
+column  = 5
+regex   = true
+
+[GAUXC_molecular_xc_virial_trace]
+class   = 'GenericMatcher'
+pattern = 'GAUXC\|\s+Molecular XC gradient virial 1/3 Trace\s+([-+0-9.EeDd]+)'
+column  = 8
+regex   = true
+
+[GAUXC_molecular_xc_virial_fd_diff]
+class   = 'GenericMatcher'
+pattern = 'GAUXC\|\s+Molecular XC virial FD 1/3 Trace\s+[-+0-9.EeDd]+\s+[-+0-9.EeDd]+\s+([-+0-9.EeDd]+)'
+column  = 9
+regex   = true
+
+[M083]
+class   = 'GenericMatcher'
+pattern = '1[   1] - 2[   1]'
+column  = 7
+
+[M084]
+class   = 'GenericMatcher'
+pattern = 'Ionization potential of the excited atom:'
+column  = 7
+
+[M085]
+class   = 'GenericMatcher'
+pattern = 'Total FORCE_EVAL ( SIRIUS ) energy'
+column  = 9
+
+[M086]
+class   = 'GenericMatcher'
+pattern = 'DIPOLE : CheckSum  ='
+column  = 5
+
+[M087]
+class   = 'GenericMatcher'
+pattern = 'POLAR : CheckSum  ='
+column  = 5
+
+[XAS_excit_ener]
+class   = 'GenericMatcher'
+pattern = 'XAS excitation energy (eV):'
+column  = 7
+
+# Squared dipoles for the first RIXS absorption and emission.
+[RIXS_absorption_dipole_squared]
+class   = 'GenericMatcher'
+pattern = '^\s*[-+0-9.EeDd]+(?:\s+[-+0-9.EeDd]+){4}\s*$'
+column  = 5
+regex   = true
+first   = true
+
+[RIXS_emission_dipole_squared]
+class   = 'GenericMatcher'
+pattern = '^\s*[-+0-9.EeDd]+(?:\s+[-+0-9.EeDd]+){5}\s*$'
+column  = 6
+regex   = true
+first   = true
+
+[M089]
+class   = 'GenericMatcher'
+pattern = 'Electronic density on regular grids:'
+column  = 7
+
+[M090]
+class   = 'GenericMatcher'
+pattern = 'Final localization:'
+column  = 3
+
+[M091]
+class   = 'GenericMatcher'
+pattern = 'Ionization potentials for XPS'
+column  = 8
+
+[M092]
+class   = 'GenericMatcher'
+pattern = 'FCIDUMP| Checksum:'
+column  = 3
+
+[AS_embedding_iterations]
+class   = 'GenericMatcher'
+pattern = 'rs-DFT embedding run converged in'
+column  = 7
+
+[FCIDUMP_MS2]
+class   = 'GenericMatcher'
+pattern = '&FCI .*MS2=\s*([-+0-9]+),'
+column  = 1
+regex   = true
+
+[FCIDUMP_reference_energy]
+class   = 'GenericMatcher'
+pattern = 'FCIDUMP| Reference determinant energy offset [hartree]:'
+column  = 7
+
+[M093]
+class   = 'GenericMatcher'
+pattern = 'SPGR| SPACE GROUP NUMBER:'
+column  = 5
+
+[M094]
+class   = 'GenericMatcher'
+pattern = 'KS CSR write|'
+column  = 4
+
+[M095]
+class   = 'GenericMatcher'
+pattern = 'Fermi energy:'
+column  = 3
+
+[M096]
+class   = 'GenericMatcher'
+pattern = 'APT |   1  2'
+column  = 7
+
+[M097]
+class   = 'GenericMatcher'
+pattern = 'r(1)'
+column  = 3
+
+# G0W0 bandgap of solid (old low-scaling GW implementation)
+[E_G0W0_gap_old]
+class   = 'GenericMatcher'
+pattern = 'GW bandgap (eV)'
+column  = 4
+
+# G0W0 bandgap of majority spin channel of solid (old low-scaling GW implementation)
+[E_G0W0_alpha_gap_old]
+class   = 'GenericMatcher'
+pattern = 'Alpha GW direct gap'
+column  = 9
+
+# G0W0 bandgap of minority spin channel of solid (old low-scaling GW implementation)
+[E_G0W0_beta_gap_old]
+class   = 'GenericMatcher'
+pattern = 'Beta GW direct gap'
+column  = 9
+
+# G0W0 + perturbative SOC bandgap of solid (old low-scaling GW implementation)
+[E_G0W0_SOC_gap_old]
+class   = 'GenericMatcher'
+pattern = 'GW+SOC bandgap (eV)'
+column  = 4
+
+[Spread_Berry]
+class   = 'GenericMatcher'
+pattern = 'Total Spread (Berry) :'
+column  = 6
+
+[Spread]
+class   = 'GenericMatcher'
+pattern = '   Iteration: '
+column  = 4
+
+[M100]
+class   = 'GenericMatcher'
+pattern = 'NVP |   1  2'
+column  = 8
+
+[M104]
+class   = 'GenericMatcher'
+pattern = 'Ground state stabilisation:'
+column  = 4
+
+[M105]
+class   = 'GenericMatcher'
+pattern = 'TDDFT+SOC'
+column  = 5
+
+# G0W0 bandgap of solid
+[E_G0W0_direct_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0 direct band gap'
+column  = 6
+
+[E_G0W0_indirect_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0 indirect band gap'
+column  = 6
+
+# evGW0 bandgap of solid, of the last evGW0 cycle
+[E_evGW0_direct_gap]
+class   = 'GenericMatcher'
+pattern = 'evGW0 direct band gap'
+column  = 6
+
+# DFT + perturbative SOC bandgap of solid
+[E_SCF_SOC_gap]
+class   = 'GenericMatcher'
+pattern = 'SCF+SOC direct band gap'
+column  = 6
+
+# G0W0 + perturbative SOC bandgap of solid
+[E_G0W0_SOC_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0+SOC direct band gap'
+column  = 6
+
+# Lowest BSE excitation energy in Tamm-Dancoff approximation (TDA)
+[BSE_1st_excit_ener_TDA]
+class   = 'GenericMatcher'
+pattern = 'BSE|                1       Singlet          -TDA-'
+column  = 5
+
+# Lowest BSE excitation energy
+[BSE_1st_excit_ener]
+class   = 'GenericMatcher'
+pattern = 'BSE|                1       Singlet         -ABBA-'
+column  = 5
+
+# evGW0 HOMO-LUMO gap of molecule
+[E_evGW0_gap]
+class   = 'GenericMatcher'
+pattern = 'HOMO-LUMO gap in evGW0 iteration  3 (eV)'
+column  = 8
+
+# evGW HOMO-LUMO gap of molecule
+[E_evGW_gap]
+class   = 'GenericMatcher'
+pattern = 'HOMO-LUMO gap in evGW iteration  3 (eV)'
+column  = 8
+
+[M113]
+class   = 'GenericMatcher'
+pattern = 'BSE|             1     -TDA-'
+column  = 7
+
+[M114]
+class   = 'GenericMatcher'
+pattern = 'BSE|             1    -ABBA-'
+column  = 7
+
+# Open-shell (UKS) BSE matchers: joint-spectrum energies and oscillator strength
+[BSE_1st_excit_ener_UKS]
+class   = 'GenericMatcher'
+pattern = 'BSE|                1       UKS              -TDA-'
+column  = 5
+
+[BSE_2nd_excit_ener_UKS]
+class   = 'GenericMatcher'
+pattern = 'BSE|                2       UKS              -TDA-'
+column  = 5
+
+[BSE_osc_str_n2_UKS]
+class   = 'GenericMatcher'
+pattern = 'BSE|             2     -TDA-'
+column  = 7
+
+[BSE_osc_str_n11_UKS]
+class   = 'GenericMatcher'
+pattern = 'BSE|            11     -TDA-'
+column  = 7
+
+[BSE_1st_excit_ener_UKS_ABBA]
+class   = 'GenericMatcher'
+pattern = 'BSE|                1       UKS             -ABBA-'
+column  = 5
+
+[BSE_2nd_excit_ener_UKS_ABBA]
+class   = 'GenericMatcher'
+pattern = 'BSE|                2       UKS             -ABBA-'
+column  = 5
+
+[BSE_osc_str_n2_UKS_ABBA]
+class   = 'GenericMatcher'
+pattern = 'BSE|             2    -ABBA-'
+column  = 7
+
+[BSE_ampl_n2_UKS_ABBA]
+class   = 'GenericMatcher'
+pattern = 'BSE|            2   α       1    =>     2        -ABBA-'
+column  = 8
+
+# Closed-shell ABBA: a de-excitation amplitude |Y_ia^n| (needs EPS_X below it) and the
+# Davidson reference check against the full diagonalization (needs BSE_DEBUG_PRINT)
+[BSE_Y_ampl_n1_ABBA]
+class   = 'GenericMatcher'
+pattern = 'BSE|            1           4    <=     5        -ABBA-'
+column  = 7
+
+[BSE_refcheck_overlap]
+class   = 'GenericMatcher'
+pattern = 'BSE|DEBUG| Min subspace overlap vs full diagonalization'
+column  = 8
+
+[M115]
+class   = 'GenericMatcher'
+pattern = 'MOMENTS_TRACE_RE|     0.10000000E+000'
+column  = 3
+
+[M116]
+class   = 'GenericMatcher'
+pattern = 'MOMENTS_TRACE_IM|     0.10000000E+000'
+column  = 3
+
+[M117]
+class   = 'GenericMatcher'
+pattern = 'MOMENTS_TRACE_RE|     0.20000000E+000'
+column  = 3
+
+[M118]
+class   = 'GenericMatcher'
+pattern = 'POLARIZABILITY|     0.28949671E+002'
+column  = 4
+
+[M119]
+class   = 'GenericMatcher'
+pattern = 'DEBUG:: Total Force'
+column  = 6
+
+[M120]
+class   = 'GenericMatcher'
+pattern = 'SMEAGOL| Number of electrons:'
+column  = 5
+
+[M121]
+class   = 'GenericMatcher'
+pattern = 'BSE|             3     -TDA-                2'
+column  = 5
+
+[M122]
+class   = 'GenericMatcher'
+pattern = 'BSE|             3    -ABBA-                2'
+column  = 5
+
+[M123]
+class   = 'GenericMatcher'
+pattern = 'Checksum exciton descriptors'
+column  = 4
+
+[M124]
+class   = 'GenericMatcher'
+pattern = 'BSE|DEBUG| Averaged dynamical dipole polarizability at 8.2 eV:'
+column  = 9
+
+[M125]
+class   = 'GenericMatcher'
+pattern = 'BSE|DEBUG| Averaged photoabsorption cross section at 8.2 eV:'
+column  = 9
+
+# Checking maximum polarizability reported by GX-AC@RTBSE
+[RTBSE_GXAC_H2_pol]
+class   = 'GenericMatcher'
+pattern = 'POLARIZABILITY_PADE|     0.30450000E+002'
+column  = 4
+
+# 1st, 2nd and 3rd excitation energy [eV] of the linRTBSE Liouvillian diagnostic:
+# the F12.4 field of its table rows, written as (A,T40,I4,T69,F12.4), so no other
+# ' RTBSE|' line with an integer and a number matches.
+[LinRTBSE_1st_excit_ener]
+class   = 'GenericMatcher'
+pattern = '^ RTBSE\| {35}1 {25}([ \d]{7}\.\d{4})$'
+column  = 3
+regex   = true
+
+[LinRTBSE_2nd_excit_ener]
+class   = 'GenericMatcher'
+pattern = '^ RTBSE\| {35}2 {25}([ \d]{7}\.\d{4})$'
+column  = 3
+regex   = true
+
+[LinRTBSE_3rd_excit_ener]
+class   = 'GenericMatcher'
+pattern = '^ RTBSE\| {35}3 {25}([ \d]{7}\.\d{4})$'
+column  = 3
+regex   = true
+
+# Step an RT-BSE continuation starts from, printed by the full and the linearized restart
+# readers alike; a continuation that falls back to a fresh run prints no such line. The
+# line is (A31,I25,A24), so a whitespace split reads '10,'; the group takes the digits.
+[LinRTBSE_restart_step]
+class   = 'GenericMatcher'
+pattern = ' RTBSE\| Starting from timestep\s+(\d+), delta kick NOT applied'
+column  = 4
+regex   = true
+
+# Rotating-frame shift of a TDA_SHIFT_TO_FIRST_PEAK run [eV]; a run that applies no shift
+# prints no such line and fails as 'Result not found'.
+[LinRTBSE_first_peak_shift]
+class   = 'GenericMatcher'
+pattern = ' TDA first-peak shift Omega_0 \[eV\]:\s+(-?\d+\.\d+)$'
+column  = 6
+regex   = true
+
+# Static polarizability alpha(0), Re part, spin=1, xx element.
+[LinRTBSE_static_pol_xx]
+class   = 'GenericMatcher'
+pattern = ' STATIC_POL\|\s+1\s+1,\s*1\s+'
+column  = 5
+regex   = true
+
+# Spin-summed total static polarizability alpha(0), Re part, xx element (open shell).
+[LinRTBSE_static_pol_xx_total]
+class   = 'GenericMatcher'
+pattern = ' STATIC_POL\|\s+TOT\s+1,\s*1\s+'
+column  = 5
+regex   = true
+
+# Response of the x dipole [a.u.] to the delta kick: x on the last MOMENTS_TRACE_RE| line
+# (columns: time, x, y, z) minus x on the last t = 0 line, which is printed before the
+# kick, so the static dipole of the ground state cancels. Both lines are the last spin's,
+# spin B's on open shell. Needs &MOMENTS ON in the RTP print section.
+[LinRTBSE_dipole_response_x]
+class  = 'TraceResponseMatcher'
+prefix = 'MOMENTS_TRACE_RE|'
+column = 3
+
+[M126]
+class   = 'GenericMatcher'
+pattern = ' # Total charge '
+column  = 5
+
+[M127]
+class   = 'GenericMatcher'
+pattern = 'Checksum (Acoustic Sum Rule):'
+column  = 5
+
+# Dipole moment calculated at a specific k-point (-0.375,-0.375, 0.00)
+[Dipole_at_kp_1]
+class     = 'GenericMatcher'
+pattern   = '  1   1   2'
+column    = 4
+abs_value = true
+
+# Dipole moment calculated at a specific k-point (-0.375,-0.375, 0.00)
+[Dipole_for_CrSBr]
+class     = 'GenericMatcher'
+pattern   = '  1  31  32'
+column    = 4
+abs_value = true
+
+# Berry total dipole moment in trajectory format
+[Dipole_berry_traj]
+class   = 'GenericMatcher'
+pattern = 'MOMENTS|'
+column  = 6
+
+# Berry curvature calculated from dipoles near K point in graphene BZ
+[BC_near_K_point]
+class   = 'GenericMatcher'
+pattern = '   1    4'
+column  = 5
+
+# SOC k-point dipole (spinor HOMO->LUMO pair) read from the KPOINT_DIPOLE_FILE
+[Dipole_SOC_file]
+class     = 'GenericMatcher'
+pattern   = '     1  10  11'
+column    = 4
+abs_value = true
+
+# SOC Berry curvature Omega_z (XY) of the spinor HOMO read from the BERRY_CURVATURE_FILE
+[BC_SOC_file]
+class   = 'GenericMatcher'
+pattern = '      1   10'
+column  = 5
+
+# GEXT extrapolation
+[gext]
+class   = 'GenericMatcher'
+pattern = 'GEXT overlap fitting error:'
+column  = 5
+
+# RI-RS G0W0 calculation for molecules
+[E_HF_SCF_direct_gap]
+class   = 'GenericMatcher'
+pattern = 'Hartree-Fock with SCF orbitals direct band gap (eV):'
+column  = 9
+
+[Auto_RI_Size]
+class   = 'GenericMatcher'
+pattern = 'Number of automatic RI functions'
+column  = 11
+
+[RIRS_Grid]
+class   = 'GenericMatcher'
+pattern = 'Total grid points used for RI-RS:'
+column  = 7
+
+[RIRS_CUTOFF]
+class   = 'GenericMatcher'
+pattern = 'INPUT: Cutoff radius for grid points in RI-RS'
+column  = 9
+
+[RIRS_Grid_Optimization_Error]
+class   = 'GenericMatcher'
+pattern = 'Normalized 3C error:'
+column  = 4
+
+[E_RIRS_HOMO]
+class   = 'GenericMatcher'
+pattern = 'G0W0 valence band maximum'
+column  = 6
+
+[E_RIRS_LUMO]
+class   = 'GenericMatcher'
+pattern = 'G0W0 conduction band minimum'
+column  = 6
+
+[E_molecule_G0W0_HOMO]
+class   = 'GenericMatcher'
+pattern = 'G0W0 HOMO (eV):'
+column  = 4
+
+[E_molecule_G0W0_LUMO]
+class   = 'GenericMatcher'
+pattern = 'G0W0 LUMO (eV):'
+column  = 4
+
+[E_molecule_G0W0_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0 HOMO-LUMO gap (eV):'
+column  = 5
+
+# open shell: the lines of the alpha and of the beta channel carry the name of the channel
+[E_molecule_G0W0_alpha_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0 alpha HOMO-LUMO gap (eV):'
+column  = 6
+
+[E_molecule_G0W0_beta_gap]
+class   = 'GenericMatcher'
+pattern = 'G0W0 beta HOMO-LUMO gap (eV):'
+column  = 6
+
+# RI-RS RPA with k-points (WF_CORRELATION%RI_RS_RPA)
+[E_RIRS_RPA_EXX]
+class   = 'GenericMatcher'
+pattern = 'RI-RS-RPA| Exact exchange energy'
+column  = 6
+
+[E_RIRS_RPA_correlation]
+class   = 'GenericMatcher'
+pattern = 'RI-RS-RPA| RPA correlation energy'
+column  = 6
+
+# RI-RS evGW0 calculation for molecules; the trailing colon selects the final values and not
+# the lines printed in every evGW0 cycle
+[E_molecule_evGW0_HOMO]
+class   = 'GenericMatcher'
+pattern = 'evGW0 HOMO (eV):'
+column  = 4
+
+[E_molecule_evGW0_LUMO]
+class   = 'GenericMatcher'
+pattern = 'evGW0 LUMO (eV):'
+column  = 4
+
+[E_molecule_evGW0_gap]
+class   = 'GenericMatcher'
+pattern = 'evGW0 HOMO-LUMO gap (eV):'
+column  = 5
+
+[E_static_COHSEX_HOMO]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX valence band maximum'
+column  = 7
+
+[E_static_COHSEX_LUMO]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX conduction band minimum'
+column  = 7
+
+[E_static_COHSEX_gap]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX indirect band gap'
+column  = 7
+
+[E_molecule_static_COHSEX_HOMO]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX HOMO (eV):'
+column  = 5
+
+[E_molecule_static_COHSEX_LUMO]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX LUMO (eV):'
+column  = 5
+
+[E_molecule_static_COHSEX_gap]
+class   = 'GenericMatcher'
+pattern = 'static COHSEX HOMO-LUMO gap (eV):'
+column  = 6
+
+# Floquet Calculations
+[Quasienergy]
+class   = 'GenericMatcher'
+pattern = '   3'
+column  = 2
+
+[Floquet_BS]
+class   = 'GenericMatcher'
+pattern = '   5'
+column  = 2
+
+[Floquet_DOS]
+class   = 'GenericMatcher'
+pattern = ' 0.1200'
+column  = 2
+
+[Floquet_OCC]
+class   = 'GenericMatcher'
+pattern = ' 0.1200'
+column  = 3
+
+# MTLR Calculations
+[MTLR_U_MINUS_J]
+class   = 'GenericMatcher'
+pattern = 'U_MINUS_J [eV]'
+column  = 4
+
+# NNP MD matchers. M_INIT_ENERGY passes first=true because ENERGY|Total
+# FORCE_EVAL is printed once per MD step, and the default (last-line)
+# strategy would return step N rather than the step-0 initial value.
+# M_CONS_QTY reads the final-step MD|Conserved quantity.
+[M_INIT_ENERGY]
+class   = 'GenericMatcher'
+pattern = 'ENERGY| Total FORCE_EVAL'
+column  = 9
+first   = true
+
+[M_CONS_QTY]
+class   = 'GenericMatcher'
+pattern = 'MD| Conserved quantity'
+column  = 5
+
+# Instantaneous pressure of the final MD step, printed only when the force
+# environment makes a virial available. It is the quantity in an MD output that
+# the virial moves directly, so it is what pins an analytic virial: an energy
+# matcher still passes when the virial is identically zero.
+[M_PRESSURE]
+class   = 'GenericMatcher'
+pattern = 'MD| Pressure [bar]'
+column  = 4
+
+# REFTRAJ output must retain the frame index read from the trajectory, including
+# in nested print-key filenames.
+[REFTRAJ_first_frame_index]
+class   = 'GenericMatcher'
+pattern = 'i\s*=\s*(\d+)'
+column  = 1
+regex   = true
+first   = true
+
+[REFTRAJ_last_frame_index]
+class   = 'GenericMatcher'
+pattern = 'i\s*=\s*(\d+)'
+column  = 1
+regex   = true
+
+# STRUCTURE_DATA uses the same torsion sign convention as the TORSION COLVAR.
+[STRUCTURE_DATA_dihedral_angle]
+class   = 'GenericMatcher'
+pattern = 'd\(1,2,3,4\)\s*=\s*([-+0-9.]+)'
+column  = 1
+regex   = true
+
+# Checksum of the integrated RTP current (paramagnetic + nonlocal-PP commutator terms)
+[RTP_current_checksum]
+class   = 'GenericMatcher'
+pattern = 'RTP_CURRENT| CheckSum j_int='
+column  = 4
+
+# Vacuum level (plane-averaged, dipole-corrected Hartree potential) just below/above the
+# surface dipole correction reference plane; both values are printed on the same line.
+[Vacuum_level_below]
+class   = 'GenericMatcher'
+pattern = 'dipole correction plane [eV]:'
+column  = 5
+
+[Vacuum_level_above]
+class   = 'GenericMatcher'
+pattern = 'dipole correction plane [eV]:'
+column  = 6
+
+# Electron count imposed on a cube density fitted in the nonorthogonal AO basis.
+[Harris_fit_electron_count]
+class   = 'GenericMatcher'
+pattern = 'HARRIS\| AO density-matrix electron count:'
+column  = 6
+
+[Harris_fit_relative_entropy]
+class   = 'GenericMatcher'
+pattern = 'HARRIS\| Final fermionic relative entropy:'
+column  = 6
+
+[Harris_fit_prior_commutator]
+class   = 'GenericMatcher'
+pattern = 'HARRIS\| Prior-Hamiltonian commutator norm:'
+column  = 5
+
+[Harris_fit_idempotency_error]
+class   = 'GenericMatcher'
+pattern = 'HARRIS\| Occupation idempotency error:'
+column  = 5
+
+[Harris_direct_trial_energy]
+class   = 'GenericMatcher'
+pattern = 'Consistent trial-DM energy:'
+column  = 4
+
+[Harris_direct_energy_difference]
+class   = 'GenericMatcher'
+pattern = 'Trial-DM minus Harris-like energy:'
+column  = 5
+
+[LOCALIZER_GAP]
+class   = 'GenericMatcher'
+pattern = 'SPECTRAL_LOCALIZER| Gap [hartree]:'
+column  = 4
+
+[QUADRATIC_GAP]
+class   = 'GenericMatcher'
+pattern = 'QUADRATIC_PSEUDOSPECTRUM| Gap [hartree]:'
+column  = 4
+
+[QUADRATIC_ENERGY_RESIDUAL]
+class   = 'GenericMatcher'
+pattern = 'QUADRATIC_PSEUDOSPECTRUM| Energy residual [hartree]:'
+column  = 5
+
+[QUADRATIC_TRANSLATION_LEAKAGE]
+class   = 'GenericMatcher'
+pattern = 'QUADRATIC_PSEUDOSPECTRUM| Translation residual 1 full/projected/leakage:'
+column  = 8
+
+[QUADRATIC_TRANSLATION_IMAG]
+class   = 'GenericMatcher'
+pattern = 'QUADRATIC_PSEUDOSPECTRUM| Translation expectation 1 real/imag:'
+column  = 7
+
+[LOCALIZER_CHERN]
+class   = 'GenericMatcher'
+pattern = 'SPECTRAL_LOCALIZER| Chern index:'
+column  = 4
+
+[LOCALIZER_Z2]
+class   = 'GenericMatcher'
+pattern = 'SPECTRAL_LOCALIZER| Z2 index:'
+column  = 4
+
+[Band_first_eigenvalue]
+class   = 'GenericMatcher'
+pattern = '^\s*1\s+([-+]?\d+\.\d{8})\s+\d+\.\d{8}\s*$'
+column  = 2
+regex   = true
+
+[Kubo_hall_max]
+class   = 'GenericMatcher'
+pattern = 'KUBO_TRANSPORT| hall_max'
+column  = 3
+
+[Kubo_symmetry_current_error]
+class   = 'GenericMatcher'
+pattern = 'KUBO_TRANSPORT| Symmetry errors S/H/current:'
+column  = 7
+
+[Kubo_symmetry_points]
+class   = 'GenericMatcher'
+pattern = 'KUBO_TRANSPORT| Property symmetry representatives:'
+column  = 5
+
+# Band structure unfolding (&UNFOLDING): energy of the first band in the .bs
+# file (the row carries extra occupation/weight columns, hence no end anchor)
+[Unfold_band1_energy]
+class   = 'GenericMatcher'
+pattern = '^\s*1\s+([-+]?\d+\.\d+)\s+\d+\.\d+\s+\d+\.\d+'
+column  = 2
+regex   = true
+
+[SCF_raw_map_delta]
+class   = 'GenericMatcher'
+pattern = 'raw_map_delta='
+column  = 6
+
+# EOF

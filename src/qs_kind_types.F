@@ -128,7 +128,7 @@ MODULE qs_kind_types
 
    ! Global parameters (only in this module)
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_kind_types'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_kind_types'
 
 ! **************************************************************************************************
 !> \brief Input parameters for the DFT+U method
@@ -251,7 +251,7 @@ MODULE qs_kind_types
              deallocate_qs_kind_set, &
              get_qs_kind, &
              get_qs_kind_set, &
-             has_nlcc, &
+             has_nlcc, has_uspp, &
              init_qs_kind_set, &
              init_gapw_basis_set, &
              init_gapw_nlcc, &
@@ -483,7 +483,7 @@ CONTAINS
 
       TYPE(qs_kind_type)                                 :: qs_kind
       TYPE(gto_basis_set_type), OPTIONAL, POINTER        :: basis_set
-      CHARACTER(len=*), OPTIONAL                         :: basis_type
+      CHARACTER(LEN=*), OPTIONAL                         :: basis_type
       INTEGER, INTENT(OUT), OPTIONAL                     :: ncgf, nsgf
       TYPE(all_potential_type), OPTIONAL, POINTER        :: all_potential
       TYPE(local_potential_type), OPTIONAL, POINTER      :: tnadd_potential
@@ -985,13 +985,13 @@ CONTAINS
                                                             maxg_iso_not0, lmax_rho0
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: basis_rcut
       LOGICAL, INTENT(OUT), OPTIONAL                     :: do_mtlr_present
-      CHARACTER(len=*), OPTIONAL                         :: basis_type
+      CHARACTER(LEN=*), OPTIONAL                         :: basis_type
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: total_zeff_corr
       INTEGER, INTENT(OUT), OPTIONAL                     :: npgf_seg
       LOGICAL, INTENT(OUT), OPTIONAL                     :: cneo_potential_present
       INTEGER, INTENT(OUT), OPTIONAL                     :: nkind_q, natom_q
 
-      CHARACTER(len=default_string_length)               :: my_basis_type
+      CHARACTER(LEN=default_string_length)               :: my_basis_type
       INTEGER                                            :: ikind, imax, lmax_rho0_kind, &
                                                             max_iso_not0, max_s_harm, n, &
                                                             ngrid_rad, nkind, nrloc(10), &
@@ -1388,7 +1388,7 @@ CONTAINS
    SUBROUTINE init_qs_kind(qs_kind)
       TYPE(qs_kind_type), POINTER                        :: qs_kind
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'init_qs_kind'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'init_qs_kind'
 
       CHARACTER(LEN=default_string_length)               :: basis_type
       INTEGER                                            :: handle, i
@@ -1432,7 +1432,7 @@ CONTAINS
 
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'init_qs_kind_set'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'init_qs_kind_set'
 
       INTEGER                                            :: handle, ikind
       TYPE(qs_kind_type), POINTER                        :: qs_kind
@@ -1816,7 +1816,7 @@ CONTAINS
       INTEGER, PARAMETER                                 :: maxbas = 20
 
       CHARACTER(LEN=2)                                   :: element_symbol
-      CHARACTER(len=default_path_length)                 :: kg_potential_fn_kind, potential_fn_kind
+      CHARACTER(LEN=default_path_length)                 :: kg_potential_fn_kind, potential_fn_kind
       CHARACTER(LEN=default_path_length), DIMENSION(:), &
          POINTER                                         :: dft_potential_file_names, &
                                                             potential_file_names
@@ -2871,8 +2871,8 @@ CONTAINS
                   CALL allocate_potential(qs_kind%sgp_potential)
                   CALL get_potential(qs_kind%sgp_potential, description=description)
                   description(4) = "UPF "//TRIM(potential_name)
-                  CALL atom_read_upf(upfpot, potential_name)
-                  IF (TRIM(upfpot%pseudo_type) == "NC") THEN
+                  CALL atom_read_upf(upfpot, potential_name, read_augmentation=.TRUE.)
+                  IF (TRIM(upfpot%pseudo_type) == "NC" .OR. upfpot%is_ultrasoft) THEN
                      ALLOCATE (qs_kind%sgp_potential%upf_data, SOURCE=upfpot)
                   END IF
                   CALL set_potential(qs_kind%sgp_potential, name=upfpot%pname, description=description, &
@@ -3125,7 +3125,7 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: force_env_section
       LOGICAL, INTENT(IN)                                :: silent
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'create_qs_kind_set'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'create_qs_kind_set'
 
       INTEGER                                            :: handle, ikind, method, nkind, qs_method
       LOGICAL                                            :: no_fail
@@ -3225,7 +3225,7 @@ CONTAINS
       TYPE(dft_control_type), INTENT(IN)                 :: dft_control
       TYPE(section_vals_type), POINTER                   :: subsys_section
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'check_qs_kind_set'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'check_qs_kind_set'
 
       INTEGER                                            :: handle, ikind, nkind
       TYPE(qs_kind_type), POINTER                        :: qs_kind
@@ -3402,7 +3402,7 @@ CONTAINS
    SUBROUTINE write_qs_kind(qs_kind, kind_number, output_unit)
 
       TYPE(qs_kind_type), POINTER                        :: qs_kind
-      INTEGER, INTENT(in)                                :: kind_number, output_unit
+      INTEGER, INTENT(IN)                                :: kind_number, output_unit
 
       CHARACTER(LEN=3)                                   :: yon
       CHARACTER(LEN=default_string_length)               :: basis_type, bstring
@@ -3582,7 +3582,7 @@ CONTAINS
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
       TYPE(section_vals_type), POINTER                   :: subsys_section
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'write_qs_kind_set'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'write_qs_kind_set'
 
       INTEGER                                            :: handle, ikind, nkind, output_unit
       TYPE(cp_logger_type), POINTER                      :: logger
@@ -4279,6 +4279,26 @@ CONTAINS
       END IF
 
    END SUBROUTINE set_pseudo_state
+
+! **************************************************************************************************
+!> \brief Whether a non-ghost kind carries ultrasoft augmentation.
+!> \param qs_kind_set Current Gaussian kinds.
+!> \return True for at least one scalar USPP kind.
+! **************************************************************************************************
+   FUNCTION has_uspp(qs_kind_set) RESULT(ultrasoft)
+      TYPE(qs_kind_type), INTENT(IN)                     :: qs_kind_set(:)
+      LOGICAL                                            :: ultrasoft
+
+      INTEGER                                            :: ikind
+
+      ultrasoft = .FALSE.
+      DO ikind = 1, SIZE(qs_kind_set)
+         IF (qs_kind_set(ikind)%ghost) CYCLE
+         IF (.NOT. ASSOCIATED(qs_kind_set(ikind)%sgp_potential)) CYCLE
+         IF (.NOT. ALLOCATED(qs_kind_set(ikind)%sgp_potential%upf_data)) CYCLE
+         IF (qs_kind_set(ikind)%sgp_potential%upf_data%is_ultrasoft) ultrasoft = .TRUE.
+      END DO
+   END FUNCTION has_uspp
 
 ! **************************************************************************************************
 !> \brief finds if a given qs run needs to use nlcc

@@ -55,9 +55,12 @@ MODULE environment
                                               low_print_level,&
                                               medium_print_level,&
                                               silent_print_level
-   USE fft_tools,                       ONLY: FWFFT,&
-                                              fft3d,&
-                                              finalize_fft,&
+   USE fft_api,                         ONLY: FFT_LIBRARY_BACKEND_DEFAULT,&
+                                              FFT_LIBRARY_BACKEND_FFTW,&
+                                              FFT_LIBRARY_BACKEND_GPU,&
+                                              fft_backend_in_use,&
+                                              fft_has_guru_interface
+   USE fft_tools,                       ONLY: finalize_fft,&
                                               init_fft
    USE force_env_types,                 ONLY: multiple_fe_list
    USE gamma,                           ONLY: deallocate_md_ftable
@@ -71,8 +74,8 @@ MODULE environment
                                               cp2k_header
    USE input_constants,                 ONLY: &
         callgraph_all, callgraph_none, do_cosma, do_cp2k, do_dgemm_blas, do_dgemm_spla, do_eip, &
-        do_farming, do_fft_fftw3, do_fft_sg, do_fist, do_qs, do_scalapack, do_sirius, do_test, &
-        energy_run, mol_dyn_run, none_run
+        do_farming, do_fist, do_qs, do_scalapack, do_sirius, do_test, energy_run, mol_dyn_run, &
+        none_run
    USE input_cp2k_global,               ONLY: create_global_section
    USE input_enumeration_types,         ONLY: enum_i2c,&
                                               enumeration_type
@@ -97,6 +100,7 @@ MODULE environment
    USE mp_perf_env,                     ONLY: add_mp_perf_env,&
                                               describe_mp_perf_env,&
                                               rm_mp_perf_env
+   USE offload_api,                     ONLY: offload_get_device_count
    USE orbital_pointers,                ONLY: deallocate_orbital_pointers,&
                                               init_orbital_pointers
    USE orbital_transformation_matrices, ONLY: deallocate_spherical_harmonics,&
@@ -130,7 +134,7 @@ MODULE environment
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'environment'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'environment'
 
    ! Public subroutines
 
@@ -558,20 +562,22 @@ CONTAINS
       CHARACTER(LEN=default_path_length)                 :: basis_set_file_name, coord_file_name, &
                                                             mm_potential_file_name, &
                                                             potential_file_name
-      CHARACTER(LEN=default_string_length)               :: env_num, model_name, project_name
+      CHARACTER(LEN=default_string_length)               :: env_num, fft_lib_string, model_name, &
+                                                            project_name
       CHARACTER(LEN=default_string_length), &
          DIMENSION(:), POINTER                           :: trace_routines
       INTEGER :: cpuid, cpuid_static, i_cholesky, i_dgemm, i_diag, i_fft, i_grid_backend, &
          iforce_eval, method_name_id, n_rep_val, nforce_eval, node_count, num_threads, &
          output_unit, print_level, trace_max, unit_nr
-      INTEGER(kind=int_8) :: Buffers, Buffers_avr, Buffers_max, Buffers_min, Cached, Cached_avr, &
+      INTEGER(KIND=int_8) :: Buffers, Buffers_avr, Buffers_max, Buffers_min, Cached, Cached_avr, &
          Cached_max, Cached_min, MemFree, MemFree_avr, MemFree_max, MemFree_min, MemLikelyFree, &
          MemLikelyFree_avr, MemLikelyFree_max, MemLikelyFree_min, MemTotal, MemTotal_avr, &
          MemTotal_max, MemTotal_min, Slab, Slab_avr, Slab_max, Slab_min, SReclaimable, &
          SReclaimable_avr, SReclaimable_max, SReclaimable_min
       INTEGER, DIMENSION(:), POINTER                     :: i_force_eval
-      LOGICAL                                            :: ata, do_echo_all_hosts, explicit, flag, &
-                                                            report_maxloc, trace, trace_master
+      LOGICAL                                            :: ata, direct_explicit, do_echo_all_hosts, &
+                                                            explicit, flag, report_maxloc, trace, &
+                                                            trace_master
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(enumeration_type), POINTER                    :: enum1, enum2
       TYPE(keyword_type), POINTER                        :: keyword
@@ -588,7 +594,7 @@ CONTAINS
       CALL section_vals_val_get(global_section, "BLACS_REPEATABLE", l_val=globenv%blacs_repeatable)
       CALL section_vals_val_get(global_section, "PREFERRED_DIAG_LIBRARY", i_val=i_diag)
       CALL section_vals_val_get(global_section, "DIRECT_GENERALIZED_DIAGONALIZATION", &
-                                l_val=globenv%direct_generalized_diagonalization)
+                                l_val=globenv%direct_generalized_diagonalization, explicit=direct_explicit)
       CALL section_vals_val_get(global_section, "PREFERRED_CHOLESKY_LIBRARY", i_val=i_cholesky)
       CALL section_vals_val_get(global_section, "PREFERRED_DGEMM_LIBRARY", i_val=i_dgemm)
       CALL section_vals_val_get(global_section, "EPS_CHECK_DIAG", r_val=globenv%eps_check_diag)
@@ -601,12 +607,16 @@ CONTAINS
       CALL section_vals_val_get(global_section, "ELPA_ONE_STAGE", l_val=globenv%elpa_one_stage)
       CALL section_vals_val_get(global_section, "ELPA_PRINT", l_val=globenv%elpa_print)
       CALL section_vals_val_get(global_section, "DLAF_NEIGVEC_MIN", i_val=globenv%dlaf_neigvec_min)
+      CALL section_vals_val_get(global_section, "CUSOLVER_N_MIN", i_val=globenv%cusolver_n_min)
+      IF (globenv%cusolver_n_min < 0) CPABORT("CUSOLVER_N_MIN must be nonnegative")
       CALL section_vals_val_get(global_section, "DLAF_CHOLESKY_N_MIN", i_val=globenv%dlaf_cholesky_n_min)
       CALL section_vals_val_get(global_section, "PREFERRED_FFT_LIBRARY", i_val=i_fft)
       CALL section_vals_val_get(global_section, "PRINT_LEVEL", i_val=print_level)
       CALL section_vals_val_get(global_section, "PROGRAM_NAME", i_val=globenv%prog_name_id)
       CALL section_vals_val_get(global_section, "FFT_POOL_SCRATCH_LIMIT", i_val=globenv%fft_pool_scratch_limit)
       CALL section_vals_val_get(global_section, "FFTW_PLAN_TYPE", i_val=globenv%fftw_plan_type)
+      CALL section_vals_val_get(global_section, "FFTW_USE_GURU_INTERFACE", &
+                                l_val=globenv%fftw_use_guru_interface)
       CALL section_vals_val_get(global_section, "PROJECT_NAME", c_val=project_name)
       CALL section_vals_val_get(global_section, "FFTW_WISDOM_FILE_NAME", c_val=globenv%fftw_wisdom_file_name, &
                                 explicit=globenv%fftw_wisdom_file_explicit)
@@ -679,12 +689,15 @@ CONTAINS
          CPABORT("Unknown Cholesky decomposition library specified")
       END SELECT
 
+      globenv%default_fft_library = i_fft
       SELECT CASE (i_fft)
-      CASE (do_fft_sg)
-         globenv%default_fft_library = "FFTSG"
-      CASE (do_fft_fftw3)
-         globenv%default_fft_library = "FFTW3"
+      CASE (FFT_LIBRARY_BACKEND_DEFAULT)
+         fft_lib_string = "DEFAULT"
+      CASE (FFT_LIBRARY_BACKEND_FFTW)
+         fft_lib_string = "FFTW"
          CALL cite_reference(Frigo2005)
+      CASE (FFT_LIBRARY_BACKEND_GPU)
+         fft_lib_string = "GPU"
       CASE DEFAULT
          CPABORT("Unknown FFT library specified")
       END SELECT
@@ -857,7 +870,7 @@ CONTAINS
             start_section_label//"| Run type", &
             ADJUSTR(TRIM(enum_i2c(enum2, globenv%run_type_id))), &
             start_section_label//"| FFT library", &
-            ADJUSTR(globenv%default_fft_library(:40)), &
+            ADJUSTR(TRIM(fft_lib_string)), &
             start_section_label//"| Diagonalization library", &
             ADJUSTR(globenv%diag_library(:40)), &
             start_section_label//"| Cholesky decomposition library", &
@@ -867,27 +880,32 @@ CONTAINS
 
          IF (globenv%diag_library == "ELPA") THEN
             WRITE (UNIT=output_unit, FMT="(T2,A,T71,I10)") &
-               start_section_label//"| Minimum number of eigenvectors for ELPA usage", &
+               start_section_label//"| Minimum matrix order for ELPA usage", &
                globenv%elpa_neigvec_min
          END IF
 
          IF (globenv%diag_library == "DLAF") THEN
             WRITE (UNIT=output_unit, FMT="(T2,A,T71,I10)") &
-               start_section_label//"| Minimum number of eigenvectors for DLAF usage", &
+               start_section_label//"| Minimum matrix order for DLAF usage", &
                globenv%dlaf_neigvec_min
          END IF
 
          IF (globenv%diag_library == "cuSOLVER" .OR. globenv%diag_library == "ScaLAPACK" .OR. &
              globenv%diag_library == "DLAF") THEN
-            WRITE (UNIT=output_unit, FMT="(T2,A,T71,L10)") &
-               start_section_label//"| Direct generalized diagonalization requested", &
-               globenv%direct_generalized_diagonalization
+            IF (.NOT. direct_explicit) THEN
+               WRITE (UNIT=output_unit, FMT="(T2,A,T71,A10)") &
+                  start_section_label//"| Direct generalized diagonalization", "automatic"
+            ELSE
+               WRITE (UNIT=output_unit, FMT="(T2,A,T71,L10)") &
+                  start_section_label//"| Direct generalized diagonalization requested", &
+                  globenv%direct_generalized_diagonalization
+            END IF
          END IF
 
-         IF (globenv%diag_library == "cuSOLVER") THEN
+         IF (globenv%diag_library == "cuSOLVER" .AND. globenv%cusolver_n_min > 0) THEN
             WRITE (UNIT=output_unit, FMT="(T2,A,T71,I10)") &
                start_section_label//"| Minimum matrix size for cuSOLVER diagonalization", &
-               cusolver_n_min
+               globenv%cusolver_n_min
          END IF
 
          IF (globenv%cholesky_library == "DLAF") THEN
@@ -1061,6 +1079,7 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(global_environment_type), POINTER             :: globenv
 
+      CHARACTER(LEN=40)                                  :: fft_backend_name, fft_guru_string
       INTEGER                                            :: output_unit
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(section_vals_type), POINTER                   :: global_section
@@ -1073,7 +1092,23 @@ CONTAINS
 
       CALL integral_setup_library(global_section)
       CALL fft_setup_library(globenv, global_section)
-      CALL diag_setup_library(globenv, global_section)
+      CALL diag_setup_library(globenv, global_section, para_env)
+
+      SELECT CASE (fft_backend_in_use())
+      CASE (FFT_LIBRARY_BACKEND_FFTW)
+         fft_backend_name = "FFTW"
+      CASE (FFT_LIBRARY_BACKEND_GPU)
+         fft_backend_name = "GPU"
+      CASE DEFAULT
+         fft_backend_name = "UNKNOWN"
+      END SELECT
+      fft_guru_string = MERGE("T", "F", fft_has_guru_interface())
+      IF (output_unit > 0) THEN
+         WRITE (output_unit, '(T2,A,T41,A40)') "GLOBAL| FFT backend in use", &
+            ADJUSTR(TRIM(fft_backend_name))
+         WRITE (output_unit, '(T2,A,T41,A40)') "GLOBAL| FFTW guru interface", &
+            ADJUSTR(TRIM(fft_guru_string))
+      END IF
 
       ! Run a one-time correctness check of the ELPA complex kernels if they may be used.
       IF (diag_type == FM_DIAG_TYPE_ELPA .AND. diag_lib_explicit) THEN
@@ -1124,63 +1159,46 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: global_section
 
       CHARACTER(LEN=3*default_string_length)             :: message
-      COMPLEX(KIND=dp), DIMENSION(4, 4, 4)               :: zz
       INTEGER                                            :: stat
-      INTEGER, DIMENSION(3)                              :: n
       LOGICAL                                            :: try_fftw
-
-      n(:) = 4
-      zz(:, :, :) = 0.0_dp
 
       ! Setup the FFT library
       ! If the user has specified PREFERRED_FFT_LIBRARY try that first (default FFTW3)
       ! If that one is not available, try FFTW3 (unless it has been tried already)
       ! If FFTW3 is not available use FFTSG
 
-      IF (globenv%default_fft_library == "FFTW3") THEN
+      IF (globenv%default_fft_library == FFT_LIBRARY_BACKEND_FFTW) THEN
          try_fftw = .FALSE.
       ELSE
          try_fftw = .TRUE.
       END IF
 
       ! Initialize FFT library with the user's preferred FFT library
-      CALL init_fft(fftlib=TRIM(globenv%default_fft_library), &
+      CALL init_fft(fftlib=globenv%default_fft_library, &
                     alltoall=section_get_lval(global_section, "ALLTOALL_SGL"), &
                     pool_limit=globenv%fft_pool_scratch_limit, &
                     wisdom_file=globenv%fftw_wisdom_file_name, &
-                    plan_style=globenv%fftw_plan_type)
+                    plan_style=globenv%fftw_plan_type, status=stat, &
+                    use_guru_interface=globenv%fftw_use_guru_interface)
 
-      ! Check for FFT library
-      CALL fft3d(FWFFT, n, zz, status=stat)
       IF (stat /= 0) THEN
          IF (try_fftw) THEN
-            message = "FFT library "//TRIM(globenv%default_fft_library)// &
-                      " is not available. Trying FFT library FFTW3."
+            IF (globenv%default_fft_library == FFT_LIBRARY_BACKEND_DEFAULT) THEN
+               message = "FFT library DEFAULT is not available. Trying FFT library FFTW."
+            ELSE
+               message = "FFT library GPU is not available. Trying FFT library FFTW."
+            END IF
             CPWARN(TRIM(message))
-            globenv%default_fft_library = "FFTW3"
-            CALL init_fft(fftlib=TRIM(globenv%default_fft_library), &
+            globenv%default_fft_library = FFT_LIBRARY_BACKEND_FFTW
+            CALL init_fft(fftlib=globenv%default_fft_library, &
                           alltoall=section_get_lval(global_section, "ALLTOALL_SGL"), &
                           pool_limit=globenv%fft_pool_scratch_limit, &
                           wisdom_file=globenv%fftw_wisdom_file_name, &
-                          plan_style=globenv%fftw_plan_type)
-
-            CALL fft3d(FWFFT, n, zz, status=stat)
+                          plan_style=globenv%fftw_plan_type, status=stat, &
+                          use_guru_interface=globenv%fftw_use_guru_interface)
          END IF
          IF (stat /= 0) THEN
-            message = "FFT library "//TRIM(globenv%default_fft_library)// &
-                      " is not available. Trying FFT library FFTSG."
-            CPWARN(TRIM(message))
-            globenv%default_fft_library = "FFTSG"
-            CALL init_fft(fftlib=TRIM(globenv%default_fft_library), &
-                          alltoall=section_get_lval(global_section, "ALLTOALL_SGL"), &
-                          pool_limit=globenv%fft_pool_scratch_limit, &
-                          wisdom_file=globenv%fftw_wisdom_file_name, &
-                          plan_style=globenv%fftw_plan_type)
-
-            CALL fft3d(FWFFT, n, zz, status=stat)
-            IF (stat /= 0) THEN
-               CPABORT("FFT library FFTSG does not work. No FFT library available.")
-            END IF
+            CPABORT("FFT library FFTW does not work. No FFT library available.")
          END IF
       END IF
 
@@ -1191,25 +1209,40 @@ CONTAINS
 !>
 !> \param globenv ...
 !> \param global_section ...
+!> \param para_env CP2K communicator
 !> \author MI
 ! **************************************************************************************************
-   SUBROUTINE diag_setup_library(globenv, global_section)
+   SUBROUTINE diag_setup_library(globenv, global_section, para_env)
       TYPE(global_environment_type), POINTER             :: globenv
       TYPE(section_vals_type), POINTER                   :: global_section
+      TYPE(mp_para_env_type), INTENT(IN)                 :: para_env
 
-      LOGICAL                                            :: diag_lib_explicit, fallback_applied
+      INTEGER                                            :: device_count
+      LOGICAL                                            :: diag_lib_explicit, direct_explicit, &
+                                                            fallback_applied, stage_explicit
 
       CALL section_vals_val_get(global_section, "PREFERRED_DIAG_LIBRARY", explicit=diag_lib_explicit)
+      cusolver_n_min = globenv%cusolver_n_min
+      CALL section_vals_val_get(global_section, "DIRECT_GENERALIZED_DIAGONALIZATION", explicit=direct_explicit)
+      CALL section_vals_val_get(global_section, "ELPA_ONE_STAGE", explicit=stage_explicit)
+      device_count = 0
+      IF (globenv%diag_library == "ELPA") THEN
+         device_count = offload_get_device_count()
+         CALL para_env%min(device_count)
+      END IF
 
       CALL diag_init(diag_lib=TRIM(globenv%diag_library), &
                      fallback_applied=fallback_applied, &
                      diag_lib_explicit_input=diag_lib_explicit, &
+                     auto_generalized_input=.NOT. direct_explicit, &
                      elpa_kernel=globenv%k_elpa, &
                      elpa_c_kernel=globenv%k_elpa_c, &
                      elpa_neigvec_min_input=globenv%elpa_neigvec_min, &
                      elpa_qr=globenv%elpa_qr, &
                      elpa_print=globenv%elpa_print, &
                      elpa_one_stage=globenv%elpa_one_stage, &
+                     elpa_auto_stage_input=.NOT. stage_explicit, &
+                     elpa_gpu_available_input=device_count > 0, &
                      dlaf_neigvec_min_input=globenv%dlaf_neigvec_min, &
                      eps_check_diag_input=globenv%eps_check_diag, &
                      direct_generalized_diagonalization_input= &
@@ -1295,8 +1328,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE cp2k_get_walltime(section, keyword_name, walltime)
       TYPE(section_vals_type), POINTER                   :: section
-      CHARACTER(LEN=*), INTENT(in)                       :: keyword_name
-      REAL(KIND=dp), INTENT(out)                         :: walltime
+      CHARACTER(LEN=*), INTENT(IN)                       :: keyword_name
+      REAL(KIND=dp), INTENT(OUT)                         :: walltime
 
       CHARACTER(LEN=1)                                   :: c1, c2
       CHARACTER(LEN=100)                                 :: txt
@@ -1360,6 +1393,8 @@ CONTAINS
       ! Clean up
       NULLIFY (logger)
       logger => cp_get_default_logger()
+      iw = cp_print_key_unit_nr(logger, root_section, "GLOBAL%PROGRAM_RUN_INFO", &
+                                extension=".log")
       IF (do_finalize) THEN
          CALL deallocate_spherical_harmonics()
          CALL deallocate_orbital_pointers()
@@ -1368,15 +1403,12 @@ CONTAINS
          ! the LibXC functional objects are kept alive across calculations
          CALL libxc_release_workers()
          ! finalize the fft (i.e. writes the wisdom if FFTW3 and a wisdom file was specified)
-         CALL finalize_fft(para_env, globenv%fftw_wisdom_file_name, &
-                           export_wisdom=globenv%fftw_wisdom_file_explicit)
+         CALL finalize_fft(globenv%fftw_wisdom_file_name)
          CALL finalize_libvori()
       END IF
 
       ! Write message passing performance info
 
-      iw = cp_print_key_unit_nr(logger, root_section, "GLOBAL%PROGRAM_RUN_INFO", &
-                                extension=".log")
       CALL describe_mp_perf_env(iw)
       CALL cp_print_key_finished_output(iw, logger, root_section, &
                                         "GLOBAL%PROGRAM_RUN_INFO")

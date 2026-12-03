@@ -21,11 +21,12 @@ CONTAINS
       USE kinds, ONLY: dp
       USE spectral_localizer, ONLY: localizer_evaluate, localizer_periodic_evaluate
       IMPLICIT NONE
-      COMPLEX(dp) :: h0(2, 2), s0(2, 2), r0(2, 2, 2), zero(2, 2, 2)
+      COMPLEX(dp)                                        :: h0(2, 2), s0(2, 2), r0(2, 2, 2), &
+                                                            zero(2, 2, 2)
       COMPLEX(dp), ALLOCATABLE :: h(:, :), s(:, :), r(:, :, :), hs(:, :), ss(:, :), &
                                   rs(:, :, :), cosine(:, :, :), sine(:, :, :)
-      INTEGER :: i, j, n, index, status
-      REAL(dp) :: gap, ratio, reference, two_pi
+      INTEGER                                            :: i, j, n, index, status
+      REAL(dp)                                           :: gap, ratio, reference, two_pi
 
       ! Spin-degenerate atomic pencil: generalized gap sqrt((2-E)**2+kappa**2*|r-point|**2).
       s0 = 0.0_dp
@@ -116,13 +117,13 @@ CONTAINS
 !> \param r Centered Cartesian positions
 ! **************************************************************************************************
       SUBROUTINE qwz_model(length, mass, torus, h, s, r)
-      INTEGER, INTENT(IN)                                :: length
-      REAL(dp), INTENT(IN)                               :: mass
-      LOGICAL, INTENT(IN)                                :: torus
-      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: h(:, :), s(:, :), r(:, :, :)
+         INTEGER, INTENT(IN)                                :: length
+         REAL(dp), INTENT(IN)                               :: mass
+         LOGICAL, INTENT(IN)                                :: torus
+         COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: h(:, :), s(:, :), r(:, :, :)
 
-      COMPLEX(dp)                                        :: tx(2, 2), ty(2, 2)
-      INTEGER                                            :: i, j, n, orbital, x, y
+         COMPLEX(dp)                                        :: tx(2, 2), ty(2, 2)
+         INTEGER                                            :: i, j, n, orbital, x, y
 
          n = 2*length**2
          ALLOCATE (h(n, n), s(n, n), r(n, n, 2))
@@ -250,16 +251,16 @@ CONTAINS
 !> \note Wilkinson's matrix has exponential LU pivot growth despite a large singular gap.
 ! **************************************************************************************************
       SUBROUTINE determinant_controls()
-      INTEGER, PARAMETER                                 :: m = 64, quarter = m/4
+         INTEGER, PARAMETER                                 :: m = 64, quarter = m/4
 
-      COMPLEX(dp)                                        :: block(m, m), metric(m/2, m/2), &
-                                                            unused(1, 1), workspace(5*m)
-      INTEGER                                            :: col, col_sign, info, orientation, &
-                                                            paired_col, paired_row, RESULT, row, &
-                                                            row_sign
-      REAL(dp)                                           :: matrix(m, m), measured_gap, &
-                                                            metric_condition, real_work(5*m), &
-                                                            svd_gap, values(m)
+         COMPLEX(dp)                                        :: block(m, m), metric(m/2, m/2), &
+                                                               unused(1, 1), workspace(5*m)
+         INTEGER                                            :: col, col_sign, info, orientation, &
+                                                               paired_col, paired_row, RESULT, &
+                                                               row, row_sign
+         REAL(dp)                                           :: matrix(m, m), measured_gap, &
+                                                               metric_condition, real_work(5*m), &
+                                                               svd_gap, values(m)
 
          metric = 0.0_dp
          DO row = 1, m/2
@@ -312,8 +313,8 @@ CONTAINS
 !> \param energy Query energy
 ! **************************************************************************************************
       SUBROUTINE evaluate(hh, ss, rr, point, energy)
-      COMPLEX(dp), INTENT(IN)                            :: hh(:, :), ss(:, :), rr(:, :, :)
-      REAL(dp), INTENT(IN)                               :: point(3), energy
+         COMPLEX(dp), INTENT(IN)                            :: hh(:, :), ss(:, :), rr(:, :, :)
+         REAL(dp), INTENT(IN)                               :: point(3), energy
 
          CALL localizer_3d_evaluate(hh, ss, rr, point, energy, 0.5_dp, 1.e-10_dp, 1.e-10_dp, 1.e-10_dp, &
                                     index, gap, ratio, status)
@@ -323,10 +324,11 @@ CONTAINS
 !> \param m Onsite mass; periodic Bloch mass is m+cos(kx)+cos(ky)+cos(kz)
 ! **************************************************************************************************
       SUBROUTINE dirac_model(m)
-      REAL(dp), INTENT(IN)                               :: m
+         REAL(dp), INTENT(IN)                               :: m
 
-      INTEGER                                            :: col, direction, neighbor, orbital, &
-                                                            other, pos(3), row, site, spin, x, y, z
+         INTEGER                                            :: col, direction, neighbor, orbital, &
+                                                               other, pos(3), row, site, spin, x, &
+                                                               y, z
 
          h = 0.0_dp
          s = 0.0_dp
@@ -371,10 +373,13 @@ CONTAINS
       USE cp_dbcsr_api, ONLY: dbcsr_create, dbcsr_distribution_new, dbcsr_distribution_release, &
                               dbcsr_distribution_type, dbcsr_finalize, dbcsr_finalize_lib, &
                               dbcsr_init_lib, dbcsr_put_block, dbcsr_type_no_symmetry
+      USE fft_api, ONLY: FFT_LIBRARY_BACKEND_DEFAULT, FFT_LIBRARY_FFTW_MODE_ESTIMATE
       USE fft_tools, ONLY: finalize_fft, init_fft
       USE kinds, ONLY: dp
       USE mathconstants, ONLY: twopi
       USE message_passing, ONLY: mp_para_env_type
+      USE offload_api, ONLY: offload_get_device_count, &
+                             offload_set_chosen_device
       USE spectral_localizer_bloch, ONLY: localizer_flatten_bloch
       USE spectral_localizer_dbcsr, ONLY: localizer_dbcsr_dense, localizer_dbcsr_release, localizer_matrix_type
       USE spectral_localizer_flatten, ONLY: localizer_flatten_checked
@@ -396,8 +401,14 @@ CONTAINS
       CHARACTER(LEN=32) :: argument
 
       io = cp_logger_get_default_io_unit()
+      ! Select the active offload device before initializing the FFT library.
+      IF (offload_get_device_count() > 0) THEN
+         CALL offload_set_chosen_device(MOD(para_env%mepos, offload_get_device_count()))
+      END IF
       CALL dbcsr_init_lib(para_env%get_handle(), io)
-      CALL init_fft('FFTW3', alltoall=.FALSE., pool_limit=4, wisdom_file='', plan_style=1)
+      CALL init_fft(FFT_LIBRARY_BACKEND_DEFAULT, alltoall=.FALSE., pool_limit=4, wisdom_file='', &
+                    plan_style=FFT_LIBRARY_FFTW_MODE_ESTIMATE, status=status)
+      IF (status /= 0) CPABORT("FFT initalization step failed")
       nr = para_env%num_pe
       nc = 1
       DO i = 1, command_argument_count()
@@ -494,7 +505,7 @@ CONTAINS
       CALL dbcsr_distribution_release(distribution)
       DEALLOCATE (process_grid, row_dist, col_dist, sizes)
       CALL dbcsr_finalize_lib()
-      CALL finalize_fft(para_env, '')
+      CALL finalize_fft('')
    CONTAINS
 
 ! **************************************************************************************************
@@ -503,10 +514,10 @@ CONTAINS
 !> \param matrix New complex DBCSR operator
 ! **************************************************************************************************
       SUBROUTINE make_operator(dense, matrix)
-      COMPLEX(dp), INTENT(IN)                            :: dense(:, :)
-      TYPE(localizer_matrix_type), INTENT(OUT)           :: matrix
+         COMPLEX(dp), INTENT(IN)                            :: dense(:, :)
+         TYPE(localizer_matrix_type), INTENT(OUT)           :: matrix
 
-      INTEGER                                            :: col, first, last, left, right, row
+         INTEGER                                            :: col, first, last, left, right, row
 
          CALL dbcsr_create(matrix%real_part, 'FLATTEN REAL', distribution, dbcsr_type_no_symmetry, sizes, sizes)
          CALL dbcsr_create(matrix%imaginary_part, template=matrix%real_part)

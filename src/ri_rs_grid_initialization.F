@@ -10,6 +10,7 @@
 ! **************************************************************************************************
 MODULE ri_rs_grid_initialization
    USE basis_set_types,                 ONLY: gto_basis_set_type
+   USE cell_types,                      ONLY: cell_type
    USE input_constants,                 ONLY: do_gapw_log,&
                                               ri_rs_small_cell_full_kp
    USE kinds,                           ONLY: default_string_length,&
@@ -24,8 +25,10 @@ MODULE ri_rs_grid_initialization
                                               deallocate_grid_atom,&
                                               grid_atom_type
    USE ri_rs_types,                     ONLY: rirs_grid_type
-   USE ri_rs_utils,                     ONLY: evaluate_ao_basis_on_points,&
+   USE ri_rs_utils,                     ONLY: collect_cluster_grid_points,&
+                                              evaluate_ao_basis_on_points,&
                                               filter_grid_to_voronoi,&
+                                              get_local_l_range,&
                                               get_rirs_cluster_atoms
    USE string_utilities,                ONLY: uppercase
    USE util,                            ONLY: locate
@@ -33,9 +36,15 @@ MODULE ri_rs_grid_initialization
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_grid_initialization'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_grid_initialization'
 
-   PUBLIC :: initialize_ri_rs_grid
+   PUBLIC :: initialize_ri_rs_grid, find_translation_orbits, rs_ao_ratio_of_kind, &
+             translation_atom_images
+
+   TYPE :: atom_ao_block_type
+      INTEGER, ALLOCATABLE                 :: point_indices(:)
+      REAL(KIND=dp), ALLOCATABLE           :: values(:, :) ! (AO, active point)
+   END TYPE atom_ao_block_type
 
 CONTAINS
 
@@ -189,12 +198,17 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(rirs_grid_type), INTENT(IN)                   :: radial_lebedev_grids(:)
 
-      INTEGER                                            :: iatom, ikind, my_group, ngroups, npoints
+      INTEGER                                            :: iatom, icenter, ikind, my_group, &
+                                                            ncenters, ngroups, npoints
       TYPE(mp_comm_type)                                 :: atom_env
 
       CPASSERT(.NOT. ALLOCATED(bs_env%ri_rs%atomic_grids))
+      ! Translation orbits: only the representative atoms (grid_centers) get their own
+      ! Cholesky selection; images receive a copy in broadcast_ri_rs_grids.
+      CALL find_translation_orbits(bs_env)
+      ncenters = SIZE(bs_env%ri_rs%grid_opt%grid_centers)
       ALLOCATE (bs_env%ri_rs%atomic_grids(bs_env%n_atom))
-      ngroups = MIN(bs_env%n_atom, bs_env%para_env%num_pe)
+      ngroups = MIN(ncenters, bs_env%para_env%num_pe)
       my_group = MOD(bs_env%para_env%mepos, ngroups)
       CALL atom_env%from_split(bs_env%para_env, my_group)
       DO iatom = 1, bs_env%n_atom
@@ -203,9 +217,11 @@ CONTAINS
                            bs_env%basis_set_AO(ikind)%gto_basis_set%nsgf)
          bs_env%ri_rs%atomic_grids(iatom)%npts = npoints
          ALLOCATE (bs_env%ri_rs%atomic_grids(iatom)%raw_points(3, npoints))
-
-         IF (MOD(iatom - 1, ngroups) == my_group) THEN
-            CALL select_cholesky_grid_iatom(bs_env, radial_lebedev_grids, iatom, atom_env)
+      END DO
+      DO icenter = 1, ncenters
+         IF (MOD(icenter - 1, ngroups) == my_group) THEN
+            CALL select_cholesky_grid_iatom(bs_env, radial_lebedev_grids, &
+                                            bs_env%ri_rs%grid_opt%grid_centers(icenter), atom_env)
          END IF
       END DO
       CALL atom_env%free()
@@ -227,24 +243,23 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'select_cholesky_grid_iatom'
 
       CHARACTER(LEN=3*default_string_length)             :: failure
-      INTEGER                                            :: handle, igrid_point, npoints, nretained
-      INTEGER, ALLOCATABLE :: ao_point_indices(:), atom_n_ao(:), atom_point_offsets(:), &
-         atom_value_offsets(:), cluster_atoms(:), cluster_cells(:, :), selected_indices(:)
+      INTEGER                                            :: handle, i, nretained
+      INTEGER, ALLOCATABLE                               :: cluster_atoms(:), cluster_kinds(:), &
+                                                            selected_indices(:)
       LOGICAL, ALLOCATABLE                               :: inside_voronoi(:)
-      REAL(KIND=dp)                                      :: center(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: ao_values(:), cluster_centers(:, :), &
+      REAL(KIND=dp), ALLOCATABLE                         :: cluster_centers(:, :), &
                                                             cluster_points(:, :)
+      TYPE(atom_ao_block_type), ALLOCATABLE              :: ao_blocks(:)
 
       CALL timeset(routineN, handle)
 
       CALL get_rirs_cluster_atoms(bs_env%ri_rs%particle_set, bs_env%ri_rs%cell, iatom, &
                                   bs_env%ri_rs%grid_opt%cutoff_atomic_cluster, cluster_atoms, &
-                                  cluster_cells, cluster_centers)
-      center = cluster_centers(:, 1)
-      CALL collect_cluster_lebedev_points(bs_env, radial_lebedev_grids, cluster_atoms, &
-                                          cluster_centers, center, cluster_points)
-      npoints = SIZE(cluster_points, 2)
-      ALLOCATE (inside_voronoi(npoints))
+                                  centers=cluster_centers)
+      ALLOCATE (cluster_kinds(SIZE(cluster_atoms)))
+      cluster_kinds(:) = [(bs_env%ri_rs%particle_set(cluster_atoms(i))%atomic_kind%kind_number, i=1, SIZE(cluster_atoms))]
+      CALL collect_cluster_grid_points(radial_lebedev_grids, cluster_kinds, cluster_centers, cluster_points)
+      ALLOCATE (inside_voronoi(SIZE(cluster_points, 2)))
       CALL filter_grid_to_voronoi(cluster_points, iatom, bs_env%ri_rs%particle_set, &
                                   bs_env%ri_rs%cell, mask=inside_voronoi)
       IF (COUNT(inside_voronoi) < bs_env%ri_rs%atomic_grids(iatom)%npts) THEN
@@ -254,25 +269,20 @@ CONTAINS
          CPABORT(TRIM(failure))
       END IF
 
-      CALL evaluate_cluster_ao_values(bs_env, cluster_atoms, cluster_centers, center, cluster_points, &
-                                      ao_point_indices, atom_point_offsets, atom_value_offsets, &
-                                      atom_n_ao, ao_values)
-      ALLOCATE (selected_indices(bs_env%ri_rs%atomic_grids(iatom)%npts))
-      CALL select_cholesky_grid_points(ao_point_indices, atom_point_offsets, atom_value_offsets, &
-                                       atom_n_ao, ao_values, npoints, &
-                                       inside_voronoi, selected_indices, atom_env)
+      ALLOCATE (ao_blocks(SIZE(cluster_atoms)), selected_indices(bs_env%ri_rs%atomic_grids(iatom)%npts))
+      CALL evaluate_cluster_ao_values(bs_env, cluster_kinds, cluster_centers, cluster_points, ao_blocks)
+      CALL select_cholesky_grid_points(ao_blocks, cluster_points, inside_voronoi, selected_indices, &
+                                       atom_env, bs_env%ri_rs%grid_opt%reproducible_ties)
       nretained = COUNT(selected_indices > 0)
       IF (nretained == 0) THEN
          WRITE (failure, '(A,I0,A)') 'Atom ', iatom, &
             ': Cholesky selection found no numerically independent point.'
          CPABORT(TRIM(failure))
       ELSE IF (nretained < SIZE(selected_indices)) THEN
-         CALL complete_grid_by_maximin_distance(cluster_points, inside_voronoi, selected_indices)
+         CALL complete_grid_by_maximin_distance(cluster_points, inside_voronoi, selected_indices, &
+                                                bs_env%ri_rs%grid_opt%reproducible_ties)
       END IF
-      DO igrid_point = 1, SIZE(selected_indices)
-         bs_env%ri_rs%atomic_grids(iatom)%raw_points(:, igrid_point) = &
-            cluster_points(:, selected_indices(igrid_point))
-      END DO
+      bs_env%ri_rs%atomic_grids(iatom)%raw_points(:, :) = cluster_points(:, selected_indices)
 
       CALL timestop(handle)
 
@@ -283,13 +293,17 @@ CONTAINS
 !> \param cluster_points Coordinates r_l of all existing cluster-grid points.
 !> \param inside_voronoi True for points inside the atomic Voronoi cell V_A.
 !> \param selected_indices Cholesky indices on entry and the completed indices on exit.
+!> \param reproducible_ties Lexicographic tie rule (else the first point within 1e-8 of the maximum).
 ! **************************************************************************************************
-   SUBROUTINE complete_grid_by_maximin_distance(cluster_points, inside_voronoi, selected_indices)
+   SUBROUTINE complete_grid_by_maximin_distance(cluster_points, inside_voronoi, selected_indices, &
+                                                reproducible_ties)
       REAL(KIND=dp), INTENT(IN)                          :: cluster_points(:, :)
       LOGICAL, INTENT(IN)                                :: inside_voronoi(:)
       INTEGER, INTENT(INOUT)                             :: selected_indices(:)
+      LOGICAL, INTENT(IN)                                :: reproducible_ties
 
-      REAL(KIND=dp), PARAMETER                           :: tie_tolerance = 1.0E-8_dp
+      REAL(KIND=dp), PARAMETER :: tie_tolerance = 1.0E-8_dp, &
+         tie_tolerance_reproducible = 1.0E-10_dp
 
       INTEGER                                            :: igrid_point, inew_point, iselected, &
                                                             nretained
@@ -307,262 +321,170 @@ CONTAINS
       unselected_inside(:) = inside_voronoi
       nearest_distance_sq(:) = HUGE(1.0_dp)
 
-      ! Initialize ρ_l^2 in Eq. (11) from all retained Cholesky points.
-      DO iselected = 1, nretained
-         unselected_inside(selected_indices(iselected)) = .FALSE.
-         DO igrid_point = 1, SIZE(inside_voronoi)
-            IF (.NOT. unselected_inside(igrid_point)) CYCLE
-            distance_sq = SUM((cluster_points(:, igrid_point) - &
-                               cluster_points(:, selected_indices(iselected)))**2)
-            nearest_distance_sq(igrid_point) = &
-               MIN(nearest_distance_sq(igrid_point), distance_sq)
-         END DO
-      END DO
-
-      DO WHILE (nretained < SIZE(selected_indices))
-         inew_point = 0
-         largest_distance_sq = MAXVAL(nearest_distance_sq, MASK=unselected_inside)
-         DO igrid_point = 1, SIZE(inside_voronoi)
-            IF (.NOT. unselected_inside(igrid_point)) CYCLE
-            ! Ties up to rounding go to the first point, independent of the compiler.
-            IF (nearest_distance_sq(igrid_point) >= (1.0_dp - tie_tolerance)*largest_distance_sq) THEN
-               inew_point = igrid_point
-               EXIT
+      DO iselected = 1, SIZE(selected_indices)
+         IF (iselected > nretained) THEN
+            largest_distance_sq = MAXVAL(nearest_distance_sq, MASK=unselected_inside)
+            IF (reproducible_ties) THEN
+               selected_indices(iselected) = pick_tied_point(nearest_distance_sq, unselected_inside, &
+                                                             cluster_points, &
+                                                             tie_tolerance_reproducible*largest_distance_sq)
+            ELSE
+               ! Ties up to rounding go to the first point, as in the Cholesky selection.
+               selected_indices(iselected) = FINDLOC(unselected_inside .AND. &
+                                                     nearest_distance_sq >= (1.0_dp - tie_tolerance)*largest_distance_sq, &
+                                                     .TRUE., DIM=1)
             END IF
-         END DO
-         CPASSERT(inew_point > 0)
-
-         nretained = nretained + 1
-         selected_indices(nretained) = inew_point
+            CPASSERT(selected_indices(iselected) > 0)
+         END IF
+         inew_point = selected_indices(iselected)
          unselected_inside(inew_point) = .FALSE.
          DO igrid_point = 1, SIZE(inside_voronoi)
             IF (.NOT. unselected_inside(igrid_point)) CYCLE
-            distance_sq = SUM((cluster_points(:, igrid_point) - &
-                               cluster_points(:, inew_point))**2)
-            nearest_distance_sq(igrid_point) = &
-               MIN(nearest_distance_sq(igrid_point), distance_sq)
+            distance_sq = SUM((cluster_points(:, igrid_point) - cluster_points(:, inew_point))**2)
+            nearest_distance_sq(igrid_point) = MIN(nearest_distance_sq(igrid_point), distance_sq)
          END DO
       END DO
    END SUBROUTINE complete_grid_by_maximin_distance
 
 ! **************************************************************************************************
-!> \brief Collect all cluster Lebedev points used in Eqs. (5) and (7).
+!> \brief Store ϕ_μ(r_l) for the active points of each atom image in Eq. (7).
 !> \param bs_env ...
-!> \param radial_lebedev_grids ...
-!> \param cluster_atoms ...
-!> \param cluster_centers ...
-!> \param center Position of the central atom, defining atom-relative grid coordinates.
-!> \param cluster_points ...
+!> \param cluster_kinds Atomic kind of each image.
+!> \param cluster_centers Positions of the cluster images, central atom first.
+!> \param cluster_points Grid points relative to the central atom.
+!> \param ao_blocks Atom-local AO values and the corresponding cluster-point indices.
 ! **************************************************************************************************
-   SUBROUTINE collect_cluster_lebedev_points(bs_env, radial_lebedev_grids, cluster_atoms, &
-                                             cluster_centers, center, cluster_points)
+   SUBROUTINE evaluate_cluster_ao_values(bs_env, cluster_kinds, cluster_centers, cluster_points, ao_blocks)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      TYPE(rirs_grid_type), INTENT(IN)                   :: radial_lebedev_grids(:)
-      INTEGER, INTENT(IN)                                :: cluster_atoms(:)
-      REAL(KIND=dp), INTENT(IN)                          :: cluster_centers(:, :), center(3)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cluster_points(:, :)
-
-      INTEGER                                            :: cluster_iatom, i_cluster_atom, ikind, n, &
-                                                            npoints, offset
-
-      npoints = 0
-      DO i_cluster_atom = 1, SIZE(cluster_atoms)
-         ikind = bs_env%ri_rs%particle_set(cluster_atoms(i_cluster_atom))%atomic_kind%kind_number
-         npoints = npoints + radial_lebedev_grids(ikind)%npts
-      END DO
-      ALLOCATE (cluster_points(3, npoints))
-
-      offset = 0
-      DO i_cluster_atom = 1, SIZE(cluster_atoms)
-         cluster_iatom = cluster_atoms(i_cluster_atom)
-         ikind = bs_env%ri_rs%particle_set(cluster_iatom)%atomic_kind%kind_number
-         n = radial_lebedev_grids(ikind)%npts
-         cluster_points(:, offset + 1:offset + n) = radial_lebedev_grids(ikind)%raw_points + &
-                                                    SPREAD(cluster_centers(:, i_cluster_atom) - &
-                                                           center, 2, n)
-         offset = offset + n
-      END DO
-   END SUBROUTINE collect_cluster_lebedev_points
-
-! **************************************************************************************************
-!> \brief Evaluate ϕ_μ(r_l) needed for D_ll' in Eq. (7), using AO locality. Atom b uses the
-!>        point rows atom_point_offsets(b):atom_point_offsets(b+1)-1. Its column-major block
-!>        ϕ_μ(r_l) has shape (number of point rows, atom_n_ao(b)) and starts at
-!>        atom_value_offsets(b) in ao_values.
-!> \param bs_env ...
-!> \param cluster_atoms ...
-!> \param cluster_centers ...
-!> \param center Position of the central atom, defining atom-relative grid coordinates.
-!> \param cluster_points ...
-!> \param ao_point_indices Cluster-point index for every stored point row.
-!> \param atom_point_offsets First stored point row for each atom, followed by the final bound.
-!> \param atom_value_offsets First AO value for each atom, followed by the final bound.
-!> \param atom_n_ao Number of AO functions for each atom.
-!> \param ao_values Compact atom-local values ϕ_μ(r_l).
-! **************************************************************************************************
-   SUBROUTINE evaluate_cluster_ao_values(bs_env, cluster_atoms, cluster_centers, center, cluster_points, &
-                                         ao_point_indices, atom_point_offsets, atom_value_offsets, &
-                                         atom_n_ao, ao_values)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      INTEGER, INTENT(IN)                                :: cluster_atoms(:)
-      REAL(KIND=dp), INTENT(IN)                          :: cluster_centers(:, :), center(3), &
+      INTEGER, INTENT(IN)                                :: cluster_kinds(:)
+      REAL(KIND=dp), INTENT(IN)                          :: cluster_centers(:, :), &
                                                             cluster_points(:, :)
-      INTEGER, ALLOCATABLE, INTENT(OUT)                  :: ao_point_indices(:), &
-                                                            atom_point_offsets(:), &
-                                                            atom_value_offsets(:), atom_n_ao(:)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: ao_values(:)
+      TYPE(atom_ao_block_type), INTENT(OUT)              :: ao_blocks(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'evaluate_cluster_ao_values'
 
-      INTEGER :: cluster_iatom, first_point, first_value, handle, i_cluster_atom, igrid_point, &
-         ikind, last_point, last_value, nactive, npoints
+      INTEGER                                            :: handle, i, image, npoints
       INTEGER, ALLOCATABLE                               :: point_indices(:)
-      LOGICAL, ALLOCATABLE                               :: active(:)
-      REAL(KIND=dp)                                      :: source_position(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: atom_points(:, :), atom_values(:, :), &
-                                                            relative_points(:, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: atom_values(:, :), relative_points(:, :)
       TYPE(gto_basis_set_type), POINTER                  :: ao
 
       CALL timeset(routineN, handle)
-
       npoints = SIZE(cluster_points, 2)
-      ALLOCATE (relative_points(3, npoints))
-      ALLOCATE (point_indices(npoints))
-      point_indices(:) = [(igrid_point, igrid_point=1, npoints)]
-      ALLOCATE (active(npoints), atom_n_ao(SIZE(cluster_atoms)), &
-                atom_point_offsets(SIZE(cluster_atoms) + 1), &
-                atom_value_offsets(SIZE(cluster_atoms) + 1))
-
-      atom_point_offsets(1) = 1
-      atom_value_offsets(1) = 1
-      DO i_cluster_atom = 1, SIZE(cluster_atoms)
-         cluster_iatom = cluster_atoms(i_cluster_atom)
-         ikind = bs_env%ri_rs%particle_set(cluster_iatom)%atomic_kind%kind_number
-         ao => bs_env%basis_set_AO(ikind)%gto_basis_set
+      ALLOCATE (relative_points(3, npoints), point_indices(npoints))
+      point_indices(:) = [(i, i=1, npoints)]
+      DO image = 1, SIZE(ao_blocks)
+         ao => bs_env%basis_set_AO(cluster_kinds(image))%gto_basis_set
          CPASSERT(ao%kind_radius > 0.0_dp)
-         relative_points(:, :) = cluster_points + &
-                                 SPREAD(center - cluster_centers(:, i_cluster_atom), 2, npoints)
-
-         active(:) = SUM(relative_points**2, DIM=1) &
-                     <= ao%kind_radius**2
-         nactive = COUNT(active)
-         atom_n_ao(i_cluster_atom) = ao%nsgf
-         atom_point_offsets(i_cluster_atom + 1) = atom_point_offsets(i_cluster_atom) + nactive
-         atom_value_offsets(i_cluster_atom + 1) = atom_value_offsets(i_cluster_atom) + &
-                                                  nactive*atom_n_ao(i_cluster_atom)
+         relative_points(:, :) = cluster_points + SPREAD(cluster_centers(:, 1) - cluster_centers(:, image), 2, npoints)
+         ASSOCIATE (block => ao_blocks(image))
+            ALLOCATE (block%point_indices, SOURCE=PACK(point_indices, SUM(relative_points**2, DIM=1) <= ao%kind_radius**2))
+            IF (SIZE(block%point_indices) == 0) CYCLE
+            ALLOCATE (atom_values(SIZE(block%point_indices), ao%nsgf), SOURCE=0.0_dp)
+            CALL evaluate_ao_basis_on_points(atom_values, relative_points(:, block%point_indices), ao, &
+                                             [0.0_dp, 0.0_dp, 0.0_dp], bs_env%ri_rs%cell, minimum_image=.FALSE.)
+            ALLOCATE (block%values(ao%nsgf, SIZE(block%point_indices)))
+            block%values(:, :) = TRANSPOSE(atom_values)
+            DEALLOCATE (atom_values)
+         END ASSOCIATE
       END DO
-
-      ALLOCATE (ao_point_indices(atom_point_offsets(SIZE(cluster_atoms) + 1) - 1), &
-                ao_values(atom_value_offsets(SIZE(cluster_atoms) + 1) - 1))
-      DO i_cluster_atom = 1, SIZE(cluster_atoms)
-         cluster_iatom = cluster_atoms(i_cluster_atom)
-         ikind = bs_env%ri_rs%particle_set(cluster_iatom)%atomic_kind%kind_number
-         ao => bs_env%basis_set_AO(ikind)%gto_basis_set
-         relative_points(:, :) = cluster_points + &
-                                 SPREAD(center - cluster_centers(:, i_cluster_atom), 2, npoints)
-
-         active(:) = SUM(relative_points**2, DIM=1) &
-                     <= ao%kind_radius**2
-         first_point = atom_point_offsets(i_cluster_atom)
-         last_point = atom_point_offsets(i_cluster_atom + 1) - 1
-         first_value = atom_value_offsets(i_cluster_atom)
-         last_value = atom_value_offsets(i_cluster_atom + 1) - 1
-         nactive = last_point - first_point + 1
-         ao_point_indices(first_point:last_point) = PACK(point_indices, active)
-         ALLOCATE (atom_points(3, nactive), atom_values(nactive, ao%nsgf))
-         atom_points(:, :) = RESHAPE(PACK(relative_points, SPREAD(active, 1, 3)), [3, nactive])
-         atom_values(:, :) = 0.0_dp
-         source_position = 0.0_dp
-         CALL evaluate_ao_basis_on_points(atom_values, atom_points, ao, source_position, &
-                                          bs_env%ri_rs%cell, minimum_image=.FALSE.)
-         ao_values(first_value:last_value) = RESHAPE(atom_values, [nactive*ao%nsgf])
-         DEALLOCATE (atom_points, atom_values)
-      END DO
-
       CALL timestop(handle)
-
    END SUBROUTINE evaluate_cluster_ao_values
 
 ! **************************************************************************************************
 !> \brief Apply the Cholesky selection of Eqs. (7)-(10) and retain selected points in V_A.
-!> \param ao_point_indices Cluster-point index for every stored point row.
-!> \param atom_point_offsets First stored point row for each atom, followed by the final bound.
-!> \param atom_value_offsets First AO value for each atom, followed by the final bound.
-!> \param atom_n_ao Number of AO functions for each atom.
-!> \param ao_values Compact atom-local values ϕ_μ(r_l).
-!> \param npoints Number of points in the cluster Lebedev grids.
+!> \param ao_blocks Atom-local AO blocks, with active point indices in ascending order.
+!> \param cluster_points Coordinates r_l of the cluster Lebedev points, relative to the central atom.
 !> \param inside_voronoi True for points inside the atomic Voronoi cell V_A.
 !> \param selected_indices Selected indices in V_A; zero denotes rank exhaustion.
 !> \param atom_env ...
+!> \param reproducible_ties Lexicographic tie rule (else the first point within 1e-8 of the maximum).
 ! **************************************************************************************************
-   SUBROUTINE select_cholesky_grid_points(ao_point_indices, atom_point_offsets, atom_value_offsets, &
-                                          atom_n_ao, ao_values, npoints, inside_voronoi, &
-                                          selected_indices, atom_env)
-      INTEGER, INTENT(IN)                                :: ao_point_indices(:), &
-                                                            atom_point_offsets(:), &
-                                                            atom_value_offsets(:), atom_n_ao(:)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN), TARGET      :: ao_values(:)
-      INTEGER, INTENT(IN)                                :: npoints
-      LOGICAL, INTENT(IN)                                :: inside_voronoi(npoints)
+   SUBROUTINE select_cholesky_grid_points(ao_blocks, cluster_points, inside_voronoi, selected_indices, &
+                                          atom_env, reproducible_ties)
+      TYPE(atom_ao_block_type), INTENT(IN)               :: ao_blocks(:)
+      REAL(KIND=dp), INTENT(IN)                          :: cluster_points(:, :)
+      LOGICAL, INTENT(IN)                                :: inside_voronoi(:)
       INTEGER, INTENT(OUT)                               :: selected_indices(:)
       TYPE(mp_comm_type), INTENT(IN)                     :: atom_env
+      LOGICAL, INTENT(IN)                                :: reproducible_ties
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'select_cholesky_grid_points'
-      REAL(KIND=dp), PARAMETER                           :: tie_tolerance = 1.0E-8_dp
+      INTEGER, PARAMETER                                 :: row_block_size = 64
+      REAL(KIND=dp), PARAMETER :: rank_eps_factor = 64.0_dp, tie_tolerance = 1.0E-8_dp, &
+         tie_tolerance_reproducible = 1.0E-12_dp
 
-      INTEGER :: capacity, first_local, first_point, first_row, first_value, handle, iblock, &
-         igrid_point, irow, last_local, last_point, last_row, last_value, n_ao, new_capacity, &
-         nretained, nrows, nselected, selected_point
-      INTEGER, ALLOCATABLE                               :: first_row_local(:), last_row_local(:)
-      REAL(KIND=dp)                                      :: rank_tolerance, selected_diagonal
-      REAL(KIND=dp), ALLOCATABLE :: diagonal(:), factor(:, :), grown(:, :), selected_ao_values(:), &
+      INTEGER :: capacity, first, first_local, handle, iblock, icol, igrid_point, irow, itile, &
+         last, last_local, new_capacity, npoints, nretained, nrows, nselected, ntiles, pivot_row, &
+         selected_point
+      INTEGER, ALLOCATABLE                               :: pivot_rows(:), tile_offsets(:, :)
+      REAL(KIND=dp)                                      :: initial_max, projection(row_block_size), &
+                                                            rank_tolerance, selected_diagonal, &
+                                                            tie_tol
+      REAL(KIND=dp), ALLOCATABLE :: diagonal(:), factor(:, :), grown(:, :), initial_diagonal(:), &
          selected_factor_values(:), selection_matrix_column(:)
-      REAL(KIND=dp), POINTER                             :: atom_ao_values(:, :)
 
       CALL timeset(routineN, handle)
 
-      ALLOCATE (diagonal(npoints), selection_matrix_column(npoints))
+      npoints = SIZE(inside_voronoi)
+      CPASSERT(SIZE(cluster_points, 2) == npoints)
+      ALLOCATE (diagonal(npoints), initial_diagonal(npoints), selection_matrix_column(npoints))
 
       ! d_l^(0) = D_ll = [Σ_μ ϕ_μ(r_l)^2]^2.
       diagonal(:) = 0.0_dp
-      DO iblock = 1, SIZE(atom_n_ao)
-         first_point = atom_point_offsets(iblock)
-         last_point = atom_point_offsets(iblock + 1) - 1
-         first_value = atom_value_offsets(iblock)
-         last_value = atom_value_offsets(iblock + 1) - 1
-         nrows = last_point - first_point + 1
-         atom_ao_values(1:nrows, 1:atom_n_ao(iblock)) => ao_values(first_value:last_value)
-         DO irow = 1, nrows
-            igrid_point = ao_point_indices(first_point + irow - 1)
-            diagonal(igrid_point) = diagonal(igrid_point) + SUM(atom_ao_values(irow, :)**2)
-         END DO
+      DO iblock = 1, SIZE(ao_blocks)
+         ASSOCIATE (block => ao_blocks(iblock))
+            DO irow = 1, SIZE(block%point_indices)
+               igrid_point = block%point_indices(irow)
+               diagonal(igrid_point) = diagonal(igrid_point) + SUM(block%values(:, irow)**2)
+            END DO
+         END ASSOCIATE
       END DO
       diagonal(:) = diagonal**2
-      ! Residuals below N*eps*max(D_ll) are rounding noise (rank tolerance of LAPACK DPSTRF);
-      ! accepting them would let the compiler's rounding decide the grid.
-      rank_tolerance = REAL(npoints, dp)*EPSILON(1.0_dp)*MAXVAL(diagonal)
+      IF (reproducible_ties) THEN
+         ! Rank cut per point against d_l^(0) and tie tolerance against the initial maximum: the
+         ! round-off of the residual d_l^(k) stays at about eps * max_l d_l^(0) as d_l^(k) shrinks.
+         initial_diagonal(:) = diagonal
+         initial_max = MAXVAL(initial_diagonal)
+         tie_tol = tie_tolerance_reproducible*initial_max
+      ELSE
+         ! Residuals below N*eps*max(D_ll) are rounding noise (rank tolerance of LAPACK DPSTRF);
+         ! accepting them would let the compiler's rounding decide the grid.
+         rank_tolerance = REAL(npoints, dp)*EPSILON(1.0_dp)*MAXVAL(diagonal)
+      END IF
 
       capacity = MIN(32, npoints)
-      ALLOCATE (factor(npoints, capacity), selected_ao_values(MAXVAL(atom_n_ao)), &
-                selected_factor_values(npoints))
+      ALLOCATE (factor(npoints, capacity), selected_factor_values(npoints))
       selected_indices(:) = 0
-      first_local = 1 + INT((INT(npoints, int_8)*atom_env%mepos)/atom_env%num_pe)
-      last_local = INT((INT(npoints, int_8)*(atom_env%mepos + 1))/atom_env%num_pe)
-      ALLOCATE (first_row_local(SIZE(atom_n_ao)), last_row_local(SIZE(atom_n_ao)))
-      DO iblock = 1, SIZE(atom_n_ao)
-         first_point = atom_point_offsets(iblock)
-         last_point = atom_point_offsets(iblock + 1) - 1
-         first_row_local(iblock) = 1 + COUNT(ao_point_indices(first_point:last_point) < first_local)
-         last_row_local(iblock) = COUNT(ao_point_indices(first_point:last_point) <= last_local)
+      CALL get_local_l_range(npoints, atom_env%num_pe, atom_env%mepos, first_local, last_local)
+      ntiles = (last_local - first_local + row_block_size)/row_block_size
+      ALLOCATE (tile_offsets(ntiles + 1, SIZE(ao_blocks)), pivot_rows(SIZE(ao_blocks)))
+      ! Map the dense row tiles to contiguous slices of each atom's sorted active rows.
+      DO iblock = 1, SIZE(ao_blocks)
+         irow = 1
+         DO itile = 1, ntiles + 1
+            first = MIN(first_local + (itile - 1)*row_block_size, last_local + 1)
+            DO WHILE (irow <= SIZE(ao_blocks(iblock)%point_indices))
+               IF (ao_blocks(iblock)%point_indices(irow) >= first) EXIT
+               irow = irow + 1
+            END DO
+            tile_offsets(itile, iblock) = irow
+         END DO
       END DO
       nselected = 0
       nretained = 0
       DO WHILE (nretained < SIZE(selected_indices) .AND. nselected < npoints)
-         ! Symmetry-equivalent points tie up to rounding; take the first of them so that the
-         ! grid does not depend on the compiler's floating-point evaluation (e.g. FMA).
+         ! Pivot q_k = argmax_l d_l^(k-1) (Eq. (8)). Lebedev candidates on a symmetric site are
+         ! degenerate over a symmetry orbit up to round-off, which must not decide the grid.
          selected_diagonal = MAXVAL(diagonal)
          IF (selected_diagonal <= 0.0_dp) EXIT
-         selected_point = FINDLOC(diagonal >= (1.0_dp - tie_tolerance)*selected_diagonal, .TRUE., DIM=1)
+         IF (reproducible_ties) THEN
+            ! T = {l : d_l > 0, d_l >= max - tol}; its lexicographically smallest relative r_l,
+            ! independent of absolute coordinates and of the atom order of the supercell
+            selected_point = pick_tied_point(diagonal, diagonal > 0.0_dp, cluster_points, tie_tol)
+         ELSE
+            ! the first point within the relative tolerance of the maximum
+            selected_point = FINDLOC(diagonal >= (1.0_dp - tie_tolerance)*selected_diagonal, .TRUE., DIM=1)
+         END IF
          selected_diagonal = diagonal(selected_point)
 
          IF (nselected == capacity) THEN
@@ -575,47 +497,48 @@ CONTAINS
 
          ! Form D_lq from atom-local AO products without storing the dense D_ll' matrix.
          selection_matrix_column(:) = 0.0_dp
-         DO iblock = 1, SIZE(atom_n_ao)
-            first_point = atom_point_offsets(iblock)
-            last_point = atom_point_offsets(iblock + 1) - 1
-            nrows = last_point - first_point + 1
-            IF (nrows == 0) CYCLE
-            irow = locate(ao_point_indices(first_point:last_point), selected_point)
-            IF (irow == 0) CYCLE
-            first_value = atom_value_offsets(iblock)
-            last_value = atom_value_offsets(iblock + 1) - 1
-            n_ao = atom_n_ao(iblock)
-            atom_ao_values(1:nrows, 1:n_ao) => ao_values(first_value:last_value)
-            selected_ao_values(:n_ao) = atom_ao_values(irow, :)
-            first_row = first_row_local(iblock)
-            last_row = last_row_local(iblock)
-            ! Sum each row in the same order independently of the MPI row partition.
-            DO irow = first_row, last_row
-               igrid_point = ao_point_indices(first_point + irow - 1)
-               selection_matrix_column(igrid_point) = &
-                  selection_matrix_column(igrid_point) + &
-                  DOT_PRODUCT(atom_ao_values(irow, :), selected_ao_values(:n_ao))
-            END DO
+         DO iblock = 1, SIZE(ao_blocks)
+            pivot_rows(iblock) = 0
+            IF (SIZE(ao_blocks(iblock)%point_indices) == 0) CYCLE
+            pivot_rows(iblock) = locate(ao_blocks(iblock)%point_indices, selected_point)
          END DO
-         CALL atom_env%sum(selection_matrix_column)
-         selection_matrix_column(:) = selection_matrix_column**2
-
-         ! L_lk = [D_lq_k - sum_(j<k) L_lj L_q_kj]/sqrt(d_q_k^(k-1)).
-         IF (nselected > 0) THEN
-            selected_factor_values(:nselected) = factor(selected_point, :nselected)
-            IF (atom_env%num_pe > 1) selection_matrix_column(:first_local - 1) = 0.0_dp
-            IF (atom_env%num_pe > 1) selection_matrix_column(last_local + 1:) = 0.0_dp
-            DO igrid_point = first_local, last_local
-               selection_matrix_column(igrid_point) = &
-                  selection_matrix_column(igrid_point) - &
-                  DOT_PRODUCT(factor(igrid_point, :nselected), selected_factor_values(:nselected))
+         selected_factor_values(:nselected) = factor(selected_point, :nselected)
+         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+         !$OMP SHARED(first_local, last_local, nselected, factor, selected_factor_values, selection_matrix_column, &
+         !$OMP        ntiles, ao_blocks, pivot_rows, tile_offsets) &
+         !$OMP PRIVATE(first, last, nrows, icol, projection, iblock, pivot_row, irow, igrid_point)
+         DO itile = 1, ntiles
+            first = first_local + (itile - 1)*row_block_size
+            last = MIN(first + row_block_size - 1, last_local)
+            DO iblock = 1, SIZE(ao_blocks)
+               pivot_row = pivot_rows(iblock)
+               IF (pivot_row == 0) CYCLE
+               DO irow = tile_offsets(itile, iblock), tile_offsets(itile + 1, iblock) - 1
+                  igrid_point = ao_blocks(iblock)%point_indices(irow)
+                  selection_matrix_column(igrid_point) = selection_matrix_column(igrid_point) + &
+                                                         DOT_PRODUCT(ao_blocks(iblock)%values(:, irow), &
+                                                                     ao_blocks(iblock)%values(:, pivot_row))
+               END DO
             END DO
-            CALL atom_env%sum(selection_matrix_column)
-         END IF
+            ! Accumulate each row's AO products and factor projection in the original order.
+            selection_matrix_column(first:last) = selection_matrix_column(first:last)**2
+            nrows = last - first + 1
+            projection(:nrows) = 0.0_dp
+            DO icol = 1, nselected
+               projection(:nrows) = projection(:nrows) + factor(first:last, icol)*selected_factor_values(icol)
+            END DO
+            selection_matrix_column(first:last) = selection_matrix_column(first:last) - projection(:nrows)
+         END DO
+         !$OMP END PARALLEL DO
+         CALL atom_env%sum(selection_matrix_column)
          nselected = nselected + 1
          factor(:, nselected) = selection_matrix_column/SQRT(selected_diagonal)
          diagonal(:) = MAX(0.0_dp, diagonal - factor(:, nselected)**2)
-         WHERE (diagonal <= rank_tolerance) diagonal = 0.0_dp
+         IF (reproducible_ties) THEN
+            WHERE (diagonal <= rank_eps_factor*EPSILON(1.0_dp)*initial_diagonal) diagonal = 0.0_dp
+         ELSE
+            WHERE (diagonal <= rank_tolerance) diagonal = 0.0_dp
+         END IF
          diagonal(selected_point) = 0.0_dp
 
          IF (inside_voronoi(selected_point)) THEN
@@ -629,18 +552,78 @@ CONTAINS
    END SUBROUTINE select_cholesky_grid_points
 
 ! **************************************************************************************************
+!> \brief Reproducible argmax: among T = {l : eligible_l, values_l >= max_l' values_l' - tol},
+!>        return the point with the lexicographically smallest coordinate relative to the cluster
+!>        centre (x, then y, then z; compared as integers in units of 1e-8 bohr).
+!> \param values Quantity to maximize.
+!> \param eligible Candidate mask.
+!> \param points Relative coordinates r_l.
+!> \param tol Absolute tie tolerance.
+!> \return Selected index, 0 if no point is eligible.
+! **************************************************************************************************
+   FUNCTION pick_tied_point(values, eligible, points, tol) RESULT(ipick)
+      REAL(KIND=dp), INTENT(IN)                          :: values(:)
+      LOGICAL, INTENT(IN)                                :: eligible(:)
+      REAL(KIND=dp), INTENT(IN)                          :: points(:, :), tol
+      INTEGER                                            :: ipick
+
+      REAL(KIND=dp), PARAMETER                           :: quantum = 1.0E-8_dp
+
+      INTEGER                                            :: idim, l
+      INTEGER(KIND=int_8)                                :: qbest(3), ql(3)
+      LOGICAL                                            :: smaller
+      REAL(KIND=dp)                                      :: vmax
+
+      ipick = 0
+      IF (.NOT. ANY(eligible)) RETURN
+      vmax = MAXVAL(values, MASK=eligible)
+      qbest(:) = 0
+      DO l = 1, SIZE(values)
+         IF (.NOT. eligible(l)) CYCLE
+         IF (values(l) < vmax - tol) CYCLE
+         ql(:) = NINT(points(:, l)/quantum, KIND=int_8)
+         IF (ipick == 0) THEN
+            smaller = .TRUE.
+         ELSE
+            smaller = .FALSE.
+            DO idim = 1, 3
+               IF (ql(idim) /= qbest(idim)) THEN
+                  smaller = ql(idim) < qbest(idim)
+                  EXIT
+               END IF
+            END DO
+         END IF
+         IF (smaller) THEN
+            ipick = l
+            qbest(:) = ql
+         END IF
+      END DO
+   END FUNCTION pick_tied_point
+
+! **************************************************************************************************
 !> \brief Communicate the independently constructed atom grids after Eqs. (5)-(12).
 !> \param bs_env ...
 ! **************************************************************************************************
    SUBROUTINE broadcast_ri_rs_grids(bs_env)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
 
-      INTEGER                                            :: atom_mpi_rank, iatom, ngroups
+      INTEGER                                            :: atom_mpi_rank, iatom, icenter, ncenters, &
+                                                            ngroups
 
-      ngroups = MIN(bs_env%n_atom, bs_env%para_env%num_pe)
-      DO iatom = 1, bs_env%n_atom
-         atom_mpi_rank = MOD(iatom - 1, ngroups)
+      ncenters = SIZE(bs_env%ri_rs%grid_opt%grid_centers)
+      ngroups = MIN(ncenters, bs_env%para_env%num_pe)
+      DO icenter = 1, ncenters
+         iatom = bs_env%ri_rs%grid_opt%grid_centers(icenter)
+         atom_mpi_rank = MOD(icenter - 1, ngroups)
          CALL bs_env%para_env%bcast(bs_env%ri_rs%atomic_grids(iatom)%raw_points, atom_mpi_rank)
+      END DO
+      ! Atom-relative grids are translation invariant: an image A = rep(A) + t gets the grid
+      ! of its representative, r_l^A - R_A = r_l^rep(A) - R_rep(A).
+      DO iatom = 1, bs_env%n_atom
+         IF (bs_env%ri_rs%grid_opt%grid_rep(iatom) /= iatom) THEN
+            bs_env%ri_rs%atomic_grids(iatom)%raw_points(:, :) = &
+               bs_env%ri_rs%atomic_grids(bs_env%ri_rs%grid_opt%grid_rep(iatom))%raw_points
+         END IF
       END DO
    END SUBROUTINE broadcast_ri_rs_grids
 
@@ -649,7 +632,8 @@ CONTAINS
 !>
 !> A positive RS_AO_RATIO applies to every kind. The default (a negative value) is 7 points per AO
 !> function, except for full-k periodic GW with the small augmented MOLOPT basis sets: 14 for
-!> aug-SZV-MOLOPT-GTH-tier-2, 9 for aug-DZVP-MOLOPT-GTH-tier-1 and 8 for aug-DZVP-MOLOPT-GTH-tier-2.
+!> aug-SZV-MOLOPT-GTH-qN-tier-2, 9 for aug-DZVP-MOLOPT-GTH-qN-tier-1 and 8 for
+!> aug-DZVP-MOLOPT-GTH-qN-tier-2, for every valence electron number N.
 !> \param bs_env ...
 !> \param ikind ...
 !> \return α of the kind
@@ -660,6 +644,7 @@ CONTAINS
       REAL(KIND=dp)                                      :: ratio
 
       CHARACTER(LEN=default_string_length)               :: basis_name
+      INTEGER                                            :: i_q, n_digits
 
       ratio = bs_env%ri_rs%grid_opt%rs_ao_ratio
       IF (ratio > 0.0_dp) RETURN
@@ -667,6 +652,12 @@ CONTAINS
       IF (bs_env%gw_implementation /= ri_rs_small_cell_full_kp) RETURN
       basis_name = bs_env%basis_set_AO(ikind)%gto_basis_set%name
       CALL uppercase(basis_name)
+      ! the default does not depend on the valence electron number: remove -qN from the name
+      i_q = INDEX(basis_name, "-Q")
+      IF (i_q > 0) THEN
+         n_digits = VERIFY(basis_name(i_q + 2:), "0123456789") - 1
+         basis_name = basis_name(:i_q - 1)//basis_name(i_q + 2 + n_digits:)
+      END IF
       SELECT CASE (TRIM(basis_name))
       CASE ("AUG-SZV-MOLOPT-GTH-TIER-2")
          ratio = 14.0_dp
@@ -676,5 +667,153 @@ CONTAINS
          ratio = 8.0_dp
       END SELECT
    END FUNCTION rs_ao_ratio_of_kind
+
+! **************************************************************************************************
+!> \brief Translation orbits of the atoms (grids of a primitive-cell atom copied to its images).
+!>
+!> With fractional coordinates s_A = h^-1 R_A, a vector t is a lattice translation of the
+!> structure if every atom A is mapped onto an atom B(A,t) of the same kind,
+!>
+!> (T1) | h (s_A + t - s_B) | < eps_trans,   s_A + t - s_B reduced modulo 1 along periodic
+!>                                            directions only; t has no non-periodic component.
+!>
+!> The candidates are t = s_B - s_1 for every atom B of the kind of atom 1; the valid ones form
+!> the translation group T (including t = 0). The orbit of A is {B(A,t) : t in T} and its
+!> representative is the smallest atom index in it,
+!>
+!> (T2) grid_rep(A) = min_{t in T} B(A,t),
+!>
+!> so grid_rep(A) <= A. A Gamma-only n1 x n2 x n3 supercell of a primitive cell has
+!> |T| = n1 n2 n3 and the representatives are the primitive-cell atoms.
+!> \param bs_env ...
+! **************************************************************************************************
+   SUBROUTINE find_translation_orbits(bs_env)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+
+      INTEGER                                            :: iatom, natom, ncenters, ntrans
+      INTEGER, ALLOCATABLE                               :: images(:, :), rep(:)
+
+      natom = bs_env%n_atom
+      CALL translation_atom_images(bs_env, images)
+      ntrans = SIZE(images, 2)
+      ! Eq. (T2)
+      ALLOCATE (rep(natom))
+      DO iatom = 1, natom
+         rep(iatom) = MINVAL(images(iatom, :))
+      END DO
+      DEALLOCATE (images)
+
+      ncenters = COUNT([(rep(iatom) == iatom, iatom=1, natom)])
+      IF (ALLOCATED(bs_env%ri_rs%grid_opt%grid_rep)) DEALLOCATE (bs_env%ri_rs%grid_opt%grid_rep)
+      IF (ALLOCATED(bs_env%ri_rs%grid_opt%grid_centers)) DEALLOCATE (bs_env%ri_rs%grid_opt%grid_centers)
+      ALLOCATE (bs_env%ri_rs%grid_opt%grid_centers(ncenters))
+      bs_env%ri_rs%grid_opt%grid_centers(:) = PACK([(iatom, iatom=1, natom)], &
+                                                   [(rep(iatom) == iatom, iatom=1, natom)])
+      CALL MOVE_ALLOC(rep, bs_env%ri_rs%grid_opt%grid_rep)
+      ! The translations act freely, so every orbit has |T| atoms.
+      CPASSERT(ncenters*ntrans == natom)
+
+      IF (bs_env%unit_nr > 0 .AND. ntrans > 1) THEN
+         WRITE (bs_env%unit_nr, '(T2,A,T71,I10)') &
+            'RI-RS grid: primitive cells in the supercell (translations)', ntrans
+      END IF
+
+   END SUBROUTINE find_translation_orbits
+
+! **************************************************************************************************
+!> \brief Atom maps B(A,t) of the lattice translations t in T of Eq. (T1).
+!>
+!> Atoms are binned on an m^3 cell list in fractional coordinates (m ~ N^(1/3)), so each
+!> candidate t = s_B - s_1 is checked in O(N_atom) and the whole search costs O(N_atom^2).
+!> \param bs_env ...
+!> \param images images(A, t) = B(A, t); column 1 is the identity t = 0
+! **************************************************************************************************
+   SUBROUTINE translation_atom_images(bs_env, images)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      INTEGER, ALLOCATABLE, DIMENSION(:, :), INTENT(OUT) :: images
+
+      REAL(KIND=dp), PARAMETER                           :: eps_trans = 1.0E-5_dp
+
+      INTEGER                                            :: d1, d2, d3, iatom, icand, jatom, natom, &
+                                                            nbin, ntrans
+      INTEGER, ALLOCATABLE                               :: head(:), image(:), kinds(:), next(:), &
+                                                            trans_images(:, :)
+      INTEGER, DIMENSION(3)                              :: ib, jb
+      LOGICAL                                            :: found, valid
+      LOGICAL, DIMENSION(3)                              :: periodic
+      REAL(KIND=dp), ALLOCATABLE                         :: s(:, :)
+      REAL(KIND=dp), DIMENSION(3)                        :: d, q, t
+      TYPE(cell_type), POINTER                           :: cell
+
+      natom = bs_env%n_atom
+      ntrans = 1
+      cell => bs_env%ri_rs%cell
+      periodic(:) = cell%perd(:) == 1
+      IF (natom > 1 .AND. ANY(periodic)) THEN
+         ALLOCATE (s(3, natom), kinds(natom), next(natom), image(natom))
+         DO iatom = 1, natom
+            s(:, iatom) = MATMUL(cell%h_inv, bs_env%ri_rs%particle_set(iatom)%r)
+            kinds(iatom) = bs_env%ri_rs%particle_set(iatom)%atomic_kind%kind_number
+         END DO
+         ! each translation maps atom 1 onto a different atom of its kind
+         ALLOCATE (trans_images(natom, COUNT(kinds == kinds(1))))
+         trans_images(:, 1) = [(iatom, iatom=1, natom)]
+         nbin = MAX(1, FLOOR(REAL(natom, dp)**(1.0_dp/3.0_dp)))
+         ALLOCATE (head(nbin**3))
+         head(:) = 0
+         DO iatom = 1, natom
+            ib(:) = MIN(nbin - 1, FLOOR(MODULO(s(:, iatom), 1.0_dp)*nbin))
+            next(iatom) = head(1 + ib(1) + nbin*(ib(2) + nbin*ib(3)))
+            head(1 + ib(1) + nbin*(ib(2) + nbin*ib(3))) = iatom
+         END DO
+         DO icand = 2, natom
+            IF (kinds(icand) /= kinds(1)) CYCLE
+            t(:) = s(:, icand) - s(:, 1)
+            ! no translations along non-periodic directions
+            IF (ANY(.NOT. periodic .AND. ABS(t)*NORM2(cell%hmat, DIM=1) > eps_trans)) CYCLE
+            valid = .TRUE.
+            DO iatom = 1, natom
+               q(:) = s(:, iatom) + t
+               ib(:) = MIN(nbin - 1, FLOOR(MODULO(q, 1.0_dp)*nbin))
+               found = .FALSE.
+               ! search the 27 neighbouring bins of q for B with Eq. (T1)
+               DO d3 = -1, 1
+                  DO d2 = -1, 1
+                     DO d1 = -1, 1
+                        jb(:) = MODULO(ib + [d1, d2, d3], nbin)
+                        jatom = head(1 + jb(1) + nbin*(jb(2) + nbin*jb(3)))
+                        DO WHILE (jatom > 0 .AND. .NOT. found)
+                           IF (kinds(jatom) == kinds(iatom)) THEN
+                              d(:) = q - s(:, jatom)
+                              WHERE (periodic) d = d - ANINT(d)
+                              IF (NORM2(MATMUL(cell%hmat, d)) < eps_trans) THEN
+                                 found = .TRUE.
+                                 image(iatom) = jatom
+                              END IF
+                           END IF
+                           jatom = next(jatom)
+                        END DO
+                     END DO
+                  END DO
+               END DO
+               IF (.NOT. found) THEN
+                  valid = .FALSE.
+                  EXIT
+               END IF
+            END DO
+            IF (valid) THEN
+               ntrans = ntrans + 1
+               trans_images(:, ntrans) = image
+            END IF
+         END DO
+         DEALLOCATE (s, kinds, next, image, head)
+         ALLOCATE (images(natom, ntrans), SOURCE=trans_images(:, 1:ntrans))
+         DEALLOCATE (trans_images)
+      ELSE
+         ALLOCATE (images(natom, 1))
+         images(:, 1) = [(iatom, iatom=1, natom)]
+      END IF
+
+   END SUBROUTINE translation_atom_images
 
 END MODULE ri_rs_grid_initialization
