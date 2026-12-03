@@ -3,6 +3,7 @@
 # Directories have been reordered according the execution time needed for a gfortran pdbg run using 2 MPI tasks
 # in case a new directory is added just add it at the top of the list..
 # the order will be regularly checked and modified...
+QS/regtest-rtbse-linearized-open-shell-ks                   libint
 QS/regtest-constant-potential
 QMMM/QS/regtest-mpi                                         parallel mpiranks>2
 QS/regtest-kp-unfold
@@ -61,6 +62,8 @@ QS/regtest-ls-rtp
 xTB/regtest-gfn0-m2                                         libdftd4
 QS/regtest-kp-3
 QS/regtest-gw-realspace                                     libint
+QS/regtest-gw-realspace-kp                                  libint
+QS/regtest-rpa-realspace-kp                                 libint
 QS/regtest-nlcc-1                                           libint libxc
 SE/regtest-2-1
 QMMM/QS/regtest-1

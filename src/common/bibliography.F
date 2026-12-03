@@ -96,16 +96,16 @@ MODULE bibliography
                             Schambeck2024, Mewes2018, Sertcan2024, Drautz2019, Lysogorskiy2021, Bochkarev2024, &
                             VazdaCruz2021, Chen2025, Hernandez2025, Marek2025, Hehn2022, Hehn2024, Pasquier2025, &
                             Hedin1965, Hybertsen1986, Tyagi2024, Tyagi2026, &
-                            Hanasaki2025, Graml2026, Tan2025, Broyden1965, Johnson1988, Kerker1981, &
+                            Hanasaki2025, Graml2026, Graml2026b, Tan2025, Broyden1965, Johnson1988, Kerker1981, &
                             FuHo1983, MethfesselPaxton1989, Marzari1999, dosSantos2023, Mermin1965, &
-                            KuhneHeskeProdan2020, Schreder2021, Schreder2024_1, Schreder2024_2, &
+                            KuhneHeskeProdan2020, Schreder2021, Schreder2024_1, &
                             Shiga2022, Lindh1995, Chai2024a, Rullan2026, Sundararaman2017, Andreussi2019, &
                             Chai2025a, Neugebauer2023, Chai2024b, Moynihan2017, Cococcioni2005, &
                             Cances2000, Herbst2022, Zhang2025, Zhang2026, Gresch2017, Soluyanov2011, Dixon2023, Doll2025, &
                             Wong2026, Loring2015, EsteveParedes2023, Cerjan2023, Bairnsfather2026, Davidson1975, &
                             Olsen1988, Stratmann1998, Vecharynski2017, Stathopoulos1998, Bai2012, &
                             Fukaya2014, Schreder2024_3, Pizzi2020, Marzari1997, Souza2001, &
-                            Hummel2017, Cheng2015, Fei2021
+                            Hummel2017, Cheng2015, Fei2021, Bitzek2006, Guenole2020
 
 CONTAINS
 
@@ -627,6 +627,19 @@ CONTAINS
                          title="A Limited Memory Algorithm for Bound Constrained Optimization", &
                          source="SIAM J. Sci. Comput.", volume="16", pages="1190-1208", &
                          year=1995, doi="10.1137/0916069")
+
+      CALL add_reference(key=Bitzek2006, &
+                         authors=s2a("E. Bitzek", "P. Koskinen", "F. Gahler", "M. Moseler", "P. Gumbsch"), &
+                         title="Structural relaxation made simple", source="Phys. Rev. Lett.", &
+                         volume="97", pages="170201", year=2006, doi="10.1103/PhysRevLett.97.170201")
+
+      CALL add_reference(key=Guenole2020, &
+                         authors=s2a("J. Guenole", "W. G. Nohring", "A. Vaid", "F. Houlle", &
+                                     "Z. Xie", "A. Prakash", "E. Bitzek"), &
+                         title="Assessment and optimization of the fast inertial relaxation engine (FIRE) "// &
+                         "for energy minimization in atomistic simulations and its implementation in LAMMPS", &
+                         source="Comput. Mater. Sci.", volume="175", pages="109584", &
+                         year=2020, doi="10.1016/j.commatsci.2020.109584")
 
       CALL add_reference(key=VandeVondele2007, &
                          authors=s2a("J. VandeVondele", "J. Hutter"), &
@@ -2268,6 +2281,12 @@ CONTAINS
                          source="Phys. Rev. B", volume="113", pages="205152", &
                          year=2026, doi="10.1103/38k2-d55h")
 
+      CALL add_reference(key=Graml2026b, &
+                         authors=s2a("M. Graml", "R. Tyagi", "R. Pasquier", "Š. Marek", "J. Wilhelm"), &
+                         title="Optical absorption spectra from the GW-Bethe-Salpeter framework for thousands of atoms", &
+                         source="arXiv", pages="2610.11767", &
+                         year=2026, doi="10.48550/arXiv.2610.11767")
+
       CALL add_reference(key=Hanasaki2025, &
                          authors=s2a("K. Hanasaki", "T. Futaii de Jong", "K. Komarov", "R. Kumar", "M. Malis", &
                                      "J. Mattiat", "L. I. Hernandez-Segura", "L. Schreder", "A. Sinyavskiy", "S. Luber"), &
@@ -2351,13 +2370,6 @@ CONTAINS
                          "Orbitals", &
                          source="J. Chem. Theory Comput.", volume="20", pages="3894", &
                          year=2024, doi="10.1021/acs.jctc.4c00235")
-
-      CALL add_reference(key=Schreder2024_2, &
-                         authors=s2a("L. Schreder", "S. Luber"), &
-                         title="Propagated (fragment) Pipek–Mezey Wannier functions in "// &
-                         "real-time time-dependent density functional theory", &
-                         source="J. Chem. Phys.", volume="160", pages="214117", &
-                         year=2024, doi="10.1063/5.0203442")
 
       CALL add_reference(key=Lindh1995, &
                          authors=s2a("R. Lindh", "A. Bernhardsson", "G. Karlström", "P.-Å. Malmqvist"), &
