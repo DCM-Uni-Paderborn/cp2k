@@ -133,7 +133,7 @@ MODULE kpoint_methods
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_methods'
 
    ! Non-owning view of one symmetry contribution; valid while kpoint metadata is unchanged.
    TYPE :: kp_symmetry_op_type
@@ -154,7 +154,8 @@ MODULE kpoint_methods
       REAL(KIND=dp), ALLOCATABLE :: xkp(:, :), weight(:)
    END TYPE kp_density_group_type
 
-   PUBLIC :: kpoint_initialize, kpoint_env_initialize, kpoint_initialize_mos, kpoint_initialize_mo_set
+   PUBLIC :: kpoint_initialize, kpoint_env_initialize, kpoint_initialize_mos, &
+             kpoint_initialize_mo_set
    PUBLIC :: kpoint_init_cell_index, kpoint_set_mo_occupation
    PUBLIC :: kpoint_smearing_edge_status
    PUBLIC :: kpoint_density_matrices, kpoint_density_transform, calibrate_symmetry_phases
@@ -794,10 +795,10 @@ CONTAINS
 !> \param env ...
 ! **************************************************************************************************
       SUBROUTINE create_local_environments(env)
-      TYPE(kpoint_env_p_type), INTENT(OUT), POINTER      :: env(:)
+         TYPE(kpoint_env_p_type), INTENT(OUT), POINTER      :: env(:)
 
-      INTEGER                                            :: ik, ikk
-      TYPE(kpoint_env_type), POINTER                     :: kp
+         INTEGER                                            :: ik, ikk
+         TYPE(kpoint_env_type), POINTER                     :: kp
 
          ALLOCATE (env(nkp_loc))
          DO ik = 1, nkp_loc
@@ -2830,7 +2831,7 @@ CONTAINS
          RETURN
       END IF
       CALL cp_fm_get_info(fm, local_data=full)
-      CALL dbcsr_iterator_start(iterator, matrix, shared=.FALSE.)
+      CALL dbcsr_iterator_start(iterator, matrix)
       DO WHILE (dbcsr_iterator_blocks_left(iterator))
          CALL dbcsr_iterator_next_block(iterator, block=block, row_offset=row_offset, &
                                         col_offset=col_offset)

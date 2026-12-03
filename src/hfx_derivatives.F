@@ -12,63 +12,63 @@
 !> \author Manuel Guidon
 ! **************************************************************************************************
 MODULE hfx_derivatives
-   USE r12_fundamentals, ONLY: r12_fundamentals_init
-   USE admm_types, ONLY: admm_type
-   USE atomic_kind_types, ONLY: atomic_kind_type, &
-                                get_atomic_kind_set
-   USE cell_types, ONLY: cell_type, &
-                         pbc
-   USE cp_control_types, ONLY: dft_control_type
-   USE cp_files, ONLY: close_file, &
-                       open_file
-   USE cp_log_handling, ONLY: cp_get_default_logger, &
-                              cp_logger_type
-   USE cp_output_handling, ONLY: cp_p_file, &
-                                 cp_print_key_finished_output, &
-                                 cp_print_key_should_output, &
-                                 cp_print_key_unit_nr
-   USE message_passing, ONLY: mp_para_env_type
-   USE cp_dbcsr_api, ONLY: dbcsr_get_matrix_type, &
-                           dbcsr_p_type, &
-                           dbcsr_type_antisymmetric
-   USE four_center_integral_methods, ONLY: forces4
-   USE hfx_communication, ONLY: get_full_density
-   USE hfx_compression_methods, ONLY: hfx_add_mult_cache_elements, &
-                                      hfx_add_single_cache_element, &
-                                      hfx_decompress_first_cache, &
-                                      hfx_flush_last_cache, &
-                                      hfx_get_mult_cache_elements, &
-                                      hfx_get_single_cache_element, &
-                                      hfx_reset_cache_and_container
-   USE hfx_load_balance_methods, ONLY: collect_load_balance_info, &
-                                       hfx_load_balance, &
-                                       hfx_update_load_balance
-   USE hfx_pair_list_methods, ONLY: build_atomic_pair_list, &
-                                    build_pair_list
-   USE hfx_screening_methods, ONLY: update_pmax_mat
-   USE hfx_types, ONLY: &
-      alloc_containers, dealloc_containers, hfx_basis_info_type, hfx_basis_type, hfx_cache_type, &
-      hfx_cell_type, hfx_container_type, hfx_distribution, hfx_general_type, hfx_init_container, &
-      hfx_load_balance_type, hfx_memory_type, hfx_p_kind, hfx_pgf_list, &
-      hfx_potential_type, hfx_screen_coeff_type, hfx_screening_type, hfx_task_list_type, &
-      hfx_type, log_zero, pair_list_type, pair_set_list_type
-   USE input_constants, ONLY: do_potential_mix_cl_trunc, &
-                              do_potential_truncated, &
-                              hfx_do_eval_forces
-   USE input_section_types, ONLY: section_vals_type
-   USE kinds, ONLY: dp, &
-                    int_8
-   USE machine, ONLY: m_walltime
-   USE mathconstants, ONLY: fac
-   USE orbital_pointers, ONLY: nco, &
-                               ncoset, &
-                               nso
-   USE particle_types, ONLY: particle_type
-   USE qs_environment_types, ONLY: get_qs_env, &
-                                   qs_environment_type
-   USE qs_force_types, ONLY: qs_force_type
-   USE util, ONLY: sort
-   USE virial_types, ONLY: virial_type
+   USE admm_types,                      ONLY: admm_type
+   USE atomic_kind_types,               ONLY: atomic_kind_type,&
+                                              get_atomic_kind_set
+   USE cell_types,                      ONLY: cell_type,&
+                                              pbc
+   USE cp_control_types,                ONLY: dft_control_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_get_matrix_type,&
+                                              dbcsr_p_type,&
+                                              dbcsr_type_antisymmetric
+   USE cp_files,                        ONLY: close_file,&
+                                              open_file
+   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
+                                              cp_logger_type
+   USE cp_output_handling,              ONLY: cp_p_file,&
+                                              cp_print_key_finished_output,&
+                                              cp_print_key_should_output,&
+                                              cp_print_key_unit_nr
+   USE four_center_integral_methods,    ONLY: forces4
+   USE hfx_communication,               ONLY: get_full_density
+   USE hfx_compression_methods,         ONLY: hfx_add_mult_cache_elements,&
+                                              hfx_add_single_cache_element,&
+                                              hfx_decompress_first_cache,&
+                                              hfx_flush_last_cache,&
+                                              hfx_get_mult_cache_elements,&
+                                              hfx_get_single_cache_element,&
+                                              hfx_reset_cache_and_container
+   USE hfx_load_balance_methods,        ONLY: collect_load_balance_info,&
+                                              hfx_load_balance,&
+                                              hfx_update_load_balance
+   USE hfx_pair_list_methods,           ONLY: build_atomic_pair_list,&
+                                              build_pair_list
+   USE hfx_screening_methods,           ONLY: update_pmax_mat
+   USE hfx_types,                       ONLY: &
+        alloc_containers, dealloc_containers, hfx_basis_info_type, hfx_basis_type, hfx_cache_type, &
+        hfx_cell_type, hfx_container_type, hfx_distribution, hfx_general_type, hfx_init_container, &
+        hfx_load_balance_type, hfx_memory_type, hfx_p_kind, hfx_pgf_list, hfx_potential_type, &
+        hfx_screen_coeff_type, hfx_screening_type, hfx_task_list_type, hfx_type, log_zero, &
+        pair_list_type, pair_set_list_type
+   USE input_constants,                 ONLY: do_potential_mix_cl_trunc,&
+                                              do_potential_truncated,&
+                                              hfx_do_eval_forces
+   USE input_section_types,             ONLY: section_vals_type
+   USE kinds,                           ONLY: dp,&
+                                              int_8
+   USE machine,                         ONLY: m_walltime
+   USE mathconstants,                   ONLY: fac
+   USE message_passing,                 ONLY: mp_para_env_type
+   USE orbital_pointers,                ONLY: nco,&
+                                              ncoset,&
+                                              nso
+   USE particle_types,                  ONLY: particle_type
+   USE qs_environment_types,            ONLY: get_qs_env,&
+                                              qs_environment_type
+   USE qs_force_types,                  ONLY: qs_force_type
+   USE r12_fundamentals,                ONLY: r12_fundamentals_init
+   USE util,                            ONLY: sort
+   USE virial_types,                    ONLY: virial_type
 
 !$ USE OMP_LIB, ONLY: omp_get_max_threads, omp_get_thread_num, omp_get_num_threads
 
@@ -79,7 +79,7 @@ MODULE hfx_derivatives
 
    PUBLIC :: derivatives_four_center
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'hfx_derivatives'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_derivatives'
 
 !***
 
@@ -119,65 +119,61 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: use_virial
       REAL(dp), INTENT(IN), OPTIONAL                     :: adiabatic_rescale_factor
       LOGICAL, INTENT(IN), OPTIONAL                      :: resp_only
-      TYPE(hfx_type), DIMENSION(:, :), POINTER, OPTIONAL  :: external_x_data
+      TYPE(hfx_type), DIMENSION(:, :), OPTIONAL, POINTER :: external_x_data
       INTEGER, INTENT(IN), OPTIONAL                      :: nspins
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'derivatives_four_center'
 
       INTEGER :: atomic_offset_ac, atomic_offset_ad, atomic_offset_bc, atomic_offset_bd, bin, &
-                 bits_max_val, buffer_left, buffer_size, buffer_start, cache_size, coord, current_counter, &
-                 forces_map(4, 2), handle, handle_bin, handle_getP, handle_load, handle_main, i, i_atom, &
-                 i_list_ij, i_list_kl, i_set_list_ij, i_set_list_ij_start, i_set_list_ij_stop, &
-                 i_set_list_kl, i_set_list_kl_start, i_set_list_kl_stop, i_thread, iatom, iatom_block, &
-                 iatom_end, iatom_start, ikind, iset, iw, j, j_atom, jatom, jatom_block, jatom_end, &
-                 jatom_start, jkind, jset, k, k_atom, katom, katom_block, katom_end, katom_start
+         bits_max_val, buffer_left, buffer_size, buffer_start, cache_size, coord, current_counter, &
+         forces_map(4, 2), handle, handle_bin, handle_getP, handle_load, handle_main, i, i_atom, &
+         i_list_ij, i_list_kl, i_set_list_ij, i_set_list_ij_start, i_set_list_ij_stop, &
+         i_set_list_kl, i_set_list_kl_start, i_set_list_kl_stop, i_thread, iatom, iatom_block, &
+         iatom_end, iatom_start, ikind, iset, iw, j, j_atom, jatom, jatom_block, jatom_end, &
+         jatom_start, jkind, jset, k, k_atom, katom, katom_block, katom_end, katom_start
       INTEGER :: kind_kind_idx, kkind, kset, l_atom, l_max, latom, latom_block, latom_end, &
-                 latom_start, lkind, lset, max_am, max_pgf, max_set, my_bin_id, my_bin_size, my_thread_id, &
-                 n_threads, natom, nbits, ncob, ncos_max, nints, nkimages, nkind, nneighbors, nseta, nsetb, &
-                 nsgf_max, my_nspins, sgfb, shm_task_counter, shm_total_bins, sphi_a_u1, sphi_a_u2, &
-                 sphi_a_u3, sphi_b_u1, sphi_b_u2, sphi_b_u3, sphi_c_u1, sphi_c_u2, sphi_c_u3, sphi_d_u1, &
-                 sphi_d_u2, sphi_d_u3, swap_id, tmp_i4
+         latom_start, lkind, lset, max_am, max_pgf, max_set, my_bin_id, my_bin_size, my_nspins, &
+         my_thread_id, n_threads, natom, nbits, ncob, ncos_max, nints, nkimages, nkind, &
+         nneighbors, nseta, nsetb, nsgf_max, sgfb, shm_task_counter, shm_total_bins, swap_id, &
+         tmp_i4
       INTEGER(int_8) :: atom_block, counter, estimate_to_store_int, max_val_memory, &
-                        mem_compression_counter, mem_eris, mem_max_val, my_current_counter, my_istart, &
-                        n_processes, nblocks, ncpu, neris_incore, neris_onthefly, neris_tmp, neris_total, &
-                        nprim_ints, shm_neris_incore, shm_neris_onthefly, shm_neris_total, shm_nprim_ints, &
-                        shm_stor_count_max_val, shm_storage_counter_integrals, stor_count_max_val, &
-                        storage_counter_integrals, tmp_block, tmp_i8(6)
+         mem_compression_counter, mem_eris, mem_max_val, my_current_counter, my_istart, &
+         n_processes, nblocks, ncpu, neris_incore, neris_onthefly, neris_tmp, neris_total, &
+         nprim_ints, shm_neris_incore, shm_neris_onthefly, shm_neris_total, shm_nprim_ints, &
+         shm_stor_count_max_val, shm_storage_counter_integrals, stor_count_max_val, &
+         storage_counter_integrals, tmp_block, tmp_i8(6)
       INTEGER(int_8), ALLOCATABLE, DIMENSION(:)          :: tmp_task_list_cost
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of, last_sgf_global, &
                                                             nimages, tmp_index
       INTEGER, DIMENSION(:), POINTER :: la_max, la_min, lb_max, lb_min, lc_max, lc_min, ld_max, &
-                                        ld_min, npgfa, npgfb, npgfc, npgfd, nsgfa, nsgfb, nsgfc, nsgfd, shm_block_offset
-      INTEGER, DIMENSION(:, :), POINTER :: first_sgfb, nsgfl_a, nsgfl_b, nsgfl_c, nsgfl_d, &
-                                           offset_ac_set, offset_ad_set, offset_bc_set, offset_bd_set, shm_atomic_block_offset
+         ld_min, npgfa, npgfb, npgfc, npgfd, nsgfa, nsgfb, nsgfc, nsgfd, shm_block_offset
+      INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfb, offset_ac_set, &
+                                                            offset_ad_set, offset_bc_set, &
+                                                            offset_bd_set, shm_atomic_block_offset
       INTEGER, DIMENSION(:, :), POINTER, SAVE            :: shm_is_assoc_atomic_block
       INTEGER, DIMENSION(:, :, :, :), POINTER            :: shm_set_offset
       INTEGER, SAVE                                      :: shm_number_of_p_entries
       LOGICAL :: bins_left, buffer_overflow, do_dynamic_load_balancing, do_it, do_periodic, &
-                 do_print_load_balance_info, is_anti_symmetric, my_resp_only, screen_pmat_forces, &
-                 treat_forces_in_core, use_disk_storage, with_resp_density
+         do_print_load_balance_info, is_anti_symmetric, my_resp_only, screen_pmat_forces, &
+         treat_forces_in_core, use_disk_storage, with_resp_density
       LOGICAL, DIMENSION(:, :), POINTER                  :: shm_atomic_pair_list
       REAL(dp) :: bintime_start, bintime_stop, cartesian_estimate, cartesian_estimate_virial, &
-                  compression_factor, eps_schwarz, eps_storage, fac, hf_fraction, ln_10, log10_eps_schwarz, &
-                  log10_pmax, log_2, max_contraction_val, max_val1, max_val2, max_val2_set, &
-                  my_adiabatic_rescale_factor, pmax_atom, pmax_blocks, pmax_entry, pmax_tmp, ra(3), rab2, &
-                  rb(3), rc(3), rcd2, rd(3), spherical_estimate, spherical_estimate_virial, symm_fac, &
-                  tmp_virial(3, 3)
-      REAL(dp), ALLOCATABLE, DIMENSION(:) :: ede_buffer1, ede_buffer2, ede_primitives_tmp, &
-                                             ede_primitives_tmp_virial, ede_work, ede_work2, ede_work2_virial, ede_work_forces, &
-                                             ede_work_virial, pac_buf, pac_buf_beta, pac_buf_resp, pac_buf_resp_beta, pad_buf, &
-                                             pad_buf_beta, pad_buf_resp, pad_buf_resp_beta, pbc_buf, pbc_buf_beta, pbc_buf_resp, &
-                                             pbc_buf_resp_beta, pbd_buf, pbd_buf_beta, pbd_buf_resp, pbd_buf_resp_beta
+         compression_factor, eps_schwarz, eps_storage, fac, hf_fraction, ln_10, log10_eps_schwarz, &
+         log10_pmax, log_2, max_contraction_val, max_val1, max_val2, max_val2_set, &
+         my_adiabatic_rescale_factor, pmax_atom, pmax_blocks, pmax_entry, pmax_tmp, ra(3), rab2, &
+         rb(3), rc(3), rcd2, rd(3), spherical_estimate, spherical_estimate_virial, symm_fac, &
+         tmp_virial(3, 3)
+      REAL(dp), ALLOCATABLE, DIMENSION(:) :: ede_buffer1, ede_buffer2, ede_work, ede_work2, &
+         ede_work2_virial, ede_work_forces, ede_work_virial, pac_buf, pac_buf_beta, pac_buf_resp, &
+         pac_buf_resp_beta, pad_buf, pad_buf_beta, pad_buf_resp, pad_buf_resp_beta, pbc_buf, &
+         pbc_buf_beta, pbc_buf_resp, pbc_buf_resp_beta, pbd_buf, pbd_buf_beta, pbd_buf_resp, &
+         pbd_buf_resp_beta
       REAL(dp), ALLOCATABLE, DIMENSION(:), TARGET        :: primitive_forces, primitive_forces_virial
       REAL(dp), DIMENSION(:), POINTER                    :: full_density_resp, &
                                                             full_density_resp_beta, T2
       REAL(dp), DIMENSION(:, :), POINTER :: full_density_alpha, full_density_beta, &
-                                            max_contraction, ptr_p_1, ptr_p_2, ptr_p_3, ptr_p_4, shm_pmax_atom, shm_pmax_block, &
-                                            sphi_b, zeta, zetb, zetc, zetd
-      REAL(dp), DIMENSION(:, :, :), POINTER              :: sphi_a_ext_set, sphi_b_ext_set, &
-                                                            sphi_c_ext_set, sphi_d_ext_set
-      REAL(dp), DIMENSION(:, :, :, :), POINTER           :: sphi_a_ext, sphi_b_ext, sphi_c_ext, &
-                                                            sphi_d_ext
+         max_contraction, ptr_p_1, ptr_p_2, ptr_p_3, ptr_p_4, shm_pmax_atom, shm_pmax_block, &
+         sphi_b, zeta, zetb, zetc, zetd
       REAL(KIND=dp)                                      :: coeffs_kind_max0
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
@@ -206,8 +202,8 @@ CONTAINS
          DIMENSION(:, :, :, :, :, :), POINTER            :: radii_pgf, screen_coeffs_pgf
       TYPE(hfx_screening_type)                           :: screening_parameter
       TYPE(hfx_task_list_type), DIMENSION(:), POINTER    :: shm_task_list, tmp_task_list
+      TYPE(hfx_type), DIMENSION(:, :), POINTER           :: my_x_data
       TYPE(hfx_type), POINTER                            :: actual_x_data
-      TYPE(hfx_type), DIMENSION(:, :), POINTER            :: my_x_data
       TYPE(pair_list_type)                               :: list_ij, list_kl
       TYPE(pair_set_list_type), ALLOCATABLE, &
          DIMENSION(:)                                    :: set_list_ij, set_list_kl
@@ -330,7 +326,6 @@ CONTAINS
 !$OMP  buffer_start,cache_size,cartesian_estimate,cartesian_estimate_virial,&
 !$OMP  coeffs_kind_max0,compression_factor,counter,current_counter,&
 !$OMP  distribution_forces,do_dynamic_load_balancing,do_it,do_periodic,ede_buffer1,ede_buffer2,&
-!$OMP  ede_primitives_tmp,ede_primitives_tmp_virial,&
 !$OMP  ede_work,ede_work2,ede_work2_virial,ede_work_forces,ede_work_virial,eps_schwarz,eps_storage,estimate_to_store_int,&
 !$OMP  fac,first_sgfb,forces_map,general_parameter,handle_bin,handle_getp,handle_load,&
 !$OMP  handle_main,hf_fraction,i_atom,iatom_end,iatom_start,ikind,integral_caches,integral_containers,&
@@ -345,16 +340,15 @@ CONTAINS
 !$OMP  nbits,nblocks,ncob,ncos_max,ncpu,neris_incore,neris_onthefly,neris_tmp,&
 !$OMP  neris_total,nimages,nints,nneighbors,npgfa,npgfb,npgfc,npgfd,&
 !$OMP  nprim_ints,n_processes,nseta,nsetb,nsgfa,nsgfb,nsgfc,nsgfd,&
-!$OMP  nsgfl_a,nsgfl_b,nsgfl_c,nsgfl_d,nsgf_max,offset_ac_set,offset_ad_set,&
+!$OMP  nsgf_max,offset_ac_set,offset_ad_set,&
 !$OMP  offset_bc_set,offset_bd_set,pac_buf,pac_buf_beta,pac_buf_resp,pac_buf_resp_beta,pad_buf,pad_buf_beta,pad_buf_resp,&
 !$OMP  pad_buf_resp_beta,particle_set,pbc_buf,pbc_buf_beta,pbc_buf_resp,pbc_buf_resp_beta,pbd_buf,pbd_buf_beta, &
 !$OMP  pbd_buf_resp, pbd_buf_resp_beta, pgf_list_ij,&
 !$OMP  pgf_list_kl,pmax_atom,pmax_blocks,pmax_entry,pmax_tmp,potential_parameter,primitive_forces,&
 !$OMP  primitive_forces_virial,ptr_p_1,ptr_p_2,ptr_p_3,ptr_p_4,ra,rab2,&
 !$OMP  rb,rc,rcd2,rd,screening_parameter,screen_pmat_forces,set_list_ij,set_list_kl,&
-!$OMP  sgfb,spherical_estimate,spherical_estimate_virial,sphi_a_ext,sphi_a_ext_set,sphi_a_u1,sphi_a_u2,sphi_a_u3,&
-!$OMP  sphi_b,sphi_b_ext,sphi_b_ext_set,sphi_b_u1,sphi_b_u2,sphi_b_u3,sphi_c_ext,sphi_c_ext_set,&
-!$OMP  sphi_c_u1,sphi_c_u2,sphi_c_u3,sphi_d_ext,sphi_d_ext_set,sphi_d_u1,sphi_d_u2,sphi_d_u3,&
+!$OMP  sgfb,spherical_estimate,spherical_estimate_virial,&
+!$OMP  sphi_b,&
 !$OMP  storage_counter_integrals,stor_count_max_val,swap_id,symm_fac,t2,tmp_block,tmp_i8, tmp_i4,&
 !$OMP  tmp_index,tmp_r_1,tmp_r_2,tmp_screen_pgf1,tmp_screen_pgf2,tmp_task_list,tmp_task_list_cost,tmp_virial,&
 !$OMP  treat_forces_in_core,use_disk_storage,zeta,zetb,zetc,zetd)
@@ -484,7 +478,7 @@ CONTAINS
       !! Get the full density from all the processors
       CALL timeset(routineN//"_getP", handle_getP)
       CALL get_full_density(para_env, full_density_alpha(:, 1), rho_ao(1, 1)%matrix, shm_number_of_p_entries, &
-                            shm_block_offset, &
+                            shm_block_offset, actual_x_data%map_atoms_to_cpus, &
                             kind_of, basis_parameter, get_max_vals_spin=.FALSE., &
                             antisymmetric=is_anti_symmetric)
       ! for now only closed shell case
@@ -492,7 +486,7 @@ CONTAINS
          NULLIFY (full_density_resp)
          ALLOCATE (full_density_resp(shm_block_offset(ncpu + 1)))
          CALL get_full_density(para_env, full_density_resp, rho_ao_resp(1)%matrix, shm_number_of_p_entries, &
-                               shm_block_offset, &
+                               shm_block_offset, actual_x_data%map_atoms_to_cpus, &
                                kind_of, basis_parameter, get_max_vals_spin=.FALSE., &
                                antisymmetric=is_anti_symmetric)
       END IF
@@ -500,7 +494,7 @@ CONTAINS
       IF (my_nspins == 2) THEN
          ALLOCATE (full_density_beta(shm_block_offset(ncpu + 1), 1))
          CALL get_full_density(para_env, full_density_beta(:, 1), rho_ao(2, 1)%matrix, shm_number_of_p_entries, &
-                               shm_block_offset, &
+                               shm_block_offset, actual_x_data%map_atoms_to_cpus, &
                                kind_of, basis_parameter, get_max_vals_spin=.FALSE., &
                                antisymmetric=is_anti_symmetric)
          ! With resp density
@@ -508,7 +502,7 @@ CONTAINS
             NULLIFY (full_density_resp_beta)
             ALLOCATE (full_density_resp_beta(shm_block_offset(ncpu + 1)))
             CALL get_full_density(para_env, full_density_resp_beta, rho_ao_resp(2)%matrix, shm_number_of_p_entries, &
-                                  shm_block_offset, &
+                                  shm_block_offset, actual_x_data%map_atoms_to_cpus, &
                                   kind_of, basis_parameter, get_max_vals_spin=.FALSE., &
                                   antisymmetric=is_anti_symmetric)
          END IF
@@ -636,14 +630,12 @@ CONTAINS
       ALLOCATE (ede_work_forces(ncos_max**4*12))
       ALLOCATE (ede_buffer1(ncos_max**4))
       ALLOCATE (ede_buffer2(ncos_max**4))
-      ALLOCATE (ede_primitives_tmp(nsgf_max**4))
 
       IF (use_virial) THEN
          ALLOCATE (primitive_forces_virial(12*nsgf_max**4*3))
          primitive_forces_virial = 0.0_dp
          ALLOCATE (ede_work_virial(ncos_max**4*12*3))
          ALLOCATE (ede_work2_virial(ncos_max**4*12*3))
-         ALLOCATE (ede_primitives_tmp_virial(nsgf_max**4))
          tmp_virial = 0.0_dp
       ELSE
          ! dummy allocation
@@ -651,7 +643,6 @@ CONTAINS
          primitive_forces_virial = 0.0_dp
          ALLOCATE (ede_work_virial(1))
          ALLOCATE (ede_work2_virial(1))
-         ALLOCATE (ede_primitives_tmp_virial(1))
       END IF
 
       !! Start caluclating integrals of the form (ab|cd) or (ij|kl)
@@ -947,11 +938,6 @@ CONTAINS
                nseta = basis_parameter(ikind)%nset
                zeta => basis_parameter(ikind)%zet
                nsgfa => basis_parameter(ikind)%nsgf
-               sphi_a_ext => basis_parameter(ikind)%sphi_ext(:, :, :, :)
-               nsgfl_a => basis_parameter(ikind)%nsgfl
-               sphi_a_u1 = UBOUND(sphi_a_ext, 1)
-               sphi_a_u2 = UBOUND(sphi_a_ext, 2)
-               sphi_a_u3 = UBOUND(sphi_a_ext, 3)
 
                lb_max => basis_parameter(jkind)%lmax
                lb_min => basis_parameter(jkind)%lmin
@@ -959,11 +945,6 @@ CONTAINS
                nsetb = basis_parameter(jkind)%nset
                zetb => basis_parameter(jkind)%zet
                nsgfb => basis_parameter(jkind)%nsgf
-               sphi_b_ext => basis_parameter(jkind)%sphi_ext(:, :, :, :)
-               nsgfl_b => basis_parameter(jkind)%nsgfl
-               sphi_b_u1 = UBOUND(sphi_b_ext, 1)
-               sphi_b_u2 = UBOUND(sphi_b_ext, 2)
-               sphi_b_u3 = UBOUND(sphi_b_ext, 3)
 
                i_atom = atom_of_kind(iatom)
                forces_map(1, 1) = ikind
@@ -1037,22 +1018,12 @@ CONTAINS
                   npgfc => basis_parameter(kkind)%npgf
                   zetc => basis_parameter(kkind)%zet
                   nsgfc => basis_parameter(kkind)%nsgf
-                  sphi_c_ext => basis_parameter(kkind)%sphi_ext(:, :, :, :)
-                  nsgfl_c => basis_parameter(kkind)%nsgfl
-                  sphi_c_u1 = UBOUND(sphi_c_ext, 1)
-                  sphi_c_u2 = UBOUND(sphi_c_ext, 2)
-                  sphi_c_u3 = UBOUND(sphi_c_ext, 3)
 
                   ld_max => basis_parameter(lkind)%lmax
                   ld_min => basis_parameter(lkind)%lmin
                   npgfd => basis_parameter(lkind)%npgf
                   zetd => basis_parameter(lkind)%zet
                   nsgfd => basis_parameter(lkind)%nsgf
-                  sphi_d_ext => basis_parameter(lkind)%sphi_ext(:, :, :, :)
-                  nsgfl_d => basis_parameter(lkind)%nsgfl
-                  sphi_d_u1 = UBOUND(sphi_d_ext, 1)
-                  sphi_d_u2 = UBOUND(sphi_d_ext, 2)
-                  sphi_d_u3 = UBOUND(sphi_d_ext, 3)
 
                   atomic_offset_bd = shm_atomic_block_offset(jatom, latom)
                   atomic_offset_bc = shm_atomic_block_offset(jatom, katom)
@@ -1250,10 +1221,6 @@ CONTAINS
                         END IF
                         !! Calculate integrals if we run out of buffer or the geometry did change
                         IF (actual_x_data%memory_parameter%recalc_forces .OR. buffer_overflow) THEN
-                           sphi_a_ext_set => sphi_a_ext(:, :, :, iset)
-                           sphi_b_ext_set => sphi_b_ext(:, :, :, jset)
-                           sphi_c_ext_set => sphi_c_ext(:, :, :, kset)
-                           sphi_d_ext_set => sphi_d_ext(:, :, :, lset)
                            max_contraction_val = max_contraction(iset, iatom)* &
                                                  max_contraction(jset, jatom)* &
                                                  max_contraction(kset, katom)* &
@@ -1269,10 +1236,6 @@ CONTAINS
                                         la_min(iset), la_max(iset), lb_min(jset), lb_max(jset), &
                                         lc_min(kset), lc_max(kset), ld_min(lset), ld_max(lset), &
                                         nsgfa(iset), nsgfb(jset), nsgfc(kset), nsgfd(lset), &
-                                        sphi_a_u1, sphi_a_u2, sphi_a_u3, &
-                                        sphi_b_u1, sphi_b_u2, sphi_b_u3, &
-                                        sphi_c_u1, sphi_c_u2, sphi_c_u3, &
-                                        sphi_d_u1, sphi_d_u2, sphi_d_u3, &
                                         zeta(1:npgfa(iset), iset), zetb(1:npgfb(jset), jset), &
                                         zetc(1:npgfc(kset), kset), zetd(1:npgfd(lset), lset), &
                                         primitive_forces, &
@@ -1283,13 +1246,13 @@ CONTAINS
                                         max_contraction_val, cartesian_estimate, cell, neris_tmp, &
                                         log10_pmax, log10_eps_schwarz, &
                                         tmp_R_1, tmp_R_2, tmp_screen_pgf1, tmp_screen_pgf2, &
-                                        pgf_list_ij, pgf_list_kl, nsgfl_a(:, iset), nsgfl_b(:, jset), &
-                                        nsgfl_c(:, kset), nsgfl_d(:, lset), &
-                                        sphi_a_ext_set, sphi_b_ext_set, sphi_c_ext_set, sphi_d_ext_set, &
+                                        pgf_list_ij, pgf_list_kl, &
+                                        basis_parameter(ikind)%contraction(:, iset), basis_parameter(jkind)%contraction(:, jset), &
+                                        basis_parameter(kkind)%contraction(:, kset), basis_parameter(lkind)%contraction(:, lset), &
                                         ede_work, ede_work2, ede_work_forces, &
-                                        ede_buffer1, ede_buffer2, ede_primitives_tmp, &
+                                        ede_buffer1, ede_buffer2, &
                                         nimages, do_periodic, use_virial, ede_work_virial, ede_work2_virial, &
-                                        ede_primitives_tmp_virial, primitive_forces_virial, &
+                                        primitive_forces_virial, &
                                         cartesian_estimate_virial)
 
                            nints = nsgfa(iset)*nsgfb(jset)*nsgfc(kset)*nsgfd(lset)*12
@@ -1704,9 +1667,9 @@ CONTAINS
 
       DEALLOCATE (primitive_forces_virial)
 
-      DEALLOCATE (ede_work, ede_work2, ede_work_forces, ede_buffer1, ede_buffer2, ede_primitives_tmp)
+      DEALLOCATE (ede_work, ede_work2, ede_work_forces, ede_buffer1, ede_buffer2)
 
-      DEALLOCATE (ede_work_virial, ede_work2_virial, ede_primitives_tmp_virial)
+      DEALLOCATE (ede_work_virial, ede_work2_virial)
 
       DEALLOCATE (nimages)
 
@@ -2052,7 +2015,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: resp_only
 
       INTEGER                                            :: i, j, ma, mb, mc, md, p_index
-      LOGICAL                                            :: with_resp_density, full_force
+      LOGICAL                                            :: full_force, with_resp_density
       REAL(dp)                                           :: temp1, temp1_resp, temp3, temp3_resp, &
                                                             temp4, teresp
 
