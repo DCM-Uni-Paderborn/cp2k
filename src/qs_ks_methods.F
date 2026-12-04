@@ -139,6 +139,11 @@ MODULE qs_ks_methods
    USE qs_sccs,                         ONLY: sccs,&
                                               sccs_core_fill_coefficients
    USE qs_scf_types,                    ONLY: qs_scf_env_type
+   USE qs_upf_inverse_core,             ONLY: qs_upf_inverse_core_force
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_add_paw,&
+                                              qs_upf_inverse_scf_paw_evaluate,&
+                                              qs_upf_inverse_scf_traces
    USE qs_vxc,                          ONLY: qs_vxc_create
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom,&
                                               gapw_cdft_one_center
@@ -169,7 +174,7 @@ MODULE qs_ks_methods
    PRIVATE
 
    LOGICAL, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_ks_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_ks_methods'
 
    PUBLIC :: calc_rho_tot_gspace, qs_ks_update_qs_env, qs_ks_build_kohn_sham_matrix, &
              qs_ks_allocate_basics, evaluate_core_matrix_traces, rebuild_ks_matrix
@@ -204,7 +209,7 @@ CONTAINS
    SUBROUTINE qs_ks_build_kohn_sham_matrix(qs_env, calculate_forces, just_energy, &
                                            print_active, ext_ks_matrix, ext_xc_section)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      LOGICAL, INTENT(in)                                :: calculate_forces, just_energy
+      LOGICAL, INTENT(IN)                                :: calculate_forces, just_energy
       LOGICAL, INTENT(IN), OPTIONAL                      :: print_active
       TYPE(dbcsr_p_type), DIMENSION(:), OPTIONAL, &
          POINTER                                         :: ext_ks_matrix
@@ -212,7 +217,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ks_build_kohn_sham_matrix'
 
-      CHARACTER(len=default_string_length)               :: gauxc_model_name, name
+      CHARACTER(LEN=default_string_length)               :: gauxc_model_name, name
       INTEGER :: ace_rebuild_frequency, atom_a, gapw_representation, handle, iatom, ikind, img, &
          ispin, natom, nimages, nspins, output_unit
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of
@@ -229,7 +234,7 @@ CONTAINS
       REAL(KIND=dp) :: ecore_ppl, edisp, ee_ener, ekin_mol, mulliken_order_p, &
          native_skala_composite_contraction, native_skala_composite_rho_contraction, &
          native_skala_composite_tau_contraction, native_skala_exc_scf, native_skala_total_scf, &
-         vscale
+         paw_energies(3), vscale
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: cdft_gapw_values
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: cdft_charge_correction, &
                                                             cdft_electronic_charge, &
@@ -957,6 +962,9 @@ CONTAINS
                   CALL set_ks_env(ks_env, matrix_vxc_kp=matrix_vxc)
                END IF
             ELSE
+               IF (qs_upf_inverse_scf_active(ks_env)) THEN
+                  CPABORT("Inverse USPP GaussXC AO operators are not implemented")
+               END IF
                use_gauxc_matrix = .TRUE.
                CALL apply_gauxc(qs_env, xc_section, calculate_forces)
                IF (gapw_xc .OR. (gapw .AND. gauxc_gapw_has_paw_pseudopotentials(qs_kind_set))) THEN
@@ -1064,6 +1072,11 @@ CONTAINS
          CALL harris_set_potentials(harris_env, v_hartree_rspace, v_rspace_new)
       END IF
 
+      CALL qs_upf_inverse_scf_paw_evaluate(ks_env, xc_section, paw_energies)
+      energy%paw_hartree = paw_energies(1)
+      energy%paw_xc = paw_energies(2)
+      energy%paw_core = paw_energies(3)
+
       NULLIFY (rho_struct)
       IF (use_virial .AND. calculate_forces) THEN
          virial%pv_exc = virial%pv_exc - virial%pv_xc
@@ -1073,6 +1086,9 @@ CONTAINS
       ! *** Add Hartree-Fock contribution if required ***
       hfx_sections => section_vals_get_subs_vals(xc_section, "HF")
       CALL section_vals_get(hfx_sections, explicit=do_hfx)
+      IF (do_hfx .AND. qs_upf_inverse_scf_active(ks_env)) THEN
+         CPABORT("Inverse USPP exact exchange is not implemented")
+      END IF
 
       ace_active = .FALSE.
       ace_rebuild_frequency = 1
@@ -1117,10 +1133,14 @@ CONTAINS
       IF (ASSOCIATED(rho_nlcc) .AND. calculate_forces .AND. &
           .NOT. native_gapw_atom_composite_reference .AND. &
           .NOT. native_direct_valence_atom_composite) THEN
-         DO ispin = 1, nspins
-            CALL integrate_rho_nlcc(v_rspace_new(ispin), qs_env)
-            IF (dft_control%do_admm) CALL integrate_rho_nlcc(v_rspace_new_aux_fit(ispin), qs_env)
-         END DO
+         IF (qs_upf_inverse_scf_active(ks_env)) THEN
+            CALL qs_upf_inverse_core_force(qs_env, v_rspace_new)
+         ELSE
+            DO ispin = 1, nspins
+               CALL integrate_rho_nlcc(v_rspace_new(ispin), qs_env)
+               IF (dft_control%do_admm) CALL integrate_rho_nlcc(v_rspace_new_aux_fit(ispin), qs_env)
+            END DO
+         END IF
       END IF
 
       ! calculate KG correction
@@ -1208,6 +1228,7 @@ CONTAINS
                                    v_rspace_new, v_rspace_new_aux_fit, v_tau_rspace, v_tau_rspace_aux_fit, &
                                    v_sic_rspace, v_spin_ddapc_rest_r, v_sccs_rspace, v_rspace_embed, &
                                    cdft_control, calculate_forces)
+         CALL qs_upf_inverse_scf_add_paw(ks_env)
 
          IF (use_gauxc_matrix) THEN
             CALL get_qs_env(qs_env=qs_env, matrix_vxc_kp=matrix_vxc)
@@ -1727,21 +1748,30 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'evaluate_core_matrix_traces'
 
       INTEGER                                            :: handle
+      LOGICAL                                            :: do_kpoints
       REAL(KIND=dp)                                      :: energy_core_im
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrixkp_h, matrixkp_t, rho_ao_kp
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(qs_energy_type), POINTER                      :: energy
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho
 
       CALL timeset(routineN, handle)
       NULLIFY (energy, rho, dft_control, rho_ao_kp, matrixkp_t, matrixkp_h)
 
       CALL get_qs_env(qs_env, &
-                      rho=rho, &
+                      rho=rho, ks_env=ks_env, do_kpoints=do_kpoints, &
                       energy=energy, &
                       dft_control=dft_control, &
                       kinetic_kp=matrixkp_t, &
                       matrix_h_kp=matrixkp_h)
+
+      IF (qs_upf_inverse_scf_active(ks_env) .AND. do_kpoints) THEN
+         CPASSERT(.NOT. PRESENT(rho_ao_ext))
+         CALL qs_upf_inverse_scf_traces(ks_env, energy%core, energy%kinetic)
+         CALL timestop(handle)
+         RETURN
+      END IF
 
       IF (PRESENT(rho_ao_ext)) THEN
          rho_ao_kp => rho_ao_ext
@@ -1836,7 +1866,7 @@ CONTAINS
 
    SUBROUTINE qs_ks_allocate_basics(qs_env, is_complex)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      LOGICAL, INTENT(in)                                :: is_complex
+      LOGICAL, INTENT(IN)                                :: is_complex
 
       CHARACTER(LEN=default_string_length)               :: headline
       INTEGER                                            :: ic, ispin, nimages, nspins

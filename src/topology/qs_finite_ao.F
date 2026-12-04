@@ -39,7 +39,7 @@ MODULE qs_finite_ao
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_finite_ao'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_finite_ao'
    PUBLIC :: finite_ao_positions, finite_ao_soc, finite_ao_window
 CONTAINS
 

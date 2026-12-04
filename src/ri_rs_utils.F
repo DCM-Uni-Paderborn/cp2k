@@ -16,29 +16,95 @@ MODULE ri_rs_utils
                                               get_cell,&
                                               pbc,&
                                               pbc_stable
-   USE kinds,                           ONLY: dp
+   USE kinds,                           ONLY: dp,&
+                                              int_8
+   USE machine,                         ONLY: m_walltime
    USE orbital_pointers,                ONLY: indco,&
                                               ncoset
    USE particle_types,                  ONLY: particle_type
    USE physcon,                         ONLY: angstrom
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
-   USE ri_rs_types,                     ONLY: ri_rs_env
+   USE ri_rs_types,                     ONLY: ri_rs_env,&
+                                              rirs_grid_type
+   USE util,                            ONLY: sort
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
 
-   PUBLIC :: evaluate_ao_basis_on_points, evaluate_ao_on_points, &
-             get_rirs_cluster_atoms, precompute_ri_rs_radii, &
-             filter_grid_to_voronoi
+   PUBLIC :: evaluate_ao_basis_on_points, evaluate_ao_on_points, collect_cluster_grid_points, &
+             get_rirs_cluster_atoms, min_screening_exponent, precompute_ri_rs_radii, &
+             filter_grid_to_voronoi, get_local_l_range, write_ri_rs_progress, &
+             make_translation_map, ri_rs_translation_map_type
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_utils'
+
+   ! Cells with the same mesh residue differ only by the sign of the half-mesh twist.
+   TYPE ri_rs_translation_map_type
+      INTEGER, ALLOCATABLE :: cells(:, :), slot(:)
+      INTEGER :: n_stored = 0
+      LOGICAL :: separate_gamma = .FALSE.
+   END TYPE ri_rs_translation_map_type
 
    ! Automatic cluster radius in units of the nearest interatomic distance.
    REAL(KIND=dp), PARAMETER :: cluster_radius_per_nearest = 1.4_dp
+   ! Maximum number of atoms, centre atom included, of an automatic cluster beyond the first shell;
+   ! equidistant atoms (relative tolerance) form one shell that enters completely or not at all.
+   INTEGER, PARAMETER :: max_atoms_automatic_cluster = 8
+   REAL(KIND=dp), PARAMETER :: shell_distance_tolerance = 1.0E-3_dp
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Map physical translations to signed mesh slots. A positive identity map retains explicit cells.
+!> \param physical Integer image translations in the original integral domain.
+!> \param map Mesh representatives, signed slots and number of output blocks.
+!> \param mesh Regular reciprocal mesh size.
+!> \param qpoints Actual reciprocal coordinates in lattice units.
+! **************************************************************************************************
+   SUBROUTINE make_translation_map(physical, map, mesh, qpoints)
+      INTEGER, INTENT(IN)                                :: physical(:, :)
+      TYPE(ri_rs_translation_map_type), INTENT(OUT)      :: map
+      INTEGER, INTENT(IN), OPTIONAL                      :: mesh(3)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: qpoints(:, :)
+
+      INTEGER                                            :: bin, half_shift(3), i, ix, iy, iz, &
+                                                            residue(3), wrap(3)
+      INTEGER(int_8)                                     :: mesh_size
+      REAL(dp)                                           :: scaled(3)
+
+      map%n_stored = SIZE(physical, 2)
+      ALLOCATE (map%slot(map%n_stored))
+      map%slot(:) = [(i, i=1, map%n_stored)]
+      IF (.NOT. PRESENT(mesh) .OR. .NOT. PRESENT(qpoints)) RETURN
+      IF (ANY(mesh < 1) .OR. SIZE(qpoints, 2) == 0) RETURN
+      mesh_size = PRODUCT(INT(mesh, int_8))
+      IF (mesh_size + 1 >= map%n_stored) RETURN
+      half_shift = MODULO(NINT(2.0_dp*mesh*qpoints(:, 1)), 2)
+      DO i = 1, SIZE(qpoints, 2)
+         scaled = mesh*qpoints(:, i) - 0.5_dp*half_shift
+         IF (ANY(ABS(scaled - ANINT(scaled)) > 128.0_dp*EPSILON(1.0_dp)*MAXVAL(mesh))) RETURN
+      END DO
+      ALLOCATE (map%cells(3, INT(mesh_size)))
+      bin = 0
+      DO iz = 0, mesh(3) - 1
+         DO iy = 0, mesh(2) - 1
+            DO ix = 0, mesh(1) - 1
+               bin = bin + 1
+               map%cells(:, bin) = [ix, iy, iz]
+            END DO
+         END DO
+      END DO
+      DO i = 1, SIZE(physical, 2)
+         residue = MODULO(physical(:, i), mesh)
+         wrap = (physical(:, i) - residue)/mesh
+         bin = 1 + residue(1) + mesh(1)*(residue(2) + mesh(2)*residue(3))
+         map%slot(i) = (1 - 2*MODULO(DOT_PRODUCT(half_shift, wrap), 2))*bin
+      END DO
+      map%separate_gamma = ANY(map%slot < 0)
+      map%n_stored = INT(mesh_size) + MERGE(1, 0, map%separate_gamma)
+   END SUBROUTINE make_translation_map
 
 ! **************************************************************************************************
 !> \brief Compute per-atom AO and RI basis radii from the most diffuse Gaussian
@@ -58,12 +124,10 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: unit_nr
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'precompute_ri_rs_radii'
-      REAL(KIND=dp), PARAMETER :: min_exponent_for_radius = 1.0E-3_dp
 
-      INTEGER                                            :: handle, i, iatom, ikind, j, natom, nkind
+      INTEGER                                            :: handle, ikind, nkind
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: kind_of
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: alpha_min_ao_kind, alpha_min_ri_kind
-      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: zet_ao, zet_ri
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: radius_ao_kind, radius_ri_kind
 
       CALL timeset(routineN, handle)
 
@@ -71,40 +135,17 @@ CONTAINS
       CPASSERT(ASSOCIATED(ri_rs%particle_set))
       CPASSERT(0.0_dp < eps .AND. eps < 1.0_dp)
       nkind = SIZE(ri_rs%atomic_kind_set)
-      natom = SIZE(ri_rs%particle_set)
 
-      ALLOCATE (alpha_min_ao_kind(nkind), alpha_min_ri_kind(nkind))
-      alpha_min_ao_kind = HUGE(1.0_dp)
-      alpha_min_ri_kind = HUGE(1.0_dp)
-
+      ALLOCATE (radius_ao_kind(nkind), radius_ri_kind(nkind))
       DO ikind = 1, nkind
-         zet_ao => basis_set_AO(ikind)%gto_basis_set%zet
-         zet_ri => basis_set_RI(ikind)%gto_basis_set%zet
-         DO i = 1, SIZE(zet_ao, 1)
-            DO j = 1, SIZE(zet_ao, 2)
-               IF (zet_ao(i, j) > min_exponent_for_radius) THEN
-                  alpha_min_ao_kind(ikind) = MIN(alpha_min_ao_kind(ikind), zet_ao(i, j))
-               END IF
-            END DO
-         END DO
-         DO i = 1, SIZE(zet_ri, 1)
-            DO j = 1, SIZE(zet_ri, 2)
-               IF (zet_ri(i, j) > min_exponent_for_radius) THEN
-                  alpha_min_ri_kind(ikind) = MIN(alpha_min_ri_kind(ikind), zet_ri(i, j))
-               END IF
-            END DO
-         END DO
+         radius_ao_kind(ikind) = SQRT(-LOG(eps)/min_screening_exponent(basis_set_AO(ikind)%gto_basis_set%zet))
+         radius_ri_kind(ikind) = SQRT(-LOG(eps)/min_screening_exponent(basis_set_RI(ikind)%gto_basis_set%zet))
       END DO
 
       CALL get_atomic_kind_set(atomic_kind_set=ri_rs%atomic_kind_set, kind_of=kind_of)
-
-      ALLOCATE (ri_rs%radius_ao_per_atom(natom))
-      ALLOCATE (ri_rs%radius_ri_per_atom(natom))
-      DO iatom = 1, natom
-         ikind = kind_of(iatom)
-         ri_rs%radius_ao_per_atom(iatom) = SQRT(-LOG(eps)/alpha_min_ao_kind(ikind))
-         ri_rs%radius_ri_per_atom(iatom) = SQRT(-LOG(eps)/alpha_min_ri_kind(ikind))
-      END DO
+      ALLOCATE (ri_rs%radius_ao_per_atom(SIZE(kind_of)), ri_rs%radius_ri_per_atom(SIZE(kind_of)))
+      ri_rs%radius_ao_per_atom(:) = radius_ao_kind(kind_of)
+      ri_rs%radius_ri_per_atom(:) = radius_ri_kind(kind_of)
 
       IF (unit_nr > 0) THEN
          WRITE (unit_nr, '(T2,A)') 'RI-RS basis radii (Å):'
@@ -113,17 +154,27 @@ CONTAINS
             WRITE (unit_nr, '(T4,I6,2X,A4,2F14.4)') &
                ikind, &
                ri_rs%atomic_kind_set(ikind)%element_symbol, &
-               SQRT(-LOG(eps)/alpha_min_ao_kind(ikind))*angstrom, &
-               SQRT(-LOG(eps)/alpha_min_ri_kind(ikind))*angstrom
+               radius_ao_kind(ikind)*angstrom, &
+               radius_ri_kind(ikind)*angstrom
          END DO
          WRITE (unit_nr, '(A)') ' '
       END IF
 
-      DEALLOCATE (alpha_min_ao_kind, alpha_min_ri_kind, kind_of)
-
       CALL timestop(handle)
 
    END SUBROUTINE precompute_ri_rs_radii
+
+! **************************************************************************************************
+!> \brief Smallest Gaussian exponent above the cutoff used to estimate screening radii.
+!> \param zet Primitive Gaussian exponents, including unused entries of contracted sets.
+!> \return The smallest qualifying exponent, or HUGE if none qualifies.
+! **************************************************************************************************
+   PURE FUNCTION min_screening_exponent(zet) RESULT(alpha)
+      REAL(KIND=dp), INTENT(IN)                          :: zet(:, :)
+      REAL(KIND=dp)                                      :: alpha
+
+      alpha = MINVAL(zet, MASK=zet > 1.0E-3_dp)
+   END FUNCTION min_screening_exponent
 
 ! **************************************************************************************************
 !> \brief Keep atom-relative points inside the Voronoi volume of one atom.
@@ -199,10 +250,15 @@ CONTAINS
 !> Every image is identified by its reference-cell atom and integer cell translation. Thus, the
 !> same atom can occur more than once in a small periodic cell. The central atom is returned first;
 !> the remaining images follow in atom-major, relative-image-minor order.
+!> The automatic cluster (negative radius) takes the centre atom, its whole first shell of nearest
+!> neighbors, and further whole shells within 1.4 times the nearest-neighbor distance (for atoms
+!> other than H measured to the nearest atom other than H) in order of distance as long as the
+!> cluster has at most max_atoms_automatic_cluster atoms.
+!> A shell of equidistant images is never split.
 !> \param particle_set Atoms in the reference cell.
 !> \param cell Simulation cell and periodicity.
 !> \param icenter_atom Central atom in cell (0,0,0).
-!> \param radius Cluster radius; a negative value selects 1.4 times the nearest-neighbor distance.
+!> \param radius Cluster radius; a negative value selects the automatic cluster.
 !> \param atom_indices Reference-cell atom index for every image.
 !> \param cell_indices Integer cell translation for every image.
 !> \param centers Cartesian image centres.
@@ -219,14 +275,14 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT), OPTIONAL  :: centers(:, :)
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: effective_radius
 
-      INTEGER                                            :: iatom, idim, image(3), image_max(3), &
-                                                            image_min(3), image_shift(3), ix, iy, &
-                                                            iz, max_images, nimages
-      INTEGER, ALLOCATABLE                               :: atom_work(:), cell_work(:, :)
+      INTEGER :: iatom, idim, iimage, image(3), image_max(3), image_min(3), image_shift(3), &
+         ishell_first, ishell_last, ix, iy, iz, max_images, nimages
+      INTEGER, ALLOCATABLE                               :: atom_work(:), cell_work(:, :), order(:)
+      LOGICAL, ALLOCATABLE                               :: in_cluster(:)
       REAL(KIND=dp)                                      :: center(3), center_atom(3), &
                                                             cluster_radius, delta(3), radius2, &
                                                             tolerance
-      REAL(KIND=dp), ALLOCATABLE                         :: center_work(:, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: center_work(:, :), distance(:)
 
       cluster_radius = radius
       IF (radius < 0.0_dp) cluster_radius = automatic_cluster_radius(particle_set, cell, icenter_atom)
@@ -267,10 +323,68 @@ CONTAINS
             END DO
          END DO
       END DO
+      IF (radius < 0.0_dp) THEN
+         ! Sorted distances d_1 = 0 (centre) <= d_2 <= ...; a shell is a run of distances within
+         ! the tolerance of its first one. The first shell always enters; further shells are added
+         ! while the cluster has at most max_atoms_automatic_cluster atoms.
+         ALLOCATE (distance(nimages), order(nimages), in_cluster(nimages))
+         DO iimage = 1, nimages
+            distance(iimage) = NORM2(center_work(:, iimage) - center_atom)
+         END DO
+         CALL sort(distance, nimages, order)
+         in_cluster(:) = .FALSE.
+         in_cluster(order(1)) = .TRUE.
+         cluster_radius = 0.0_dp
+         ishell_first = 2
+         DO WHILE (ishell_first <= nimages)
+            ishell_last = ishell_first
+            DO WHILE (ishell_last < nimages)
+               IF (distance(ishell_last + 1) - distance(ishell_first) > &
+                   shell_distance_tolerance*distance(ishell_first)) EXIT
+               ishell_last = ishell_last + 1
+            END DO
+            IF (ishell_first > 2 .AND. ishell_last > max_atoms_automatic_cluster) EXIT
+            in_cluster(order(ishell_first:ishell_last)) = .TRUE.
+            cluster_radius = distance(ishell_last)
+            ishell_first = ishell_last + 1
+         END DO
+         IF (PRESENT(effective_radius)) effective_radius = cluster_radius
+         nimages = COUNT(in_cluster)
+         atom_work(:nimages) = PACK(atom_work(:SIZE(in_cluster)), in_cluster)
+         DO idim = 1, 3
+            cell_work(idim, :nimages) = PACK(cell_work(idim, :SIZE(in_cluster)), in_cluster)
+            center_work(idim, :nimages) = PACK(center_work(idim, :SIZE(in_cluster)), in_cluster)
+         END DO
+      END IF
       ALLOCATE (atom_indices(nimages), SOURCE=atom_work(:nimages))
       IF (PRESENT(cell_indices)) ALLOCATE (cell_indices(3, nimages), SOURCE=cell_work(:, :nimages))
       IF (PRESENT(centers)) ALLOCATE (centers(3, nimages), SOURCE=center_work(:, :nimages))
    END SUBROUTINE get_rirs_cluster_atoms
+
+! **************************************************************************************************
+!> \brief Assemble image grids in coordinates relative to the first cluster centre.
+!> \param grids Atomic grids indexed by kind (Lebedev) or by atom (optimized).
+!> \param grid_indices Grid index for each image, in cluster order.
+!> \param centers Positions of the cluster images.
+!> \param points All grid points in cluster order.
+! **************************************************************************************************
+   SUBROUTINE collect_cluster_grid_points(grids, grid_indices, centers, points)
+      TYPE(rirs_grid_type), INTENT(IN)                   :: grids(:)
+      INTEGER, INTENT(IN)                                :: grid_indices(:)
+      REAL(KIND=dp), INTENT(IN)                          :: centers(:, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: points(:, :)
+
+      INTEGER                                            :: i, igrid, n, offset
+
+      ALLOCATE (points(3, SUM(grids(grid_indices)%npts)))
+      offset = 0
+      DO i = 1, SIZE(grid_indices)
+         igrid = grid_indices(i)
+         n = grids(igrid)%npts
+         points(:, offset + 1:offset + n) = grids(igrid)%raw_points + SPREAD(centers(:, i) - centers(:, 1), 2, n)
+         offset = offset + n
+      END DO
+   END SUBROUTINE collect_cluster_grid_points
 
 ! **************************************************************************************************
 !> \brief Evaluate contracted spherical AOs, and optionally their grid-coordinate derivatives.
@@ -306,7 +420,7 @@ CONTAINS
          OPTIONAL                                        :: dphi
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: cutoff_squared
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'evaluate_ao_on_points'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'evaluate_ao_on_points'
 
       INTEGER                                            :: handle, ikind
       TYPE(gto_basis_set_type), POINTER                  :: basis
@@ -451,6 +565,8 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Resolve radius_A = 1.4 min_(B,T)!=(A,0) |R_B + T - R_A|, or zero for an isolated atom.
+!>        For a centre atom A other than hydrogen, hydrogen atoms B are left out of the minimum
+!>        when the system contains another atom that is not hydrogen.
 !>
 !> A wrapped interatomic displacement or a periodic cell vector supplies an upper bound on the
 !> nearest distance. Reciprocal-cell bounds enumerate every image inside that sphere, including
@@ -467,7 +583,9 @@ CONTAINS
       REAL(KIND=dp)                                      :: radius
 
       INTEGER                                            :: iatom, idim, image_max(3), ix, iy, iz
+      LOGICAL                                            :: skip_hydrogen
       REAL(KIND=dp)                                      :: delta(3), distance2, nearest2, upper2
+      LOGICAL, DIMENSION(SIZE(particle_set))             :: is_hydrogen
 
       CPASSERT(ASSOCIATED(particle_set))
       CPASSERT(ASSOCIATED(cell))
@@ -476,12 +594,22 @@ CONTAINS
          radius = 0.0_dp
          RETURN
       END IF
+      ! The radius is 1.4 times the distance to the nearest atom, so the cluster holds the direct
+      ! neighbours. A centre atom other than H measures this distance to the nearest atom other than H:
+      ! a surface Si atom with H at 1.48 Angstrom would otherwise get a radius of 2.07 Angstrom, a
+      ! cluster of its H atoms only, and lose its Si neighbours at 2.35 Angstrom (G0W0 gap of Si45H56
+      ! 351 meV off). H atoms keep the distance to their bonding partner.
+      DO iatom = 1, SIZE(particle_set)
+         is_hydrogen(iatom) = TRIM(particle_set(iatom)%atomic_kind%element_symbol) == "H"
+      END DO
+      skip_hydrogen = .NOT. is_hydrogen(icenter_atom) .AND. (ANY(cell%perd == 1) .OR. COUNT(.NOT. is_hydrogen) > 1)
       upper2 = HUGE(1.0_dp)
       DO idim = 1, 3
          IF (cell%perd(idim) == 1) upper2 = MIN(upper2, SUM(cell%hmat(:, idim)**2))
       END DO
       DO iatom = 1, SIZE(particle_set)
          IF (iatom == icenter_atom) CYCLE
+         IF (skip_hydrogen .AND. is_hydrogen(iatom)) CYCLE
          delta = pbc_stable(particle_set(iatom)%r - particle_set(icenter_atom)%r, cell)
          upper2 = MIN(upper2, SUM(delta**2))
       END DO
@@ -493,6 +621,7 @@ CONTAINS
       END DO
       nearest2 = upper2
       DO iatom = 1, SIZE(particle_set)
+         IF (skip_hydrogen .AND. is_hydrogen(iatom)) CYCLE
          delta = pbc_stable(particle_set(iatom)%r - particle_set(icenter_atom)%r, cell)
          DO iz = -image_max(3), image_max(3)
             DO iy = -image_max(2), image_max(2)
@@ -507,5 +636,85 @@ CONTAINS
       IF (nearest2 <= 0.0_dp) CPABORT("Automatic RI-RS cluster radius requires distinct atomic positions")
       radius = cluster_radius_per_nearest*SQRT(nearest2)
    END FUNCTION automatic_cluster_radius
+
+! **************************************************************************************************
+!> \brief Distribute grid rows evenly across workers, allowing empty ranges.
+!> \param n_grid Number of RI-RS grid points.
+!> \param n_ranks Number of workers.
+!> \param i_rank Zero-based worker index.
+!> \param first_l First locally owned grid row.
+!> \param last_l Last locally owned grid row.
+! **************************************************************************************************
+   SUBROUTINE get_local_l_range(n_grid, n_ranks, i_rank, first_l, last_l)
+      INTEGER, INTENT(IN)                                :: n_grid, n_ranks, i_rank
+      INTEGER, INTENT(OUT)                               :: first_l, last_l
+
+      CPASSERT(i_rank >= 0 .AND. i_rank < n_ranks)
+      first_l = INT(INT(n_grid, int_8)*INT(i_rank, int_8)/INT(n_ranks, int_8)) + 1
+      last_l = INT(INT(n_grid, int_8)*INT(i_rank + 1, int_8)/INT(n_ranks, int_8))
+
+   END SUBROUTINE get_local_l_range
+
+! **************************************************************************************************
+!> \brief Print one rank-local RI-RS work milestone without synchronizing MPI ranks.
+!> Percentages count completed local units; time is the elapsed wall time since the phase began.
+!> \param unit_nr ...
+!> \param phase ...
+!> \param n_done ...
+!> \param n_total ...
+!> \param next_progress ...
+!> \param phase_start ...
+! **************************************************************************************************
+   SUBROUTINE write_ri_rs_progress(unit_nr, phase, n_done, n_total, next_progress, phase_start)
+      INTEGER, INTENT(IN)                                :: unit_nr
+      CHARACTER(LEN=*), INTENT(IN)                       :: phase
+      INTEGER(KIND=int_8), INTENT(IN)                    :: n_done, n_total
+      INTEGER, INTENT(INOUT)                             :: next_progress
+      REAL(KIND=dp), INTENT(IN)                          :: phase_start
+
+      REAL(KIND=dp), PARAMETER :: milestones(9) = [0.1_dp, 0.3_dp, 1.0_dp, 3.0_dp, 10.0_dp, 30.0_dp&
+         , 60.0_dp, 90.0_dp, 100.0_dp]
+
+      CHARACTER(LEN=100)                                 :: progress_line
+      CHARACTER(LEN=20)                                  :: count_text
+      CHARACTER(LEN=40)                                  :: phase_text
+      CHARACTER(LEN=64)                                  :: progress_format
+      CHARACTER(LEN=8)                                   :: time_text
+      INTEGER                                            :: count_width, i, n_extra_bytes, &
+                                                            previous_progress
+      REAL(KIND=dp)                                      :: percent_done, phase_time
+
+      IF (unit_nr <= 0 .OR. n_total <= 0) RETURN
+      percent_done = 100.0_dp*REAL(n_done, dp)/REAL(n_total, dp)
+      previous_progress = next_progress
+      DO WHILE (next_progress <= SIZE(milestones))
+         IF (percent_done < milestones(next_progress)) EXIT
+         next_progress = next_progress + 1
+      END DO
+      IF (next_progress == previous_progress) RETURN
+      ! UTF-8 characters such as χ, Σ and τ take more bytes than screen columns.
+      n_extra_bytes = COUNT([(IACHAR(phase(i:i)) >= 128 .AND. IACHAR(phase(i:i)) < 192, i=1, LEN(phase))])
+      CPASSERT(LEN_TRIM(phase) - n_extra_bytes <= 32)
+      WRITE (count_text, '(I0)') n_total
+      count_width = LEN_TRIM(count_text)
+      WRITE (progress_format, '(A,I0,A,I0,A,I0,A)') &
+         '(A', 32 + n_extra_bytes, ',1X,I', count_width, ',A,I', count_width, ',1X,F5.1,A)'
+      phase_text = phase
+      WRITE (progress_line, progress_format) &
+         phase_text, n_done, ' / ', n_total, percent_done, ' %'
+      phase_time = m_walltime() - phase_start
+      WRITE (time_text, '(F8.1)') phase_time
+      IF (INDEX(time_text, '*') > 0) WRITE (time_text, '(ES8.1E3)') phase_time
+      IF (LEN_TRIM(progress_line) - n_extra_bytes > 56) THEN
+         WRITE (unit_nr, '(T2,A)') TRIM(phase)
+         WRITE (unit_nr, '(T2,A)') TRIM(ADJUSTL(progress_line(34 + n_extra_bytes:)))
+         progress_line = ''
+         n_extra_bytes = 0
+      END IF
+      WRITE (progress_format, '(A,I0,A,I0,A)') '(T2,A,T', 60 + n_extra_bytes, ',A,T', 71 + n_extra_bytes, ',A,A)'
+      WRITE (unit_nr, progress_format) TRIM(progress_line), 'Total time:', time_text, ' s'
+      FLUSH (unit_nr)
+
+   END SUBROUTINE write_ri_rs_progress
 
 END MODULE ri_rs_utils

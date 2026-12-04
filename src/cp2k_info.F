@@ -77,7 +77,7 @@ MODULE cp2k_info
    CHARACTER(LEN=timestamp_length), PUBLIC          :: r_timestamp
    INTEGER, PUBLIC                                  :: r_pid
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cp2k_info'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp2k_info'
 CONTAINS
 
 ! **************************************************************************************************
@@ -86,9 +86,9 @@ CONTAINS
 !> \return ...
 ! **************************************************************************************************
    FUNCTION cp2k_flags() RESULT(flags)
-      CHARACTER(len=10*default_string_length)            :: flags
+      CHARACTER(LEN=10*default_string_length)            :: flags
 
-      CHARACTER(len=default_string_length)               :: tmp_str
+      CHARACTER(LEN=default_string_length)               :: tmp_str
 
       flags = "cp2kflags:"
 
@@ -182,12 +182,6 @@ CONTAINS
 #if defined(__DEEPMD)
       flags = TRIM(flags)//" deepmd"
 #endif
-#if defined(__PW_FPGA)
-      flags = TRIM(flags)//" pw_fpga"
-#endif
-#if defined(__PW_FPGA_SP)
-      flags = TRIM(flags)//" pw_fpga_sp"
-#endif
 #if defined(__LIBXS)
       flags = TRIM(flags)//" libxs"
 #endif
@@ -218,9 +212,6 @@ CONTAINS
 #endif
 #if defined(__NO_STATM_ACCESS)
       flags = TRIM(flags)//" no_statm_access"
-#endif
-#if defined(__PW_CUDA_NO_HOSTALLOC)
-      flags = TRIM(flags)//" pw_cuda_no_hostalloc"
 #endif
 #if defined(__STATM_RESIDENT)
       flags = TRIM(flags)//" statm_resident"
@@ -314,8 +305,8 @@ CONTAINS
 #if defined(__NO_OFFLOAD_DBM)
       flags = TRIM(flags)//" no_offload_dbm"
 #endif
-#if defined(__NO_OFFLOAD_PW)
-      flags = TRIM(flags)//" no_offload_pw"
+#if defined(__NO_OFFLOAD_FFT)
+      flags = TRIM(flags)//" no_offload_fft"
 #endif
 #if defined(__NO_OFFLOAD_NNP)
       flags = TRIM(flags)//" no_offload_nnp"

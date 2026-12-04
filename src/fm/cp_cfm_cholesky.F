@@ -28,7 +28,7 @@ MODULE cp_cfm_cholesky
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cp_cfm_cholesky'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp_cfm_cholesky'
 
    PUBLIC :: cp_cfm_cholesky_decompose, &
              cp_cfm_cholesky_invert
@@ -54,12 +54,12 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE cp_cfm_cholesky_decompose(matrix, n, info_out)
       TYPE(cp_cfm_type), INTENT(IN)                      :: matrix
-      INTEGER, INTENT(in), OPTIONAL                      :: n
-      INTEGER, INTENT(out), OPTIONAL                     :: info_out
+      INTEGER, INTENT(IN), OPTIONAL                      :: n
+      INTEGER, INTENT(OUT), OPTIONAL                     :: info_out
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'cp_cfm_cholesky_decompose'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'cp_cfm_cholesky_decompose'
 
-      COMPLEX(kind=dp), DIMENSION(:, :), POINTER         :: a
+      COMPLEX(KIND=dp), DIMENSION(:, :), POINTER         :: a
       INTEGER                                            :: handle, info, my_n
 #if defined(__HAS_IEEE_EXCEPTIONS)
       LOGICAL                                            :: halt(SIZE(IEEE_ALL))
@@ -135,16 +135,16 @@ CONTAINS
 !> \author Lianheng Tong
 ! **************************************************************************************************
    SUBROUTINE cp_cfm_cholesky_invert(matrix, n, info_out)
-      TYPE(cp_cfm_type), INTENT(IN)              :: matrix
-      INTEGER, INTENT(in), OPTIONAL              :: n
-      INTEGER, INTENT(out), OPTIONAL             :: info_out
+      TYPE(cp_cfm_type), INTENT(IN)                      :: matrix
+      INTEGER, INTENT(IN), OPTIONAL                      :: n
+      INTEGER, INTENT(OUT), OPTIONAL                     :: info_out
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'cp_cfm_cholesky_invert'
-      COMPLEX(kind=dp), DIMENSION(:, :), POINTER :: aa
-      INTEGER                                    :: info, handle
-      INTEGER                                    :: my_n
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'cp_cfm_cholesky_invert'
+      COMPLEX(KIND=dp), DIMENSION(:, :), POINTER         :: aa
+      INTEGER                                            :: info, handle
+      INTEGER                                            :: my_n
 #if defined(__parallel)
-      INTEGER, DIMENSION(9)                      :: desca
+      INTEGER, DIMENSION(9)                              :: desca
 #endif
 
       CALL timeset(routineN, handle)

@@ -96,6 +96,7 @@ MODULE pw_env_methods
    USE qs_dispersion_types,             ONLY: qs_dispersion_type
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
+   USE qs_ionic_charge,                 ONLY: uses_augmented_gpw
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
    USE qs_rho0_types,                   ONLY: get_rho0_mpole,&
@@ -114,7 +115,7 @@ MODULE pw_env_methods
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'pw_env_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'pw_env_methods'
 
    PUBLIC :: pw_env_create, pw_env_rebuild
 
@@ -132,7 +133,7 @@ CONTAINS
    SUBROUTINE pw_env_create(pw_env)
       TYPE(pw_env_type), POINTER                         :: pw_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_env_create'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_env_create'
 
       INTEGER                                            :: handle
 
@@ -166,7 +167,7 @@ CONTAINS
       TYPE(mp_para_env_type), INTENT(IN), OPTIONAL, &
          TARGET                                          :: external_para_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_env_rebuild'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_env_rebuild'
 
       CHARACTER(LEN=3)                                   :: string
       INTEGER :: blocked_id, blocked_id_input, boundary_condition, grid_span, handle, i, &
@@ -356,6 +357,7 @@ CONTAINS
 
       ! methods that require smoothing or nearest neighbor have to use a plane distributed setup
       ! find the xc properties (FIXME this could miss other xc sections that operate on the grid ...)
+      pw_env%real_grid_interpolation = uses_augmented_gpw(dft_control%qs_control, qs_kind_set)
       xc_section => section_vals_get_subs_vals(input, "DFT%XC")
       xc_deriv_method_id = section_get_ival(xc_section, "XC_GRID%XC_DERIV")
       xc_smooth_method_id = section_get_ival(xc_section, "XC_GRID%XC_SMOOTH_RHO")
@@ -521,6 +523,7 @@ CONTAINS
             CALL pw_grid_change(cell%hmat, pw_pools(igrid_level)%pool%pw_grid)
          END DO
          IF (set_vdw_pool) CALL pw_grid_change(cell%hmat, pw_env%vdw_pw_pool%pw_grid)
+         IF (uf_grid) CALL pw_grid_change(cell%hmat, pw_env%xc_pw_pool%pw_grid)
          CALL pw_poisson_read_parameters(poisson_section, poisson_params)
          CALL pw_poisson_set(pw_env%poisson_env, cell_hmat=cell%hmat, pw_pools=pw_env%pw_pools, &
                              parameters=poisson_params, mt_super_ref_pw_grid=mt_super_ref_grid, &
@@ -788,7 +791,7 @@ CONTAINS
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_max_radius'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_max_radius'
       CHARACTER(LEN=8), DIMENSION(10), PARAMETER :: sbas = ["ORB     ", "AUX     ", "RI_AUX  ", &
          "MAO     ", "HARRIS  ", "RI_HXC  ", "RI_K    ", "LRI_AUX ", "RHOIN   ", "NUC     "]
       CHARACTER(LEN=8), DIMENSION(5), PARAMETER :: &
@@ -971,12 +974,12 @@ CONTAINS
                                                             xc_super_ref_pw_grid
       REAL(KIND=dp), INTENT(IN)                          :: cutilev
       INTEGER, INTENT(IN)                                :: grid_span
-      LOGICAL, INTENT(in)                                :: spherical
+      LOGICAL, INTENT(IN)                                :: spherical
       TYPE(cell_type), POINTER                           :: cell_ref
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(section_vals_type), POINTER                   :: poisson_section
       INTEGER, INTENT(IN)                                :: my_ncommensurate
-      LOGICAL, INTENT(in)                                :: uf_grid
+      LOGICAL, INTENT(IN)                                :: uf_grid
       REAL(KIND=dp), INTENT(IN)                          :: fine_grid_factor
       TYPE(section_vals_type), POINTER                   :: print_section
 

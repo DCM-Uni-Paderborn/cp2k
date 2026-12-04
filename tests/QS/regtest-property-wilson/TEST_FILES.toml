@@ -1,6 +1,6 @@
 # Full-path reference, scalar/SOC reconstruction, generic links and both backends.
 "neon-k290.inp"             = [
-  {matcher = "TOPOLOGY_Z2_TRIVIAL", tol = 0.0, ref = 1.0},
+  {matcher = "TextPresent", text = "TOPOLOGY| Converged Z2 invariant: 0"},
   {matcher = "TOPOLOGY_SCALAR_DIAGONALIZATIONS", tol = 0.0, ref = 15.0},
   {matcher = "TOPOLOGY_SOC_DIAGONALIZATIONS", tol = 0.0, ref = 15.0},
   {matcher = "TOPOLOGY_SOC_RESIDUAL", tol = 1e-8, ref = 0.0}

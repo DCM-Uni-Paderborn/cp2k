@@ -25,7 +25,7 @@
 ! **************************************************************************************************
 MODULE qs_kpoint_operators
    USE cp_cfm_basic_linalg,             ONLY: cp_cfm_scale_and_add_fm
-   USE cp_cfm_types,                    ONLY: cp_cfm_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_create, cp_cfm_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_create, dbcsr_deallocate_matrix, dbcsr_get_info, dbcsr_get_matrix_type, &
         dbcsr_get_readonly_block_p, dbcsr_init_p, dbcsr_p_type, dbcsr_scale, dbcsr_set, &
@@ -65,7 +65,8 @@ MODULE qs_kpoint_operators
                                               rskp_transform_grid_extract,&
                                               rskp_transform_grid_prepare,&
                                               rskp_transform_grid_release
-   USE kpoint_types,                    ONLY: kpoint_env_type,&
+   USE kpoint_types,                    ONLY: kpoint_clear_scf_smat, kpoint_native_operator_clear, &
+                                              kpoint_native_operator_type, kpoint_env_type,&
                                               kpoint_type
    USE mathconstants,                   ONLY: gaussi,&
                                               twopi,&
@@ -88,6 +89,7 @@ MODULE qs_kpoint_operators
    PUBLIC :: kpoint_operator_start, kpoint_operator_finish
    PUBLIC :: kpoint_operator_get, kpoint_operator_prepare
    PUBLIC :: kpoint_operator_evaluate, kpoint_operator_work_size
+   PUBLIC :: kpoint_operator_set_native, kpoint_operator_clear_native, kpoint_operator_has_native
    PUBLIC :: kpoint_operator_evaluate_at
    PUBLIC :: kpoint_operator_batch_size, kpoint_operator_evaluate_batch
    PUBLIC :: kpoint_operator_store, kpoint_operator_get_local, kpoint_operator_get_all
@@ -192,6 +194,7 @@ MODULE qs_kpoint_operators
       TYPE(dbcsr_fm_copy_plan_type), ALLOCATABLE          :: copy_plan(:)
       ! Immutable snapshots and bounded local output batches. Prepared starts
       ! need neither per-k transfers nor outstanding MPI requests.
+      TYPE(kpoint_native_operator_type) :: native(kpoint_num_slots)
       TYPE(kpoint_operator_rs_type), ALLOCATABLE          :: rs(:, :)
       TYPE(kpoint_operator_rs_route_type), ALLOCATABLE    :: rs_route
       TYPE(kpoint_operator_rs_batch_type), ALLOCATABLE    :: rs_batch(:, :)
@@ -205,6 +208,187 @@ MODULE qs_kpoint_operators
    END TYPE kpoint_operator_context_type
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Register complete unweighted complex operators on their owning k-point group.
+!>        Values are copied; rsmat is only the live operator identity used by existing consumers.
+!>        Refresh after each operator update. The host and source must outlive every context.
+!>        Input tiles must use the native AO/AO layout, including its BLACS source coordinates.
+!> \param kpoints ...
+!> \param rsmat borrowed source array identifying KS, metric or kinetic energy
+!> \param slot KS, S or T
+!> \param matrices complete matrices indexed (local k point, source row)
+! **************************************************************************************************
+   SUBROUTINE kpoint_operator_set_native(kpoints, rsmat, slot, matrices)
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(dbcsr_p_type), POINTER                        :: rsmat(:, :)
+      INTEGER, INTENT(IN)                                :: slot
+      TYPE(cp_cfm_type), INTENT(IN)                      :: matrices(:, :)
+
+      INTEGER                                            :: ik, row
+      LOGICAL                                            :: compatible
+      REAL(dp)                                           :: imaginary, tolerance
+
+      CPASSERT(ASSOCIATED(kpoints) .AND. ASSOCIATED(rsmat))
+      CPASSERT(slot >= kpoint_slot_ks .AND. slot <= kpoint_slot_t)
+      CPASSERT(SIZE(matrices, 1) == SIZE(kpoints%kp_env))
+      CPASSERT(SIZE(matrices, 2) == SIZE(rsmat, 1))
+      DO row = 1, SIZE(matrices, 2)
+         DO ik = 1, SIZE(matrices, 1)
+            CPASSERT(ASSOCIATED(matrices(ik, row)%matrix_struct))
+            compatible = ASSOCIATED(matrices(ik, row)%matrix_struct%para_env, kpoints%para_env_kp)
+            compatible = compatible .AND. matrices(ik, row)%matrix_struct%nrow_global == &
+               kpoints%kp_env(ik)%kpoint_env%pmat(1, 1)%matrix_struct%nrow_global
+            compatible = compatible .AND. matrices(ik, row)%matrix_struct%ncol_global == &
+               kpoints%kp_env(ik)%kpoint_env%pmat(1, 1)%matrix_struct%ncol_global
+            compatible = compatible .AND. native_layout(matrices(ik, row)%matrix_struct, &
+                                                        kpoints%kp_env(ik)%kpoint_env%pmat(1, 1)%matrix_struct)
+            CPASSERT(compatible)
+            IF (kpoints%use_real_wfn) THEN
+               imaginary = MAXVAL(ABS(AIMAG(matrices(ik, row)%local_data)))
+               tolerance = 128.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(matrices(ik, row)%local_data)))
+               CALL kpoints%para_env_kp%max(imaginary)
+               CALL kpoints%para_env_kp%max(tolerance)
+               CPASSERT(imaginary <= tolerance)
+            END IF
+         END DO
+      END DO
+      CALL kpoint_native_operator_clear(kpoints%native_operators(slot))
+      kpoints%native_operators(slot)%source => rsmat
+      ALLOCATE (kpoints%native_operators(slot)%matrices(SIZE(matrices, 1), SIZE(matrices, 2)))
+      DO row = 1, SIZE(matrices, 2)
+         DO ik = 1, SIZE(matrices, 1)
+            CALL native_clone(matrices(ik, row), kpoints%native_operators(slot)%matrices(ik, row))
+         END DO
+      END DO
+      IF (slot == kpoint_slot_s) CALL kpoint_clear_scf_smat(kpoints)
+   END SUBROUTINE kpoint_operator_set_native
+
+! **************************************************************************************************
+!> \brief Remove explicitly registered operators when the representation is detached.
+!> \param kpoints ...
+! **************************************************************************************************
+   SUBROUTINE kpoint_operator_clear_native(kpoints)
+      TYPE(kpoint_type), INTENT(INOUT)                   :: kpoints
+
+      INTEGER                                            :: slot
+
+      DO slot = 1, kpoint_num_slots
+         CALL kpoint_native_operator_clear(kpoints%native_operators(slot))
+      END DO
+      CALL kpoint_clear_scf_smat(kpoints)
+   END SUBROUTINE kpoint_operator_clear_native
+
+! **************************************************************************************************
+!> \brief Find an explicitly registered source identity; never infer a representation from values.
+!> \param kpoints ...
+!> \param source ...
+!> \return matching registered slot, or zero
+! **************************************************************************************************
+   INTEGER FUNCTION kpoint_operator_native_match(kpoints, source) RESULT(slot)
+      TYPE(kpoint_type), INTENT(IN)                      :: kpoints
+      TYPE(dbcsr_p_type), POINTER                        :: source(:, :)
+
+      INTEGER                                            :: i
+
+      slot = 0
+      DO i = 1, kpoint_num_slots
+         IF (ASSOCIATED(kpoints%native_operators(i)%source, source)) THEN
+            CPASSERT(slot == 0)
+            slot = i
+         END IF
+      END DO
+   END FUNCTION kpoint_operator_native_match
+
+! **************************************************************************************************
+!> \brief A registered complete operator bypasses finite-image Fourier and lattice-FFT assembly.
+!> \param kpoints ...
+!> \param source ...
+!> \return ...
+! **************************************************************************************************
+   LOGICAL FUNCTION kpoint_operator_has_native(kpoints, source) RESULT(native)
+      TYPE(kpoint_type), INTENT(IN)                      :: kpoints
+      TYPE(dbcsr_p_type), POINTER                        :: source(:, :)
+
+      native = kpoint_operator_native_match(kpoints, source) > 0
+   END FUNCTION kpoint_operator_has_native
+
+! **************************************************************************************************
+!> \brief Deep-copy a direct operator on the same BLACS layout.
+!> \param source ...
+!> \param TARGET ...
+! **************************************************************************************************
+   SUBROUTINE native_clone(source, TARGET)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: source
+      TYPE(cp_cfm_type), INTENT(INOUT)                   :: target
+
+      CPASSERT(.NOT. ASSOCIATED(target%local_data))
+      CALL cp_cfm_create(TARGET, source%matrix_struct)
+      target%local_data(:, :) = source%local_data
+   END SUBROUTINE native_clone
+
+! **************************************************************************************************
+!> \brief Capture immutable direct values for a driver-local prepared slot.
+!> \param source ...
+!> \param TARGET ...
+! **************************************************************************************************
+   SUBROUTINE native_snapshot(source, TARGET)
+      TYPE(kpoint_native_operator_type), INTENT(IN)      :: source
+      TYPE(kpoint_native_operator_type), INTENT(INOUT)   :: target
+
+      INTEGER                                            :: ik, row
+
+      CPASSERT(ALLOCATED(source%matrices))
+      target%source => source%source
+      ALLOCATE (target%matrices(SIZE(source%matrices, 1), SIZE(source%matrices, 2)))
+      DO row = 1, SIZE(source%matrices, 2)
+         DO ik = 1, SIZE(source%matrices, 1)
+            CALL native_clone(source%matrices(ik, row), target%matrices(ik, row))
+         END DO
+      END DO
+   END SUBROUTINE native_snapshot
+
+! **************************************************************************************************
+!> \brief Include BLACS source coordinates in the direct tile compatibility check.
+!> \param left ...
+!> \param right ...
+!> \return ...
+! **************************************************************************************************
+   LOGICAL FUNCTION native_layout(left, right) RESULT(equivalent)
+      TYPE(cp_fm_struct_type), POINTER                   :: left, right
+
+      equivalent = cp_fm_struct_equivalent(left, right)
+      equivalent = equivalent .AND. ALL(left%descriptor == right%descriptor)
+   END FUNCTION native_layout
+
+! **************************************************************************************************
+!> \brief Copy an already distributed Bloch operator into a caller-owned complex or split matrix.
+!> \param source ...
+!> \param TARGET ...
+!> \param fm_re ...
+!> \param fm_im ...
+! **************************************************************************************************
+   SUBROUTINE native_copy(source, TARGET, fm_re, fm_im)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: source
+      TYPE(cp_cfm_type), OPTIONAL                        :: target
+      TYPE(cp_fm_type), OPTIONAL                         :: fm_re, fm_im
+
+      IF (PRESENT(TARGET)) THEN
+         CPASSERT(native_layout(source%matrix_struct, target%matrix_struct))
+         target%local_data(:, :) = source%local_data
+      ELSE
+         CPASSERT(PRESENT(fm_re))
+         CPASSERT(native_layout(source%matrix_struct, fm_re%matrix_struct))
+         fm_re%local_data(:, :) = REAL(source%local_data, dp)
+         IF (PRESENT(fm_im)) THEN
+            CPASSERT(native_layout(source%matrix_struct, fm_im%matrix_struct))
+            fm_im%local_data(:, :) = AIMAG(source%local_data)
+         END IF
+      END IF
+   END SUBROUTINE native_copy
+
+! **************************************************************************************************
+
 
 ! **************************************************************************************************
 !> \brief Transform and densify one operator using the context-owned workspaces and routing plans.
@@ -460,6 +644,7 @@ CONTAINS
       IF (ALLOCATED(ctx%copy_plan)) DEALLOCATE (ctx%copy_plan)
       IF (ALLOCATED(ctx%rs)) THEN
          DO slot = 1, kpoint_num_slots
+            CALL kpoint_native_operator_clear(ctx%native(slot))
             DO ispin = 1, ctx%nspin
                CALL kpoint_operator_rs_clear(ctx%rs(ispin, slot))
             END DO
@@ -637,6 +822,20 @@ CONTAINS
          fms => ctx%fmlocal%matrix_struct
       END IF
       CPASSERT(ASSOCIATED(fms))
+      CALL kpoint_native_operator_clear(ctx%native(slot))
+      row = kpoint_operator_native_match(ctx%kpoints, rsmat)
+      IF (row /= 0) THEN
+         ASSOCIATE (registered => ctx%kpoints%native_operators(row))
+            DO ispin = 1, SIZE(registered%matrices, 1)
+               CPASSERT(native_layout(fms, registered%matrices(ispin, 1)%matrix_struct))
+            END DO
+            CALL native_snapshot(registered, ctx%native(slot))
+            IF (PRESENT(matrix_row)) ctx%native(slot)%matrix_row = matrix_row
+         END ASSOCIATE
+         IF (PRESENT(prepared)) prepared = .TRUE.
+         CALL timestop(handle)
+         RETURN
+      END IF
       ! Routing uses the host group-rank numbering. Different BLACS layouts
       ! on that communicator are supported, foreign communicators are not.
       compatible = MERGE(1, 0, ASSOCIATED(fms%para_env, ctx%kpoints%para_env_kp))
@@ -934,6 +1133,12 @@ CONTAINS
       INTEGER                                            :: i
 
       irs = 0
+      IF (ASSOCIATED(ctx%native(slot)%source, source)) THEN
+         i = ctx%native(slot)%matrix_row
+         IF (i == 0) i = ispin
+         IF (i == matrix_row) irs = ispin
+         RETURN
+      END IF
       IF (.NOT. ALLOCATED(ctx%rs)) RETURN
       i = ispin
       IF (.NOT. ASSOCIATED(ctx%rs(i, slot)%source)) i = 1
@@ -1347,6 +1552,15 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: xkp
 
       CALL timeset(routineN, handle)
+      IF (ASSOCIATED(ctx%native(slot)%source)) THEN
+         k = ik - ctx%kpoints%kp_range(1) + 1
+         CPASSERT(k >= 1 .AND. k <= SIZE(ctx%native(slot)%matrices, 1))
+         first = ctx%native(slot)%matrix_row
+         IF (first == 0) first = irs
+         CALL native_copy(ctx%native(slot)%matrices(k, first), TARGET, fm_re, fm_im)
+         CALL timestop(handle)
+         RETURN
+      END IF
       IF (PRESENT(TARGET)) THEN
          layout_ok = cp_fm_struct_equivalent(target%matrix_struct, ctx%rs_route%matrix_struct)
       ELSE
@@ -1634,8 +1848,8 @@ CONTAINS
       TYPE(kpoint_operator_context_type), INTENT(IN)     :: ctx
       INTEGER, INTENT(OUT)                               :: nentry
 
-      CPASSERT(ALLOCATED(ctx%rs_route))
-      nentry = SIZE(ctx%rs_route%entry, 2)
+      nentry = 1
+      IF (ALLOCATED(ctx%rs_route)) nentry = SIZE(ctx%rs_route%entry, 2)
    END SUBROUTINE kpoint_operator_work_size
 
 ! **************************************************************************************************
@@ -1664,6 +1878,14 @@ CONTAINS
 
       CPASSERT(ik >= ctx%kpoints%kp_range(1))
       CPASSERT(ik <= ctx%kpoints%kp_range(2))
+      IF (ASSOCIATED(ctx%native(slot)%source)) THEN
+         k = ik - ctx%kpoints%kp_range(1) + 1
+         CPASSERT(k >= 1 .AND. k <= SIZE(ctx%native(slot)%matrices, 1))
+         row = ctx%native(slot)%matrix_row
+         IF (row == 0) row = ispin
+         CALL native_copy(ctx%native(slot)%matrices(k, row), TARGET, fm_re, fm_im)
+         RETURN
+      END IF
       row = ispin
       IF (.NOT. ASSOCIATED(ctx%rs(row, slot)%source)) row = 1
       CPASSERT(ASSOCIATED(ctx%rs(row, slot)%source))
@@ -1708,6 +1930,15 @@ CONTAINS
 
       CPASSERT(ispin >= 1 .AND. ispin <= ctx%nspin)
       CPASSERT(slot >= kpoint_slot_ks .AND. slot <= kpoint_slot_t)
+      IF (ASSOCIATED(ctx%native(slot)%source)) THEN
+         DO row = ctx%kpoints%kp_range(1), ctx%kpoints%kp_range(2)
+            IF (MAXVAL(ABS(ctx%kpoints%xkp(:, row) - xkp)) < 1.e-12_dp) THEN
+               CALL kpoint_operator_evaluate(ctx, ispin, slot, row, phase, TARGET, fm_re, fm_im)
+               RETURN
+            END IF
+         END DO
+         CPABORT("Native Bloch operators require a k point on the owning group's mesh")
+      END IF
       row = ispin
       IF (.NOT. ASSOCIATED(ctx%rs(row, slot)%source)) row = 1
       CPASSERT(ASSOCIATED(ctx%rs(row, slot)%source))
@@ -1779,10 +2010,12 @@ CONTAINS
          ctx%status(:, :, :) = kpoint_slot_idle
       END IF
       CPASSERT(ctx%status(ikp, ispin, slot) == kpoint_slot_idle)
-      IF (.NOT. use_grid) THEN
+      IF (.NOT. use_grid .OR. ASSOCIATED(ctx%native(slot)%source)) THEN
          irs = kpoint_operator_rs_match(ctx, rsmat, ispin, slot, matrix_row)
          IF (irs > 0) THEN
-            CPASSERT(ASSOCIATED(ctx%work_sab, ctx%kpoints%sab_nl))
+            IF (.NOT. ASSOCIATED(ctx%native(slot)%source)) THEN
+               CPASSERT(ASSOCIATED(ctx%work_sab, ctx%kpoints%sab_nl))
+            END IF
             ctx%status(ikp, ispin, slot) = kpoint_slot_local
             CALL timestop(handle)
             RETURN
@@ -1861,7 +2094,9 @@ CONTAINS
       kp_range = ctx%kpoints%kp_range
       IF (ctx%status(ikp, ispin, slot) == kpoint_slot_local) THEN
          irs = ispin
-         IF (.NOT. ASSOCIATED(ctx%rs(irs, slot)%source)) irs = 1
+         IF (.NOT. ASSOCIATED(ctx%native(slot)%source)) THEN
+            IF (.NOT. ASSOCIATED(ctx%rs(irs, slot)%source)) irs = 1
+         END IF
          ik = kp_range(1) + ikp - 1
          IF (ik <= kp_range(2)) THEN
             CALL kpoint_operator_rs_build(ctx, irs, slot, ik, cmat, fm_re=fm_re)
@@ -1964,10 +2199,10 @@ CONTAINS
       CPASSERT(matrix_row >= 1 .AND. matrix_row <= SIZE(rsmat, 1))
       kpmax = MAXVAL(ctx%kpoints%kp_dist(2, :) - ctx%kpoints%kp_dist(1, :) + 1)
       CPASSERT(ikp >= 1 .AND. ikp <= kpmax)
-      IF (PRESENT(slot) .AND. .NOT. PRESENT(grid)) THEN
+      IF (PRESENT(slot)) THEN
          CPASSERT(slot >= kpoint_slot_ks .AND. slot <= kpoint_slot_t)
          irs = kpoint_operator_rs_match(ctx, rsmat, ispin, slot, matrix_row)
-         IF (irs > 0) THEN
+         IF (irs > 0 .AND. (.NOT. PRESENT(grid) .OR. ASSOCIATED(ctx%native(slot)%source))) THEN
             ik = ctx%kpoints%kp_range(1) + ikp - 1
             IF (ik <= ctx%kpoints%kp_range(2)) THEN
                IF (PRESENT(mat_re)) THEN
@@ -2287,6 +2522,12 @@ CONTAINS
 
       CPASSERT(ctx%kpoints%para_env_kp%num_pe == 1)
       CPASSERT(nmatrices >= 0 .AND. nworkers > 0)
+      IF (.NOT. ALLOCATED(ctx%rs_route)) THEN
+         width = 1
+         work_size = 1
+         nworkers = MAX(1, MIN(nworkers, SIZE(ctx%kpoints%kp_env)))
+         RETURN
+      END IF
       max_pack = 0_int_8
       max_per_k = 0_int_8
       IF (SIZE(ctx%rs_route%entry, 2) > 0) THEN
@@ -2339,6 +2580,24 @@ CONTAINS
 
       CALL timeset(routineN, handle)
       CPASSERT(ctx%kpoints%para_env_kp%num_pe == 1)
+      IF (ASSOCIATED(ctx%native(slot)%source)) THEN
+         first = first_k - ctx%kpoints%kp_range(1) + 1
+         CPASSERT(first >= 1)
+         CPASSERT(first + SIZE(batch, 3) - 1 <= SIZE(ctx%native(slot)%matrices, 1))
+         spin = ctx%native(slot)%matrix_row
+         IF (spin == 0) spin = ispin
+         batch(:, :, :) = (0.0_dp, 0.0_dp)
+         DO j = 1, SIZE(batch, 3)
+            ASSOCIATE (values => ctx%native(slot)%matrices(first + j - 1, spin)%local_data)
+               nr = SIZE(values, 1)
+               nc = SIZE(values, 2)
+               CPASSERT(SIZE(batch, 1) >= nr .AND. SIZE(batch, 2) >= nc)
+               batch(:nr, :nc, j) = values
+            END ASSOCIATE
+         END DO
+         CALL timestop(handle)
+         RETURN
+      END IF
       CPASSERT(SIZE(batch, 1) >= ctx%rs_route%nrow)
       CPASSERT(SIZE(batch, 2) >= ctx%rs_route%ncol)
       width = SIZE(batch, 3)
@@ -2550,7 +2809,7 @@ CONTAINS
             CALL kpoint_operator_prepare(ctx, rsmat, slot, prepared, matrix_row=kpoint_spin_free)
          END IF
          ! Keep block GEMMs for direct assembly; get copies any prepared FFT output.
-         use_blocks = prepared .AND. kpoints%para_env_kp%num_pe == 1
+         use_blocks = prepared .AND. kpoints%para_env_kp%num_pe == 1 .AND. .NOT. ASSOCIATED(ctx%native(slot)%source)
          IF (prepared) THEN
             DO ispin = 1, nrows
                use_blocks = use_blocks .AND. .NOT. ALLOCATED(ctx%rs_batch(ispin, slot)%data)
@@ -2601,6 +2860,7 @@ CONTAINS
                ctx%rs_batch(ispin, slot)%first = 0
             END DO
          END IF
+         CALL kpoint_native_operator_clear(ctx%native(slot))
       END SUBROUTINE store_slot
 
 ! **************************************************************************************************

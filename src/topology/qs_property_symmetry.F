@@ -69,7 +69,7 @@ MODULE qs_property_symmetry
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_property_symmetry'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_property_symmetry'
    PUBLIC :: property_symmetry_plan, property_symmetry_frame
    PUBLIC :: property_symmetry_mos, property_symmetry_spin_frame
 CONTAINS
