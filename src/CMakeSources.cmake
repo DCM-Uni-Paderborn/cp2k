@@ -707,22 +707,22 @@ list(
   qs_ks_types.F
   qs_ks_utils.F
   qs_ks_reference.F
-  topology/qs_kubo_transport.F
-  topology/kubo_bloch.F
-  topology/kubo_hall.F
-  topology/kubo_projected.F
-  topology/qs_kubo_bloch.F
-  topology/qs_property_symmetry.F
-  topology/qs_spectral_localizer.F
-  topology/qs_localizer_torus.F
-  topology/spectral_localizer.F
-  topology/quadratic_pseudospectrum.F
-  topology/qs_finite_ao.F
-  topology/qs_ao_translations.F
-  topology/qs_quadratic_pseudospectrum.F
-  topology/spectral_localizer_dbcsr.F
-  topology/spectral_localizer_flatten.F
-  topology/spectral_localizer_bloch.F
+  qs_kubo_transport.F
+  kubo_bloch.F
+  kubo_hall.F
+  kubo_projected.F
+  qs_kubo_bloch.F
+  qs_property_symmetry.F
+  qs_spectral_localizer.F
+  qs_localizer_torus.F
+  spectral_localizer.F
+  quadratic_pseudospectrum.F
+  qs_finite_ao.F
+  qs_ao_translations.F
+  qs_quadratic_pseudospectrum.F
+  spectral_localizer_dbcsr.F
+  spectral_localizer_flatten.F
+  spectral_localizer_bloch.F
   qs_linres_atom_current.F
   qs_linres_current.F
   qs_linres_current_utils.F
@@ -961,14 +961,14 @@ list(
   voronoi_interface.F
   wannier90.F
   wannier90_nnkpts.F
-  topology/topology_wilson.F
-  topology/topology_state_io.F
-  topology/topology_symmetry.F
-  topology/topology_inversion.F
-  topology/topology_tqc.F
-  topology/topology_snapshot.F
-  topology/topology_curvature.F
-  topology/topology_phason_analysis.F
+  topology_wilson.F
+  topology_state_io.F
+  topology_symmetry.F
+  topology_inversion.F
+  topology_tqc.F
+  topology_snapshot.F
+  topology_curvature.F
+  topology_phason_analysis.F
   wannier90_projections.F
   wannier_states.F
   wannier_states_types.F
@@ -1683,15 +1683,16 @@ set(CP2K_PROGS_F
     fft/fft_api_unittest.F
     kpoint_smearing_unittest.F
     motion/cell_opt_utils_unittest.F
-    topology/topology_wilson_unittest.F
-    topology/kubo_unittest.F
-    topology/spectral_localizer_unittest.F
-    topology/quadratic_pseudospectrum_unittest.F
+    qs_wf_topology/qs_wf_topology_wilson_unittest.F
+    kubo_unittest.F
+    qs_wf_topology/spectral_localizer_extended_unittest.F
+    spectral_localizer_unittest.F
+    quadratic_pseudospectrum_unittest.F
     pw/pw_unittest.F
-    topology/topology_symmetry_unittest.F
-    topology/topology_curvature_unittest.F
-    topology/topology_snapshot_unittest.F
-    topology/topology_phasons.F
+    qs_wf_topology/qs_wf_topology_symmetry_unittest.F
+    qs_wf_topology/qs_wf_topology_curvature_unittest.F
+    qs_wf_topology/qs_wf_topology_snapshot_unittest.F
+    topology_phasons.F
     kpsym_unittest.F
     qs_ot_minimizer_unittest.F
     optbas_frontier_orbitals_utils_unittest.F
@@ -1712,73 +1713,41 @@ set(CP2K_PROGS_F
 
 list(APPEND CP2K_SRCS_F
   aobasis/ai_gaussian_window.F
-  topology/kubo_bloch.F
-  topology/kubo_hall.F
-  topology/kubo_projected.F
-  topology/localizer_dbcsr_factor.F
-  topology/localizer_sparse_inertia.F
-  topology/localizer_sparse_pfaffian.F
-  topology/qs_ao_translations.F
-  topology/qs_finite_ao.F
-  topology/qs_kubo_bloch.F
-  topology/qs_kubo_transport.F
-  topology/qs_little_group.F
-  topology/qs_localizer_torus.F
-  topology/qs_property_links.F
-  topology/qs_property_soc.F
-  topology/qs_property_symmetry.F
-  topology/qs_quadratic_pseudospectrum.F
-  topology/qs_real_space_chern.F
-  topology/qs_spectral_localizer.F
-  topology/quadratic_pseudospectrum.F
-  topology/spectral_localizer.F
-  topology/spectral_localizer_bloch.F
-  topology/spectral_localizer_dbcsr.F
-  topology/spectral_localizer_flatten.F
-  topology/spectral_localizer_sparse.F
-  topology/topology_atomic_signatures.F
-  topology/topology_band_representations.F
-  topology/topology_character_match.F
-  topology/topology_compatibility.F
-  topology/topology_compatibility_lattice.F
-  topology/topology_corepresentations.F
-  topology/topology_curvature.F
-  topology/topology_integer_lattice.F
-  topology/topology_inversion.F
-  topology/topology_little_group.F
-  topology/topology_phason_analysis.F
-  topology/topology_real_space.F
-  topology/topology_reciprocal.F
-  topology/topology_site_relations.F
-  topology/topology_snapshot.F
-  topology/topology_star_transport.F
-  topology/topology_state_io.F
-  topology/topology_symmetry.F
-  topology/topology_tqc.F
-  topology/topology_wilson.F
-  topology/topology_wyckoff.F)
+  qs_wf_topology/localizer_dbcsr_factor.F
+  qs_wf_topology/localizer_sparse_inertia.F
+  qs_wf_topology/localizer_sparse_pfaffian.F
+  qs_wf_topology/qs_little_group.F
+  qs_wf_topology/qs_property_links.F
+  qs_wf_topology/qs_property_soc.F
+  qs_wf_topology/qs_real_space_chern.F
+  qs_wf_topology/spectral_localizer_sparse.F
+  qs_wf_topology/qs_wf_topology_atomic_signatures.F
+  qs_wf_topology/qs_wf_topology_band_representations.F
+  qs_wf_topology/qs_wf_topology_character_match.F
+  qs_wf_topology/qs_wf_topology_compatibility.F
+  qs_wf_topology/qs_wf_topology_compatibility_lattice.F
+  qs_wf_topology/qs_wf_topology_corepresentations.F
+  qs_wf_topology/qs_wf_topology_integer_lattice.F
+  qs_wf_topology/qs_wf_topology_little_group.F
+  qs_wf_topology/qs_wf_topology_real_space.F
+  qs_wf_topology/qs_wf_topology_reciprocal.F
+  qs_wf_topology/qs_wf_topology_site_relations.F
+  qs_wf_topology/qs_wf_topology_star_transport.F
+  qs_wf_topology/qs_wf_topology_wyckoff.F)
 
 list(APPEND CP2K_PROGS_F
-  topology/kubo_unittest.F
-  topology/quadratic_pseudospectrum_dbcsr_unittest.F
-  topology/quadratic_pseudospectrum_unittest.F
-  topology/spectral_localizer_sparse_unittest.F
-  topology/spectral_localizer_unittest.F
-  topology/topology_atomic_unittest.F
-  topology/topology_band_unittest.F
-  topology/topology_character_unittest.F
-  topology/topology_curvature_unittest.F
-  topology/topology_integer_unittest.F
-  topology/topology_phasons.F
-  topology/topology_reciprocal_unittest.F
-  topology/topology_site_unittest.F
-  topology/topology_snapshot_unittest.F
-  topology/topology_symmetry_unittest.F
-  topology/topology_wilson_unittest.F
-  topology/topology_wyckoff_unittest.F)
+  qs_wf_topology/quadratic_pseudospectrum_dbcsr_unittest.F
+  qs_wf_topology/spectral_localizer_sparse_unittest.F
+  qs_wf_topology/qs_wf_topology_atomic_unittest.F
+  qs_wf_topology/qs_wf_topology_band_unittest.F
+  qs_wf_topology/qs_wf_topology_character_unittest.F
+  qs_wf_topology/qs_wf_topology_integer_unittest.F
+  qs_wf_topology/qs_wf_topology_reciprocal_unittest.F
+  qs_wf_topology/qs_wf_topology_site_unittest.F
+  qs_wf_topology/qs_wf_topology_wyckoff_unittest.F)
 
 if(CP2K_USE_TACHO)
-  list(APPEND CP2K_SRCS_CPP topology/tacho_c_api.cpp)
+  list(APPEND CP2K_SRCS_CPP qs_wf_topology/tacho_c_api.cpp)
 else()
-  list(APPEND CP2K_EXCLUDED_SRCS_CPP topology/tacho_c_api.cpp)
+  list(APPEND CP2K_EXCLUDED_SRCS_CPP qs_wf_topology/tacho_c_api.cpp)
 endif()

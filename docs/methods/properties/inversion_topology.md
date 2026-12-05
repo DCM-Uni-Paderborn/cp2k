@@ -122,7 +122,7 @@ Brillouin zone. Wilson loops provide complementary information.
 
 ## Tests and implementation boundaries
 
-`topology_symmetry_unittest` tests character decomposition including a two-dimensional irrep,
+`qs_wf_topology_symmetry_unittest` tests character decomposition including a two-dimensional irrep,
 metric-aware scalar/spinor inversion, degenerate-state gauge changes, rejection of broken inversion
 and time reversal, all individual inversion-center EBRs, strong and inversion-$z_4$ examples, and a
 signed-only signature. It independently enumerates all rank-two atomic sums and compares the solver

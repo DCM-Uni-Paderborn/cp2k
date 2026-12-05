@@ -283,7 +283,7 @@ The `.wilson` file contains the loop index, minimum link singular value, and sor
 centres (WCC) in `[0,1)`. Printed Berry phases are in radians. Refinements overwrite the seed output
 with the final mesh; the log retains diagnostics from all levels.
 
-The regular CP2K test runner includes `topology_wilson_unittest` (known trivial/nontrivial BHZ
+The regular CP2K test runner includes `qs_wf_topology_wilson_unittest` (known trivial/nontrivial BHZ
 models, Chern models, gauge/reversal invariance and failure checks) and the four short helium/neon
 inputs in `tests/QS/regtest-topology`. These are mathematical and smoke tests, not
 material-convergence benchmarks. Larger DFT/SOC, adaptive-surface and MPI-scaling validations are
