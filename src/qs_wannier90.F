@@ -111,19 +111,21 @@ MODULE qs_wannier90
    USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential
    USE qs_wf_topology_compatibility,          ONLY: little_group_data_type,&
                                               little_group_storage
-   USE topology_inversion,              ONLY: gaussian_inversion_action
+   USE qs_wf_topology_inversion,              ONLY: gaussian_inversion_action
    USE qs_wf_topology_reciprocal,             ONLY: reciprocal_sampling_type
-   USE topology_state_io,               ONLY: topology_state_begin,&
+   USE qs_wf_topology_state_io,               ONLY: topology_state_begin,&
                                               topology_state_point
-   USE topology_symmetry,               ONLY: inversion_representation
-   USE topology_tqc,                    ONLY: inversion_ebr_signature,&
+   USE qs_wf_topology_symmetry,         ONLY: inversion_representation
+   USE qs_wf_topology_tqc,              ONLY: inversion_ebr_signature,&
                                               inversion_indicators
-   USE topology_wilson,                 ONLY: chern_from_wcc,&
+   USE qs_wf_topology_wilson,           ONLY: chern_from_wcc,&
                                               surface_resolved,&
                                               wcc_distance,&
                                               wilson_spectrum,&
                                               wilson_step,&
                                               z2_from_wcc
+   USE scf_control_types,               ONLY: scf_control_type
+   USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential
    USE wannier90,                       ONLY: wannier_setup
    USE wannier90_nnkpts,                ONLY: read_wannier90_nnkpts
    USE wannier90_projections,           ONLY: wannier90_hybrid_candidates,&

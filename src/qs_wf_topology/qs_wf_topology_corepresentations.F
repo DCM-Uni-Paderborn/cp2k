@@ -12,7 +12,7 @@
 MODULE qs_wf_topology_corepresentations
    USE kinds,                           ONLY: dp
    USE qs_wf_topology_little_group,           ONLY: validate_factor_system
-   USE topology_symmetry,               ONLY: character_multiplicities
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities
 
    IMPLICIT NONE
    PRIVATE

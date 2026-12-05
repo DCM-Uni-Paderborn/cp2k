@@ -466,7 +466,7 @@ CONTAINS
          CALL make_operator(hdense, h)
          CALL make_operator(sdense, s)
          IF (m == 1) THEN
-            CALL localizer_flatten_checked(h, s, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
+            CALL localizer_flatten_checked(h, s, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, .FALSE., &
                                            para_env, flat, gap, metric_ratio, residuals, status)
             IF (status /= 0) CPABORT('Checked flattening failed')
             IF (gap(1) > ref_gap + 1.e-10_dp .OR. gap(2) < ref_gap - 1.e-10_dp .OR. metric_ratio <= 1.e-10_dp) THEN

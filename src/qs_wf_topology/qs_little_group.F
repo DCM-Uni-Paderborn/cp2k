@@ -55,7 +55,7 @@ MODULE qs_little_group
                                               reciprocal_sampling,&
                                               reciprocal_sampling_type
    USE qs_wf_topology_star_transport,         ONLY: star_group_storage
-   USE topology_symmetry,               ONLY: character_multiplicities,&
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities,&
                                               check_sewing_product,&
                                               subspace_sewing,&
                                               transform_spinor_frame
@@ -106,7 +106,8 @@ CONTAINS
       IF (status /= 0) CPABORT('Automatic reciprocal symmetry geometry failed.')
       CALL reciprocal_refine(sampling, path_points - 1, max_points, tolerance, status)
       IF (status /= 0) THEN
-         CPABORT('Automatic reciprocal refinement failed or exceeds LITTLE_GROUP_MAX_POINTS.')
+         CALL cp_abort(__LOCATION__, &
+                       'Automatic reciprocal refinement failed or exceeds LITTLE_GROUP_MAX_POINTS.')
       END IF
       IF (iw > 0) THEN
          WRITE (iw, '(T2,A,I0)') 'TQC| Automatic fixed families: ', SIZE(sampling%strata)
@@ -467,7 +468,8 @@ CONTAINS
       CALL atomic_signature_construct(cell%hmat, rotations, translations, anti, kpoints, points(1)%spinful, &
                                       catalogue, tolerance, status, max_memory_mb - retained)
       IF (status /= 0) THEN
-         CPABORT('Atomic signature construction failed or exceeds LITTLE_GROUP_MAX_MEMORY_MB.')
+         CALL cp_abort(__LOCATION__, &
+                       'Atomic signature construction failed or exceeds LITTLE_GROUP_MAX_MEMORY_MB.')
       END IF
       CALL atomic_signature_from_bands(catalogue, points, TARGET, tolerance, status)
       IF (status /= 0) THEN

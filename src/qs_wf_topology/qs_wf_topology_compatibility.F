@@ -18,7 +18,7 @@ MODULE qs_wf_topology_compatibility
                                               projective_corepresentations
    USE qs_wf_topology_little_group,           ONLY: projective_characters,&
                                               validate_factor_system
-   USE topology_symmetry,               ONLY: character_multiplicities
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities
 
    IMPLICIT NONE
    PRIVATE

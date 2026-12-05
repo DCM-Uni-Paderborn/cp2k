@@ -10,7 +10,7 @@ PROGRAM qs_wf_topology_snapshot_unittest
                                               open_file
    USE kinds,                           ONLY: dp
    USE orbital_pointers,                ONLY: init_orbital_pointers
-   USE topology_snapshot,               ONLY: check_snapshot,&
+   USE qs_wf_topology_snapshot,               ONLY: check_snapshot,&
                                               check_snapshot_seam,&
                                               snapshot_overlap,&
                                               snapshot_type

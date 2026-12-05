@@ -197,7 +197,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'property_links_get'
 
-      INTEGER                                            :: first, group, handle, i, ibs, ik, ik2, &
+      INTEGER                                            :: active, first, group, handle, i, ibs, ik, ik2, &
                                                             item, local_edge, mygroup, n, ngroup, &
                                                             nntot, slot
       INTEGER, ALLOCATABLE                               :: owners(:)
@@ -220,7 +220,8 @@ CONTAINS
          context%links(:, :, :) = z_zero
          ALLOCATE (owners(ngroup), SOURCE=0)
          ! All groups join each MO transfer, including groups idle in the last batch.
-         DO group = 1, MIN(ngroup, context%nedge - first + 1)
+         active = MIN(ngroup, context%nedge - first + 1)
+         DO group = 1, active
             item = first + group - 1
             ik = (item - 1)/nntot + 1
             i = MODULO(item - 1, nntot) + 1
@@ -267,8 +268,8 @@ CONTAINS
             END IF
          END IF
          CALL para%sum(owners)
-         CPASSERT(ALL(owners(:MIN(ngroup, context%nedge - first + 1)) == 1))
-         CPASSERT(ALL(owners(MIN(ngroup, context%nedge - first + 1) + 1:) == 0))
+         CPASSERT(ALL(owners(:active) == 1))
+         CPASSERT(ALL(owners(active + 1:) == 0))
          CALL para%sum(context%links)
          IF (.NOT. ALL(ieee_is_finite(REAL(context%links, dp))) .OR. &
              .NOT. ALL(ieee_is_finite(AIMAG(context%links)))) THEN

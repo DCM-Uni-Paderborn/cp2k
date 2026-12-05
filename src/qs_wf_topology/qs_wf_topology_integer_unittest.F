@@ -10,7 +10,7 @@ PROGRAM qs_wf_topology_integer_unittest
         integer_lattice_certificate, integer_lattice_factor, integer_lattice_product, &
         integer_lattice_quotient, integer_lattice_solve, integer_lattice_type, &
         integer_quotient_class, integer_quotient_type, nonnegative_integer_solve
-   USE topology_tqc,                    ONLY: inversion_ebr_signature
+   USE qs_wf_topology_tqc,                    ONLY: inversion_ebr_signature
 
    IMPLICIT NONE
 

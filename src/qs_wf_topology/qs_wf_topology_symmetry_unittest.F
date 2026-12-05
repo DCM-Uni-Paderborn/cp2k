@@ -24,14 +24,14 @@ PROGRAM qs_wf_topology_symmetry_unittest
    USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
                                               projective_characters,&
                                               validate_factor_system
-   USE topology_symmetry,               ONLY: character_multiplicities,&
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities,&
                                               check_sewing_product,&
                                               inversion_representation,&
                                               spin_rotation,&
                                               subspace_sewing,&
                                               transform_sewing_link,&
                                               transform_spinor_frame
-   USE topology_tqc,                    ONLY: inversion_ebr_signature,&
+   USE qs_wf_topology_tqc,                    ONLY: inversion_ebr_signature,&
                                               inversion_indicators
 
    IMPLICIT NONE

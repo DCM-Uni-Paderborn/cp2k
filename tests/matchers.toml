@@ -1869,3 +1869,10 @@ column  = 3
 class   = "GenericMatcher"
 pattern = "REAL_SPACE_CHERN| Window occupied weight:"
 column  = 5
+
+[SKALA_native_cuda_device]
+class   = 'TextMatcher'
+present = true
+text    = 'SKALA_GPW| Native grid Torch CUDA device 0 of'
+
+# Fail the GauXC device regtests when the device runtime is not used.

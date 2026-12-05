@@ -481,6 +481,7 @@ list(
   "qs_wf_topology_reciprocal_unittest"
   "qs_wf_topology_site_unittest"
   "qs_wf_topology_wyckoff_unittest"
+  "qs_wf_topology_unittest"
   "kubo_unittest"
   "spectral_localizer_unittest"
   "spectral_localizer_extended_unittest"
@@ -489,7 +490,7 @@ list(
   "qs_wf_topology_symmetry_unittest"
   "qs_wf_topology_curvature_unittest"
   "qs_wf_topology_snapshot_unittest"
-  "topology_phasons"
+  "qs_wf_topology_phasons"
   "kpsym_unittest"
   "qs_ot_minimizer_unittest"
   "optbas_frontier_orbitals_utils_unittest"
@@ -551,6 +552,7 @@ add_executable(qs_wf_topology_reciprocal_unittest
                qs_wf_topology/qs_wf_topology_reciprocal_unittest.F)
 add_executable(qs_wf_topology_site_unittest qs_wf_topology/qs_wf_topology_site_unittest.F)
 add_executable(qs_wf_topology_wyckoff_unittest qs_wf_topology/qs_wf_topology_wyckoff_unittest.F)
+add_executable(qs_wf_topology_unittest qs_wf_topology_unittest.F)
 add_executable(kubo_unittest kubo_unittest.F)
 add_executable(spectral_localizer_unittest spectral_localizer_unittest.F)
 add_executable(spectral_localizer_extended_unittest
@@ -562,7 +564,7 @@ add_executable(qs_wf_topology_symmetry_unittest qs_wf_topology/qs_wf_topology_sy
 add_executable(qs_wf_topology_curvature_unittest
                qs_wf_topology/qs_wf_topology_curvature_unittest.F)
 add_executable(qs_wf_topology_snapshot_unittest qs_wf_topology/qs_wf_topology_snapshot_unittest.F)
-add_executable(topology_phasons topology_phasons.F)
+add_executable(qs_wf_topology_phasons qs_wf_topology_phasons.F)
 add_executable(kpsym_unittest kpsym_unittest.F)
 add_executable(qs_ot_minimizer_unittest qs_ot_minimizer_unittest.F)
 add_executable(optbas_frontier_orbitals_utils_unittest

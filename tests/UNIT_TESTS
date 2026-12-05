@@ -13,6 +13,7 @@ qs_wf_topology_wilson_unittest
 qs_wf_topology_symmetry_unittest
 qs_wf_topology_curvature_unittest
 qs_wf_topology_snapshot_unittest
+qs_wf_topology_unittest
 kpsym_unittest
 wannier90_projections_unittest
 qs_ot_minimizer_unittest

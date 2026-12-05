@@ -155,7 +155,9 @@ CONTAINS
             END IF
             CALL property_symmetry_frame(points, ir, operation(ik), xkp(:, ik), source, .FALSE., &
                                          frame, rotation, antiunitary, status)
-            IF (status /= 0) CPABORT('Could not reconstruct group-local scalar SOC basis.')
+            IF (status /= 0) THEN
+               CPABORT('Could not reconstruct group-local scalar SOC basis.')
+            END IF
             CALL cp_cfm_set_submatrix(c, frame)
             DO axis = 1, 3
                CALL kpoint_operator_evaluate_at(context, axis, kpoint_slot_ks, xkp(:, ik), phase, TARGET=ao)
@@ -179,7 +181,9 @@ CONTAINS
                u(:, :) = source_u
             ELSE
                CALL property_symmetry_spin_frame(points, ir, operation(ik), source_u, u, status)
-               IF (status /= 0) CPABORT('Could not reconstruct group-local property SOC frame.')
+               IF (status /= 0) THEN
+                  CPABORT('Could not reconstruct group-local property SOC frame.')
+               END IF
             END IF
             work(:, :) = MATMUL(CONJG(TRANSPOSE(u)), u)
             DO b = 1, 2*nmo

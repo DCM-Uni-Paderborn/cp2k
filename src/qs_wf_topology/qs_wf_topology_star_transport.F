@@ -16,7 +16,7 @@ MODULE qs_wf_topology_star_transport
    USE mathlib,                         ONLY: inv_3x3
    USE qs_wf_topology_compatibility,          ONLY: little_group_data_type
    USE qs_wf_topology_little_group,           ONLY: little_group_factor_system
-   USE topology_symmetry,               ONLY: character_multiplicities
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities
 
    IMPLICIT NONE
    PRIVATE

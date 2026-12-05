@@ -25,7 +25,7 @@ PROGRAM qs_wf_topology_band_unittest
                                               projective_corepresentations
    USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
                                               projective_characters
-   USE topology_symmetry,               ONLY: character_multiplicities,&
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities,&
                                               spin_rotation
 
    IMPLICIT NONE

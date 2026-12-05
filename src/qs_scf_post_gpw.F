@@ -3411,9 +3411,6 @@ CONTAINS
       CALL qs_scf_post_kubo_transport(qs_env)
       CALL qs_scf_post_real_space_chern(qs_env)
 
-      CALL qs_scf_post_localizer(qs_env)
-      CALL qs_scf_post_quadratic(qs_env)
-
       ! post SCF nonlinear optical response
       CALL run_nlo(qs_env)
 

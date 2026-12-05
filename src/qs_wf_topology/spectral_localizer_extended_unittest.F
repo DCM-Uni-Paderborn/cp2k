@@ -1168,47 +1168,57 @@ CONTAINS
          CALL localizer_flatten_dbcsr(h, s, energy, scale, 1.e-9_dp, para_env, flat, residuals, status)
          IF (status /= 0) THEN
             IF (io > 0) WRITE (io, *) 'Flatten failure: ', mode, status, residuals
-            CPABORT('Distributed spectral flattening failed')
+            CALL cp_abort(__LOCATION__, &
+               'Distributed spectral flattening failed')
          END IF
          CALL localizer_dbcsr_dense(flat, para_env, RESULT)
          difference = MAXVAL(ABS(RESULT - exact))
          maximum_error = MAX(maximum_error, difference)
          IF (difference > 1.e-9_dp) THEN
-            CPABORT('Covariant sign differs from exact eigensystem')
+            CALL cp_abort(__LOCATION__, &
+               'Covariant sign differs from exact eigensystem')
          END IF
          IF (mode == 3) THEN
             IF (MAXVAL(ABS(RESULT(:n/2, :n/2) - CONJG(RESULT(n/2 + 1:, n/2 + 1:)))) > 1.e-9_dp) THEN
-               CPABORT('Flattening broke physical TR diagonal blocks')
+               CALL cp_abort(__LOCATION__, &
+                  'Flattening broke physical TR diagonal blocks')
             END IF
             IF (MAXVAL(ABS(RESULT(:n/2, n/2 + 1:) + CONJG(RESULT(n/2 + 1:, :n/2)))) > 1.e-9_dp) THEN
-               CPABORT('Flattening broke physical TR spin mixing')
+               CALL cp_abort(__LOCATION__, &
+                  'Flattening broke physical TR spin mixing')
             END IF
          END IF
          DEALLOCATE (RESULT)
          CALL localizer_dbcsr_dense(h, para_env, RESULT)
          IF (MAXVAL(ABS(RESULT - hdense)) > 1.e-14_dp) THEN
-            CPABORT('Flattening modified input Hamiltonian')
+            CALL cp_abort(__LOCATION__, &
+               'Flattening modified input Hamiltonian')
          END IF
          DEALLOCATE (RESULT)
          CALL localizer_dbcsr_dense(s, para_env, RESULT)
          IF (MAXVAL(ABS(RESULT - sdense)) > 1.e-14_dp) THEN
-            CPABORT('Flattening modified input metric')
+            CALL cp_abort(__LOCATION__, &
+               'Flattening modified input metric')
          END IF
          DEALLOCATE (RESULT)
          CALL localizer_dbcsr_release(flat)
          CALL localizer_flatten_checked(h, s, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, sparse, &
                                         para_env, flat, gap, metric_ratio, residuals, status)
-         IF (status /= 0) CPABORT('Checked flattening failed')
+         IF (status /= 0) CALL cp_abort(__LOCATION__, &
+            'Checked flattening failed')
          exact_gap = MINVAL(ABS(energies - energy))
          IF (gap(1) > exact_gap + 1.e-10_dp .OR. gap(2) < exact_gap - 1.e-10_dp) THEN
-            CPABORT('Input electronic gap differs from reference')
+            CALL cp_abort(__LOCATION__, &
+               'Input electronic gap differs from reference')
          END IF
-         IF (metric_ratio <= 1.e-10_dp) CPABORT('Invalid positive metric bound')
+         IF (metric_ratio <= 1.e-10_dp) CALL cp_abort(__LOCATION__, &
+            'Invalid positive metric bound')
          CALL localizer_dbcsr_dense(flat, para_env, RESULT)
          difference = MAXVAL(ABS(RESULT - exact))
          maximum_error = MAX(maximum_error, difference)
          IF (difference > 1.e-9_dp) THEN
-            CPABORT('Checked flattening changed the exact result')
+            CALL cp_abort(__LOCATION__, &
+               'Checked flattening changed the exact result')
          END IF
          DEALLOCATE (RESULT)
          CALL localizer_dbcsr_release(flat)
@@ -1226,25 +1236,31 @@ CONTAINS
       CALL make_operator(hdense, h)
       CALL make_operator(sdense, s)
       CALL localizer_flatten_dbcsr(h, s, 0.0_dp, scale, 1.e-9_dp, para_env, flat, residuals, status)
-      IF (status /= 1) CPABORT('Singular spectral sign was accepted')
+      IF (status /= 1) CALL cp_abort(__LOCATION__, &
+         'Singular spectral sign was accepted')
       CALL localizer_flatten_checked(h, s, 0.0_dp, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, sparse, &
                                      para_env, flat, gap, metric_ratio, residuals, status)
-      IF (status /= 1) CPABORT('Checked flattening accepted a zero spectral mode')
+      IF (status /= 1) CALL cp_abort(__LOCATION__, &
+         'Checked flattening accepted a zero spectral mode')
       CALL localizer_flatten_dbcsr(h, s, energy, -scale, 1.e-9_dp, para_env, flat, residuals, status)
-      IF (status /= -1) CPABORT('Negative flattening scale was accepted')
+      IF (status /= -1) CALL cp_abort(__LOCATION__, &
+         'Negative flattening scale was accepted')
       CALL localizer_flatten_dbcsr(h, s, ieee_value(energy, ieee_quiet_nan), scale, 1.e-9_dp, &
                                    para_env, flat, residuals, status)
-      IF (status /= -1) CPABORT('Nonfinite energy was accepted')
+      IF (status /= -1) CALL cp_abort(__LOCATION__, &
+         'Nonfinite energy was accepted')
       CALL localizer_dbcsr_release(h)
       hdense = 0.0_dp
       CALL make_operator(hdense, h)
       CALL localizer_flatten_dbcsr(h, s, 0.0_dp, scale, 1.e-9_dp, para_env, flat, residuals, status)
-      IF (status /= 1) CPABORT('Zero Hamiltonian sign was accepted')
+      IF (status /= 1) CALL cp_abort(__LOCATION__, &
+         'Zero Hamiltonian sign was accepted')
       CALL localizer_dbcsr_release(h)
       hdense(1, 2) = 1.0_dp
       CALL make_operator(hdense, h)
       CALL localizer_flatten_dbcsr(h, s, energy, scale, 1.e-9_dp, para_env, flat, residuals, status)
-      IF (status /= -1) CPABORT('Non-Hermitian Hamiltonian was accepted')
+      IF (status /= -1) CALL cp_abort(__LOCATION__, &
+         'Non-Hermitian Hamiltonian was accepted')
       CALL localizer_dbcsr_release(h)
       CALL localizer_dbcsr_release(s)
       hdense = sdense
@@ -1253,19 +1269,22 @@ CONTAINS
       CALL make_operator(sdense, s)
       CALL localizer_flatten_checked(h, s, 0.0_dp, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, sparse, &
                                      para_env, flat, gap, metric_ratio, residuals, status)
-      IF (status /= 1) CPABORT('Unresolved near-zero spectral mode was accepted')
+      IF (status /= 1) CALL cp_abort(__LOCATION__, &
+         'Unresolved near-zero spectral mode was accepted')
       CALL localizer_dbcsr_release(s)
       sdense(1, 1) = -1.0_dp
       CALL make_operator(sdense, s)
       CALL localizer_flatten_checked(h, s, 0.0_dp, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, sparse, &
                                      para_env, flat, gap, metric_ratio, residuals, status)
-      IF (status /= -2) CPABORT('Indefinite metric was accepted')
+      IF (status /= -2) CALL cp_abort(__LOCATION__, &
+         'Indefinite metric was accepted')
       CALL localizer_dbcsr_release(s)
       sdense(1, 1) = 1.e-12_dp
       CALL make_operator(sdense, s)
       CALL localizer_flatten_checked(h, s, 0.0_dp, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, sparse, &
                                      para_env, flat, gap, metric_ratio, residuals, status)
-      IF (status /= -2) CPABORT('Ill-conditioned metric was accepted')
+      IF (status /= -2) CALL cp_abort(__LOCATION__, &
+         'Ill-conditioned metric was accepted')
       CALL localizer_dbcsr_release(h)
       CALL localizer_dbcsr_release(s)
       CALL check_bloch()
@@ -1340,22 +1359,26 @@ CONTAINS
             CALL make_operator(sdense, s)
             CALL localizer_flatten_bloch(h, s, grid, nspin, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
                                          para_env, flat, bloch_gap, metric_ratio, residuals, status)
-            IF (status /= 0) CPABORT('Bloch flattening failed')
+            IF (status /= 0) CALL cp_abort(__LOCATION__, &
+               'Bloch flattening failed')
             CALL localizer_dbcsr_dense(flat, para_env, RESULT)
             norm_error = MAXVAL(ABS(RESULT - exact))
             bloch_error = MAX(bloch_error, norm_error)
             maximum_error = MAX(maximum_error, norm_error)
             ref_gap = MINVAL(ABS(energies - energy))
             IF (norm_error > 1.e-11_dp .OR. ABS(bloch_gap - ref_gap) > 1.e-12_dp) THEN
-               CPABORT('Bloch flattening differs from exact full-torus reference')
+               CALL cp_abort(__LOCATION__, &
+                  'Bloch flattening differs from exact full-torus reference')
             END IF
             CALL localizer_dbcsr_release(flat)
             CALL localizer_flatten_checked(h, s, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, sparse, &
                                            para_env, flat, gap, metric_ratio, residuals, status)
-            IF (status /= 0) CPABORT('Full-torus reference flattening failed')
+            IF (status /= 0) CALL cp_abort(__LOCATION__, &
+               'Full-torus reference flattening failed')
             CALL localizer_dbcsr_dense(flat, para_env, RESULT)
             IF (MAXVAL(ABS(RESULT - exact)) > 1.e-10_dp) THEN
-               CPABORT('Full-torus/Bloch sign mismatch')
+               CALL cp_abort(__LOCATION__, &
+                  'Full-torus/Bloch sign mismatch')
             END IF
             CALL localizer_dbcsr_release(flat)
             CALL localizer_dbcsr_release(h)
@@ -1364,19 +1387,22 @@ CONTAINS
                CALL make_operator(hdense, h)
                CALL localizer_flatten_bloch(h, s, grid, nspin, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
                                             para_env, flat, bloch_gap, metric_ratio, residuals, status)
-               IF (status /= -7) CPABORT('Broken translations accepted')
+               IF (status /= -7) CALL cp_abort(__LOCATION__, &
+                  'Broken translations accepted')
                CALL localizer_dbcsr_release(h)
             END IF
             CALL make_operator(energy*sdense, h)
             CALL localizer_flatten_bloch(h, s, grid, nspin, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
                                          para_env, flat, bloch_gap, metric_ratio, residuals, status)
-            IF (status /= 1) CPABORT('Closed Bloch gap accepted')
+            IF (status /= 1) CALL cp_abort(__LOCATION__, &
+               'Closed Bloch gap accepted')
             CALL localizer_dbcsr_release(s)
             CALL make_operator(-sdense, s)
             CALL localizer_flatten_bloch(h, s, grid, nspin, energy, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
                                          para_env, flat, bloch_gap, metric_ratio, residuals, status)
             IF (status /= -2) THEN
-               CPABORT('Bloch flattening accepted an indefinite metric')
+               CALL cp_abort(__LOCATION__, &
+                  'Bloch flattening accepted an indefinite metric')
             END IF
             CALL localizer_dbcsr_release(h)
             CALL localizer_dbcsr_release(s)
@@ -1395,10 +1421,12 @@ CONTAINS
          CALL make_operator(sdense, s)
          CALL localizer_flatten_bloch(h, s, [2, 1, 1], 1, 0.0_dp, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
                                       para_env, flat, bloch_gap, metric_ratio, residuals, status)
-         IF (status /= -2) CPABORT('Global Bloch metric bound failed')
+         IF (status /= -2) CALL cp_abort(__LOCATION__, &
+            'Global Bloch metric bound failed')
          CALL localizer_flatten_bloch(h, s, [0, 1, 1], 1, 0.0_dp, scale, 1.e-9_dp, 1.e-10_dp, 1.e-8_dp, &
                                       para_env, flat, bloch_gap, metric_ratio, residuals, status)
-         IF (status /= -1) CPABORT('Invalid Bloch grid accepted')
+         IF (status /= -1) CALL cp_abort(__LOCATION__, &
+            'Invalid Bloch grid accepted')
          CALL localizer_dbcsr_release(h)
          CALL localizer_dbcsr_release(s)
          IF (io > 0) WRITE (io, '(A,ES14.5)') 'Seven Bloch flattening pencils; maximum error: ', bloch_error

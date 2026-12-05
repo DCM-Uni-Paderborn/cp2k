@@ -14,7 +14,7 @@ MODULE qs_wf_topology_little_group
                                               int_8
    USE mathlib,                         ONLY: det_3x3,&
                                               inv_3x3
-   USE topology_symmetry,               ONLY: spin_rotation
+   USE qs_wf_topology_symmetry,               ONLY: spin_rotation
 
    IMPLICIT NONE
    PRIVATE

@@ -25,7 +25,7 @@ MODULE qs_wf_topology_band_representations
    USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
                                               projective_characters,&
                                               validate_factor_system
-   USE topology_symmetry,               ONLY: spin_rotation
+   USE qs_wf_topology_symmetry,               ONLY: spin_rotation
 
    IMPLICIT NONE
    PRIVATE

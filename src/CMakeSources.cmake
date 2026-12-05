@@ -512,27 +512,6 @@ list(
   pair_potential.F
   pair_potential_types.F
   pair_potential_util.F
-  pao_input.F
-  pao_io.F
-  pao_linpot_full.F
-  pao_linpot_rotinv.F
-  pao_main.F
-  pao_methods.F
-  pao_ml_descriptor.F
-  pao_ml.F
-  pao_ml_gaussprocess.F
-  pao_ml_neuralnet.F
-  pao_model.F
-  pao_optimizer.F
-  pao_param_exp.F
-  pao_param.F
-  pao_param_equi.F
-  pao_param_fock.F
-  pao_param_gth.F
-  pao_param_linpot.F
-  pao_param_methods.F
-  pao_potentials.F
-  pao_types.F
   particle_methods.F
   paw_proj_set_types.F
   pexsi_interface.F
@@ -853,6 +832,14 @@ list(
   qs_wannier90.F
   qs_wf_history_methods.F
   qs_wf_history_types.F
+  qs_wf_topology_curvature.F
+  qs_wf_topology_inversion.F
+  qs_wf_topology_phason_analysis.F
+  qs_wf_topology_snapshot.F
+  qs_wf_topology_state_io.F
+  qs_wf_topology_symmetry.F
+  qs_wf_topology_tqc.F
+  qs_wf_topology_wilson.F
   r12_fundamentals.F
   rel_control_types.F
   replica_methods.F
@@ -934,23 +921,6 @@ list(
   time_frequency_grids.F
   tip_scan_methods.F
   tip_scan_types.F
-  topology_amber.F
-  topology_cif.F
-  topology_connectivity_util.F
-  topology_constraint_util.F
-  topology_coordinate_util.F
-  topology_cp2k.F
-  topology.F
-  topology_generate_util.F
-  topology_gromos.F
-  topology_input.F
-  topology_multiple_unit_cell.F
-  topology_pdb.F
-  topology_psf.F
-  topology_types.F
-  topology_util.F
-  topology_xtl.F
-  topology_xyz.F
   torch_api.F
   transport_env_types.F
   transport.F
@@ -961,14 +931,6 @@ list(
   voronoi_interface.F
   wannier90.F
   wannier90_nnkpts.F
-  topology_wilson.F
-  topology_state_io.F
-  topology_symmetry.F
-  topology_inversion.F
-  topology_tqc.F
-  topology_snapshot.F
-  topology_curvature.F
-  topology_phason_analysis.F
   wannier90_projections.F
   wannier_states.F
   wannier_states_types.F
@@ -1331,6 +1293,31 @@ list(
 list(
   APPEND
   CP2K_SRCS_F
+  pao/pao_input.F
+  pao/pao_io.F
+  pao/pao_linpot_full.F
+  pao/pao_linpot_rotinv.F
+  pao/pao_main.F
+  pao/pao_methods.F
+  pao/pao_ml_descriptor.F
+  pao/pao_ml.F
+  pao/pao_ml_gaussprocess.F
+  pao/pao_ml_neuralnet.F
+  pao/pao_model.F
+  pao/pao_optimizer.F
+  pao/pao_param_exp.F
+  pao/pao_param.F
+  pao/pao_param_equi.F
+  pao/pao_param_fock.F
+  pao/pao_param_gth.F
+  pao/pao_param_linpot.F
+  pao/pao_param_methods.F
+  pao/pao_potentials.F
+  pao/pao_types.F)
+
+list(
+  APPEND
+  CP2K_SRCS_F
   pw/cp_linked_list_pw.F
   pw/cube_utils.F
   pw/dct.F
@@ -1489,11 +1476,35 @@ list(
 list(
   APPEND
   CP2K_SRCS_F
+  topology/topology_amber.F
+  topology/topology_cif.F
+  topology/topology_connectivity_util.F
+  topology/topology_constraint_util.F
+  topology/topology_coordinate_util.F
+  topology/topology_cp2k.F
+  topology/topology.F
+  topology/topology_generate_util.F
+  topology/topology_gromos.F
+  topology/topology_input.F
+  topology/topology_multiple_unit_cell.F
+  topology/topology_pdb.F
+  topology/topology_psf.F
+  topology/topology_types.F
+  topology/topology_util.F
+  topology/topology_xtl.F
+  topology/topology_xyz.F)
+
+list(
+  APPEND
+  CP2K_SRCS_F
   xc_adiabatic_methods.F
   xc_adiabatic_utils.F
   xc/cp_linked_list_xc_deriv.F
+  xc/skala_env_types.F
+  xc/skala_feature_keys.F
   xc/skala_gpw_features.F
   xc/skala_gpw_functional.F
+  xc/skala_model_selection.F
   xc/skala_periodic_partition.F
   xc/skala_torch_api.F
   xc_pot_saop.F
@@ -1684,6 +1695,7 @@ set(CP2K_PROGS_F
     kpoint_smearing_unittest.F
     motion/cell_opt_utils_unittest.F
     qs_wf_topology/qs_wf_topology_wilson_unittest.F
+    qs_wf_topology_unittest.F
     kubo_unittest.F
     qs_wf_topology/spectral_localizer_extended_unittest.F
     spectral_localizer_unittest.F
@@ -1692,7 +1704,7 @@ set(CP2K_PROGS_F
     qs_wf_topology/qs_wf_topology_symmetry_unittest.F
     qs_wf_topology/qs_wf_topology_curvature_unittest.F
     qs_wf_topology/qs_wf_topology_snapshot_unittest.F
-    topology_phasons.F
+    qs_wf_topology_phasons.F
     kpsym_unittest.F
     qs_ot_minimizer_unittest.F
     optbas_frontier_orbitals_utils_unittest.F

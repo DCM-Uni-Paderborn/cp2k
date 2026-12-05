@@ -63,7 +63,7 @@ MODULE qs_property_symmetry
    USE qs_scf_diagonalization,          ONLY: do_general_diag_kp
    USE qs_scf_types,                    ONLY: qs_scf_env_type
    USE scf_control_types,               ONLY: scf_control_type
-   USE topology_symmetry,               ONLY: spin_rotation,&
+   USE qs_wf_topology_symmetry,               ONLY: spin_rotation,&
                                               transform_spinor_frame
 #include "base/base_uses.f90"
 

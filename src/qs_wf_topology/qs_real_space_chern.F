@@ -121,7 +121,8 @@ CONTAINS
       END IF
       IF (ANY(grid < 1)) CPABORT('REAL_SPACE_CHERN MP_GRID must be positive.')
       IF (formulation == 1 .AND. (periodic /= use_perd_none .OR. ANY(cell%perd /= 0) .OR. do_kpoints)) THEN
-         CPABORT('REAL_SPACE_CHERN requires CELL/POISSON PERIODIC NONE without KPOINTS.')
+         CALL cp_abort(__LOCATION__, &
+                       'REAL_SPACE_CHERN requires CELL/POISSON PERIODIC NONE without KPOINTS.')
       END IF
       IF (formulation == 1 .AND. ANY(grid /= 1)) THEN
          CPABORT('REAL_SPACE_CHERN MP_GRID requires PERIODIC formulation.')
@@ -129,7 +130,8 @@ CONTAINS
       IF (formulation == 2) THEN
          IF (COUNT(cell%perd /= 0) /= 2 .OR. ANY(cell%perd(axes(:, plane)) == 0) .OR. &
              periodic /= periodicities(plane)) THEN
-            CPABORT('Periodic Chern needs matching 2D CELL/POISSON periodicity and PLANE.')
+            CALL cp_abort(__LOCATION__, &
+                          'Periodic Chern needs matching 2D CELL/POISSON periodicity and PLANE.')
          END IF
          IF (ANY(grid /= 1 .AND. cell%perd == 0)) THEN
             CPABORT('Chern MP_GRID must be one in nonperiodic directions.')

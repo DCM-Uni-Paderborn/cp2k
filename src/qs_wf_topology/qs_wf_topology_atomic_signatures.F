@@ -31,7 +31,7 @@ MODULE qs_wf_topology_atomic_signatures
    USE qs_wf_topology_star_transport,         ONLY: star_group_construct,&
                                               star_group_type,&
                                               star_irrep_map
-   USE topology_symmetry,               ONLY: character_multiplicities
+   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities
    USE qs_wf_topology_wyckoff,                ONLY: wyckoff_families,&
                                               wyckoff_family_type
 

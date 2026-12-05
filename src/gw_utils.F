@@ -16,10 +16,7 @@ MODULE gw_utils
    USE admm_types,                          ONLY: admm_type
    USE atomic_kind_types,                   ONLY: atomic_kind_type,&
                                                   get_atomic_kind_set
-   USE auto_basis,                          ONLY: create_ri_aux_basis_set
-   USE basis_set_container_types,           ONLY: add_basis_set_to_container
-   USE basis_set_types,                     ONLY: gto_basis_set_type,&
-                                                  init_orb_basis_set
+   USE basis_set_types,                     ONLY: gto_basis_set_type
    USE bibliography,                        ONLY: Fei2021,&
                                                   Graml2024,&
                                                   cite_reference
@@ -66,7 +63,8 @@ MODULE gw_utils
         dbt_clear, dbt_create, dbt_destroy, dbt_filter, dbt_iterator_blocks_left, &
         dbt_iterator_next_block, dbt_iterator_start, dbt_iterator_stop, dbt_iterator_type, &
         dbt_mp_environ_pgrid, dbt_pgrid_create, dbt_pgrid_destroy, dbt_pgrid_type, dbt_type
-   USE gw_auto_ri_generate_RI_basis,        ONLY: generate_auto_ri_basis
+   USE gw_auto_ri_generate_RI_basis,        ONLY: create_auto_ri_reference_pool,&
+                                                  generate_auto_ri_basis
    USE gw_auto_ri_types,                    ONLY: auto_ri_type
    USE gw_ri_rs_small_cell_full_kp_q0_corr, ONLY: prepare_ri_rs_gamma_correction
    USE gw_utils_compute_V_and_W,            ONLY: get_V_tr_R
@@ -200,9 +198,9 @@ CONTAINS
 
       CALL print_header_and_input_parameters(bs_env)
 
-      CALL setup_AO_and_RI_basis_set(qs_env, bs_env)
-
       CALL set_heuristic_parameters(bs_env, qs_env)
+
+      CALL setup_AO_and_RI_basis_set(qs_env, bs_env)
 
       IF (bs_env%auto_ri%enabled) CALL generate_auto_ri_basis(qs_env, bs_env)
 
@@ -862,9 +860,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_AO_and_RI_basis_set'
 
-      INTEGER                                            :: handle, ikind, natom, nkind, sort_basis
-      TYPE(dft_control_type), POINTER                    :: dft_control
-      TYPE(gto_basis_set_type), POINTER                  :: reference_basis
+      INTEGER                                            :: handle, natom, nkind
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 
@@ -873,23 +869,10 @@ CONTAINS
       CALL get_qs_env(qs_env, &
                       qs_kind_set=qs_kind_set, &
                       particle_set=particle_set, &
-                      natom=natom, nkind=nkind, dft_control=dft_control)
+                      natom=natom, nkind=nkind)
 
       ! AUTO_RI needs a reference pool before its atom-local contraction.
-      IF (bs_env%auto_ri%enabled) THEN
-         CALL section_vals_val_get(qs_env%input, "DFT%SORT_BASIS", i_val=sort_basis)
-         DO ikind = 1, nkind
-            NULLIFY (reference_basis)
-            CALL get_qs_kind(qs_kind_set(ikind), basis_set=reference_basis, basis_type="RI_AUX")
-            IF (.NOT. ASSOCIATED(reference_basis)) THEN
-               CALL create_ri_aux_basis_set(reference_basis, qs_kind_set(ikind), &
-                                            dft_control%auto_basis_ri_aux, basis_sort=sort_basis)
-               IF (reference_basis%norm_type < 0) reference_basis%norm_type = 2
-               CALL init_orb_basis_set(reference_basis)
-               CALL add_basis_set_to_container(qs_kind_set(ikind)%basis_sets, reference_basis, "RI_AUX")
-            END IF
-         END DO
-      END IF
+      IF (bs_env%auto_ri%enabled) CALL create_auto_ri_reference_pool(qs_env, bs_env)
 
       ! set up basis
       ALLOCATE (bs_env%sizes_RI(natom), bs_env%sizes_AO(natom))
@@ -946,7 +929,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'set_heuristic_parameters'
       REAL(KIND=dp), PARAMETER :: omega_ri_full_kp = 0.3_dp, omega_ri_gamma = 0.8_dp, &
-         regularization_ri_gamma = 1.0E-8_dp
+         regularization_ri_non_periodic_and_gamma = 1.0E-8_dp
 
       INTEGER                                            :: exchange_grid(3), handle, u
       LOGICAL                                            :: do_BvK_cell
@@ -1030,11 +1013,11 @@ CONTAINS
       ELSE IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
          ! periodic RI-RS: relative eigenvalue cutoff when inverting the RI metric M(q)
          bs_env%regularization_RI = 1.0E-4_dp
-      ELSE IF (bs_env%gw_implementation == ri_rs_large_cell_Gamma .AND. bs_env%do_periodic .AND. &
-               .NOT. bs_env%auto_ri%enabled) THEN
-         ! periodic Gamma-only RI-RS: relative eigenvalue cut x_g of the metric pseudo-inverse
+      ELSE IF ((bs_env%gw_implementation == ri_rs_large_cell_Gamma .OR. &
+                bs_env%gw_implementation == ri_rs_non_periodic) .AND. .NOT. bs_env%auto_ri%enabled) THEN
+         ! Gamma-only and molecular RI-RS: relative eigenvalue cut x_g of the metric pseudo-inverse
          ! (set_metric_pseudo_inverse)
-         bs_env%regularization_RI = regularization_ri_gamma
+         bs_env%regularization_RI = regularization_ri_non_periodic_and_gamma
       ELSE
          ! default case:
 
@@ -2118,15 +2101,15 @@ CONTAINS
 !>
 !>        REGULARIZATION_RI is then the relative cut x of M^+ = U diag(1/m_i, m_i >= x m_max) U^T,
 !>        used for M^-1 everywhere, with no diagonal shift; the cut removes near-linear dependences
-!>        of the RI basis. Active for periodic Gamma-only RI-RS GW without AUTO_RI and for x > 0.
+!>        of the RI basis. Active for Gamma-only and molecular RI-RS GW without AUTO_RI and for x > 0.
 !> \param bs_env band-structure environment
 ! **************************************************************************************************
    SUBROUTINE set_metric_pseudo_inverse(bs_env)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
 
-      bs_env%metric_pinv = bs_env%gw_implementation == ri_rs_large_cell_Gamma .AND. &
-                           bs_env%do_periodic .AND. .NOT. bs_env%auto_ri%enabled .AND. &
-                           bs_env%regularization_RI > 0.0_dp
+      bs_env%metric_pinv = (bs_env%gw_implementation == ri_rs_large_cell_Gamma .OR. &
+                            bs_env%gw_implementation == ri_rs_non_periodic) .AND. &
+                           .NOT. bs_env%auto_ri%enabled .AND. bs_env%regularization_RI > 0.0_dp
 
    END SUBROUTINE set_metric_pseudo_inverse
 
@@ -2168,11 +2151,11 @@ CONTAINS
                                  bs_env%ri_metric, &
                                  regularization_RI=metric_regularization)
          IF (bs_env%metric_pinv) THEN
-            ! Periodic Gamma-only RI-RS: M^+(0) = U diag(1/m_i, m_i >= x m_max) U^T of the bare
+            ! Gamma-only and molecular RI-RS: M^+(0) = U diag(1/m_i, m_i >= x m_max) U^T of the bare
             ! metric, x = REGULARIZATION_RI; also used for M^-1(0) inside ε (compute_MinvVsqrt_Vsqrt).
             gc => bs_env%ri_rs%gamma_corr
             ! the Γ-point correction needs its separate set of modes only when its cut x_c lies above x_g
-            corr_cut = bs_env%regularization_RI < gc%metric_cut
+            corr_cut = bs_env%do_periodic .AND. bs_env%regularization_RI < gc%metric_cut
             IF (corr_cut) THEN
                CALL fm_pseudo_inverse_relative(fm_M(1, 1), bs_env%regularization_RI, n_dropped, &
                                                m_kept, m_max, rel_cut_low=gc%metric_cut, &

@@ -667,7 +667,7 @@ CONTAINS
       USE kinds, ONLY: dp
       USE mathconstants, ONLY: twopi
       USE kubo_projected, ONLY: projected_eigensystem
-      USE topology_wilson, ONLY: wilson_step, wilson_spectrum, chern_from_wcc
+      USE qs_wf_topology_wilson, ONLY: wilson_step, wilson_spectrum, chern_from_wcc
       REAL(dp), INTENT(IN)                               :: mass
       REAL(dp), INTENT(OUT)                              :: winding
 
