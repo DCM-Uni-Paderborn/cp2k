@@ -126,7 +126,8 @@ Brillouin zone. Wilson loops provide complementary information.
 metric-aware scalar/spinor inversion, atomic EBR coefficients, strong and inversion-$z_4$
 indicators, and stably obstructed and signed-only signatures.
 
-The extended symmetry test also checks degenerate-state gauge changes, broken symmetry, and all rank-two candidate inversion signatures in two and three dimensions.
+The extended symmetry test also checks degenerate-state gauge changes, broken symmetry, and all
+rank-two candidate inversion signatures in two and three dimensions.
 
 `QS/regtest-topology/neon-tqc.inp` and `neon-tqc-plane.inp` exercise the complete SCF-to-parity/EBR
 path with SOC in three and two dimensions and with different inversion origins. They are

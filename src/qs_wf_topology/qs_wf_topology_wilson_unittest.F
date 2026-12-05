@@ -8,7 +8,7 @@
 PROGRAM qs_wf_topology_wilson_unittest
    USE iso_fortran_env,                 ONLY: output_unit
    USE kinds,                           ONLY: dp
-   USE qs_wf_topology_wilson,                 ONLY: chern_from_wcc,&
+   USE qs_wf_topology_wilson,           ONLY: chern_from_wcc,&
                                               surface_resolved,&
                                               wcc_distance,&
                                               wilson_spectrum,&

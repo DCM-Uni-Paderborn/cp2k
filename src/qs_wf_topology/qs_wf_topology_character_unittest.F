@@ -9,10 +9,10 @@ PROGRAM qs_wf_topology_character_unittest
                                               ieee_value
    USE kinds,                           ONLY: dp
    USE mathlib,                         ONLY: inv_3x3
-   USE qs_wf_topology_character_match,        ONLY: character_table_match
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_table_type,&
+   USE qs_wf_topology_character_match,  ONLY: character_table_match
+   USE qs_wf_topology_corepresentations,ONLY: corepresentation_table_type,&
                                               projective_corepresentations
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
+   USE qs_wf_topology_little_group,     ONLY: little_group_factor_system,&
                                               projective_characters
 
    IMPLICIT NONE

@@ -8,7 +8,7 @@ PROGRAM qs_wf_topology_wyckoff_unittest
    USE ieee_arithmetic,                 ONLY: ieee_quiet_nan,&
                                               ieee_value
    USE kinds,                           ONLY: dp
-   USE qs_wf_topology_wyckoff,                ONLY: wyckoff_families,&
+   USE qs_wf_topology_wyckoff,          ONLY: wyckoff_families,&
                                               wyckoff_family_type,&
                                               wyckoff_match_affine
 

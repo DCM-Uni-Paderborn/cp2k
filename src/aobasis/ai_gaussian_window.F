@@ -19,7 +19,7 @@ MODULE ai_gaussian_window
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'ai_gaussian_window'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ai_gaussian_window'
    PUBLIC :: gaussian_window_overlap
 CONTAINS
 ! **************************************************************************************************

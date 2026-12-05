@@ -47,7 +47,7 @@ MODULE qs_property_soc
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_property_soc'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_property_soc'
    PUBLIC :: property_soc_groups
 CONTAINS
 ! **************************************************************************************************

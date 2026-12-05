@@ -2796,12 +2796,12 @@ CONTAINS
                                        row_size, col_size, row_offset, col_offset, TARGET, &
                                        packed, phases, sums, rotation_work, gemm_ctx)
       TYPE(cp_fm_p_type), INTENT(IN)                     :: source(:, :)
-      INTEGER, INTENT(IN)                                :: tiles(:, :, :, :)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT), TARGET   :: target(:, :)
-      INTEGER, INTENT(IN)                                :: col_offset(:), row_offset(:), &
-                                                            col_size(:), row_size(:)
+      INTEGER, INTENT(IN)                                :: tiles(:, :, :, :), jobs(:, :), &
+                                                            available(:, 0:)
       LOGICAL, INTENT(IN)                                :: symmetric
-      INTEGER, INTENT(IN)                                :: available(:, 0:), jobs(:, :)
+      INTEGER, INTENT(IN)                                :: row_size(:), col_size(:), row_offset(:), &
+                                                            col_offset(:)
+      REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT), TARGET   :: target(:, :)
       TYPE(kp_density_group_type), INTENT(IN), TARGET    :: groups(0:)
       REAL(KIND=dp), ALLOCATABLE, INTENT(INOUT)          :: packed(:, :), phases(:, :)
       REAL(KIND=dp), ALLOCATABLE, INTENT(INOUT), TARGET  :: sums(:, :)

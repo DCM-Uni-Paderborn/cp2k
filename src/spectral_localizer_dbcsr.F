@@ -26,7 +26,8 @@ MODULE spectral_localizer_dbcsr
    IMPLICIT NONE
    PRIVATE
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'spectral_localizer_dbcsr'
-   PUBLIC :: localizer_dbcsr_build, localizer_dbcsr_dense, localizer_dbcsr_release, localizer_matrix_type
+   PUBLIC :: localizer_dbcsr_build, localizer_dbcsr_dense, localizer_dbcsr_release, &
+             localizer_matrix_type
    PUBLIC :: localizer_dbcsr_pencil, localizer_dbcsr_check
    PUBLIC :: localizer_ao_operators, localizer_dbcsr_apply
    PUBLIC :: localizer_dbcsr_realify, localizer_dbcsr_from_real

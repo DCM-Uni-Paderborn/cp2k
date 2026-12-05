@@ -46,7 +46,7 @@ MODULE qs_property_links
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_property_links'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_property_links'
 
    TYPE berry_matrix_type
       TYPE(dbcsr_p_type), POINTER :: sinmat(:, :) => NULL(), cosmat(:, :) => NULL()
@@ -197,9 +197,9 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'property_links_get'
 
-      INTEGER                                            :: active, first, group, handle, i, ibs, ik, ik2, &
-                                                            item, local_edge, mygroup, n, ngroup, &
-                                                            nntot, slot
+      INTEGER                                            :: active, first, group, handle, i, ibs, &
+                                                            ik, ik2, item, local_edge, mygroup, n, &
+                                                            ngroup, nntot, slot
       INTEGER, ALLOCATABLE                               :: owners(:)
       TYPE(cp_cfm_type), POINTER                         :: destination
       TYPE(cp_cfm_type), TARGET                          :: empty

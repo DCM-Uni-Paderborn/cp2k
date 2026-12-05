@@ -15,17 +15,17 @@ MODULE qs_wf_topology_band_representations
                                               int_8
    USE mathconstants,                   ONLY: twopi
    USE mathlib,                         ONLY: inv_3x3
-   USE qs_wf_topology_character_match,        ONLY: character_table_match
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_table_type,&
+   USE qs_wf_topology_character_match,  ONLY: character_table_match
+   USE qs_wf_topology_corepresentations,ONLY: corepresentation_table_type,&
                                               projective_corepresentations
-   USE qs_wf_topology_integer_lattice,        ONLY: integer_lattice_certificate,&
+   USE qs_wf_topology_integer_lattice,  ONLY: integer_lattice_certificate,&
                                               integer_lattice_factor,&
                                               integer_lattice_product,&
                                               integer_lattice_type
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
+   USE qs_wf_topology_little_group,     ONLY: little_group_factor_system,&
                                               projective_characters,&
                                               validate_factor_system
-   USE qs_wf_topology_symmetry,               ONLY: spin_rotation
+   USE qs_wf_topology_symmetry,         ONLY: spin_rotation
 
    IMPLICIT NONE
    PRIVATE

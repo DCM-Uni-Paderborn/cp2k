@@ -1806,18 +1806,18 @@ pattern = "TQC| Little-group represented bands:"
 column  = 5
 
 [TQC_LITTLE_SCREW_IMAG]
-class   = "GenericMatcher"
-pattern = "^CHARACTER\\s+\\d+\\s+2\\s+"
-column  = 5
-regex   = true
-abs_value= true
+class     = "GenericMatcher"
+pattern   = "^CHARACTER\\s+\\d+\\s+2\\s+"
+column    = 5
+regex     = true
+abs_value = true
 
 [TQC_LITTLE_SCREW_REAL]
-class   = "GenericMatcher"
-pattern = "^CHARACTER\\s+\\d+\\s+2\\s+"
-column  = 4
-regex   = true
-abs_value= true
+class     = "GenericMatcher"
+pattern   = "^CHARACTER\\s+\\d+\\s+2\\s+"
+column    = 4
+regex     = true
+abs_value = true
 
 [TQC_LITTLE_SCREW_SQUARE]
 class   = "GenericMatcher"

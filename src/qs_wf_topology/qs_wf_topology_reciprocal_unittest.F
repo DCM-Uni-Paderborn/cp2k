@@ -5,29 +5,29 @@
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
 PROGRAM qs_wf_topology_reciprocal_unittest
-   USE ieee_arithmetic,                 ONLY: ieee_quiet_nan,&
-                                              ieee_value
-   USE kinds,                           ONLY: dp,&
-                                              int_8
-   USE mathlib,                         ONLY: inv_3x3
-   USE qs_wf_topology_atomic_signatures,      ONLY: atomic_signature_construct,&
-                                              atomic_signature_star_map,&
-                                              atomic_signature_type
-   USE qs_wf_topology_compatibility,          ONLY: little_group_compatibility,&
-                                              little_group_edge_type
-   USE qs_wf_topology_compatibility_lattice,  ONLY: compatibility_lattice_construct,&
-                                              compatibility_lattice_type
-   USE qs_wf_topology_integer_lattice,        ONLY: integer_lattice_certificate,&
-                                              integer_lattice_factor,&
-                                              integer_lattice_type,&
-                                              integer_quotient_class
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system
-   USE qs_wf_topology_reciprocal,             ONLY: reciprocal_refine,&
-                                              reciprocal_sampling,&
-                                              reciprocal_sampling_type,&
-                                              reciprocal_strata,&
-                                              reciprocal_stratum_type
-   USE qs_wf_topology_star_transport,         ONLY: star_operation
+   USE ieee_arithmetic,                      ONLY: ieee_quiet_nan,&
+                                                   ieee_value
+   USE kinds,                                ONLY: dp,&
+                                                   int_8
+   USE mathlib,                              ONLY: inv_3x3
+   USE qs_wf_topology_atomic_signatures,     ONLY: atomic_signature_construct,&
+                                                   atomic_signature_star_map,&
+                                                   atomic_signature_type
+   USE qs_wf_topology_compatibility,         ONLY: little_group_compatibility,&
+                                                   little_group_edge_type
+   USE qs_wf_topology_compatibility_lattice, ONLY: compatibility_lattice_construct,&
+                                                   compatibility_lattice_type
+   USE qs_wf_topology_integer_lattice,       ONLY: integer_lattice_certificate,&
+                                                   integer_lattice_factor,&
+                                                   integer_lattice_type,&
+                                                   integer_quotient_class
+   USE qs_wf_topology_little_group,          ONLY: little_group_factor_system
+   USE qs_wf_topology_reciprocal,            ONLY: reciprocal_refine,&
+                                                   reciprocal_sampling,&
+                                                   reciprocal_sampling_type,&
+                                                   reciprocal_strata,&
+                                                   reciprocal_stratum_type
+   USE qs_wf_topology_star_transport,        ONLY: star_operation
 
    IMPLICIT NONE
    CALL analytic_tests()

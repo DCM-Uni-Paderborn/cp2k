@@ -107,13 +107,11 @@ MODULE qs_wannier90
                                               property_symmetry_spin_frame
    USE qs_scf_diagonalization,          ONLY: do_general_diag_kp
    USE qs_scf_types,                    ONLY: qs_scf_env_type
-   USE scf_control_types,               ONLY: scf_control_type
-   USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential
-   USE qs_wf_topology_compatibility,          ONLY: little_group_data_type,&
+   USE qs_wf_topology_compatibility,    ONLY: little_group_data_type,&
                                               little_group_storage
-   USE qs_wf_topology_inversion,              ONLY: gaussian_inversion_action
-   USE qs_wf_topology_reciprocal,             ONLY: reciprocal_sampling_type
-   USE qs_wf_topology_state_io,               ONLY: topology_state_begin,&
+   USE qs_wf_topology_inversion,        ONLY: gaussian_inversion_action
+   USE qs_wf_topology_reciprocal,       ONLY: reciprocal_sampling_type
+   USE qs_wf_topology_state_io,         ONLY: topology_state_begin,&
                                               topology_state_point
    USE qs_wf_topology_symmetry,         ONLY: inversion_representation
    USE qs_wf_topology_tqc,              ONLY: inversion_ebr_signature,&
@@ -321,9 +319,9 @@ CONTAINS
          kept_index, kpoints_source, little_max_points, little_memory, little_path_points, &
          little_unit, loop_direction(3), n_rep, nadd, nao, nberry_images, nbs, nelectron, nexcl, &
          nkp, nloop, nmo, nntot, npoint, nscalar, num_atoms, num_bands, num_bands_tot, num_kpts, &
-         num_wann, order_count, source_point, projection_candidates, spin_channel, state_components
-      INTEGER :: state_unit, status, strong, symmetry_backend, symmetry_group_size, &
-         symmetry_memory, tqc_dimension, trim_id, weak(3), z4
+         num_wann, order_count, projection_candidates, source_point
+      INTEGER :: spin_channel, state_components, state_unit, status, strong, symmetry_backend, &
+         symmetry_group_size, symmetry_memory, tqc_dimension, trim_id, weak(3), z4
       INTEGER, ALLOCATABLE :: ebr_coefficients(:, :), hybrid_groups(:, :), little_destinations(:), &
          little_shifts(:, :), little_sources(:), loop_index(:), parity_map(:), parity_odd(:), &
          projection_pivots(:), property_operation(:), property_order(:), &
@@ -336,12 +334,12 @@ CONTAINS
       INTEGER, DIMENSION(:), POINTER                     :: invals
       INTEGER, DIMENSION(:, :, :), POINTER               :: berry_cell_index, cell_to_index
       LOGICAL :: diis_step, do_atomic_signatures, do_chern, do_compatibility, do_kpoints, &
-         do_little, do_parity, do_sampling, do_soc, do_tqc, do_wilson, do_z2, export_ao, export_hybrids, export_state, &
-         full_mesh_diagonalized, input_full_grid, input_gamma_centered, input_kpoint_symmetry, &
-         link_groups, lowest_bands, mp_grid_explicit, mp_grid_valid, my_kpgrp, mygrp, &
-         nonnegative_atomic, ordered_berry, property_symmetry, require_global_gap, reuse_scf_mos, &
-         reused_scf_mos, signed_atomic, soc_groups, time_reversal, use_bloch_phases, &
-         validate_reuse_ok, validate_reuse_scf_mos, window_set(4)
+         do_little, do_parity, do_sampling, do_soc, do_tqc, do_wilson, do_z2, export_ao, &
+         export_hybrids, export_state, full_mesh_diagonalized, input_full_grid, &
+         input_gamma_centered, input_kpoint_symmetry, link_groups, lowest_bands, mp_grid_explicit, &
+         mp_grid_valid, my_kpgrp, mygrp, nonnegative_atomic, ordered_berry, property_symmetry, &
+         require_global_gap, reuse_scf_mos, reused_scf_mos, signed_atomic, soc_groups, &
+         time_reversal, use_bloch_phases, validate_reuse_ok, validate_reuse_scf_mos, window_set(4)
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: allowed_band, keep_band
       REAL(dp) :: little_retained, symmetry_geometry, symmetry_operators, &
          symmetry_projection(3, 3), symmetry_soc_errors(2)

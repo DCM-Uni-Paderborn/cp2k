@@ -5,17 +5,17 @@
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
 PROGRAM qs_wf_topology_site_unittest
-   USE kinds,                           ONLY: dp
-   USE qs_wf_topology_band_representations,   ONLY: atomic_band_characters,&
-                                              atomic_band_construct,&
-                                              atomic_band_site_data,&
-                                              atomic_band_type
-   USE qs_wf_topology_site_relations,         ONLY: site_induction_reduce,&
-                                              site_reduction_type,&
-                                              site_relation_type,&
-                                              site_specialization
-   USE qs_wf_topology_wyckoff,                ONLY: wyckoff_families,&
-                                              wyckoff_family_type
+   USE kinds,                               ONLY: dp
+   USE qs_wf_topology_band_representations, ONLY: atomic_band_characters,&
+                                                  atomic_band_construct,&
+                                                  atomic_band_site_data,&
+                                                  atomic_band_type
+   USE qs_wf_topology_site_relations,       ONLY: site_induction_reduce,&
+                                                  site_reduction_type,&
+                                                  site_relation_type,&
+                                                  site_specialization
+   USE qs_wf_topology_wyckoff,              ONLY: wyckoff_families,&
+                                                  wyckoff_family_type
 
    IMPLICIT NONE
    TYPE band_character_type

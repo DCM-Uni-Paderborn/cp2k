@@ -15,23 +15,23 @@ PROGRAM qs_wf_topology_symmetry_unittest
                                               kpoint_sym_create,&
                                               kpoint_type
    USE mathlib,                         ONLY: inv_3x3
-   USE qs_wf_topology_compatibility,          ONLY: little_group_compatibility,&
+   USE qs_wf_topology_compatibility,    ONLY: little_group_compatibility,&
                                               little_group_data_type,&
                                               little_group_edge_type
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_multiplicities,&
+   USE qs_wf_topology_corepresentations,ONLY: corepresentation_multiplicities,&
                                               corepresentation_table_type,&
                                               projective_corepresentations
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
+   USE qs_wf_topology_little_group,     ONLY: little_group_factor_system,&
                                               projective_characters,&
                                               validate_factor_system
-   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities,&
+   USE qs_wf_topology_symmetry,         ONLY: character_multiplicities,&
                                               check_sewing_product,&
                                               inversion_representation,&
                                               spin_rotation,&
                                               subspace_sewing,&
                                               transform_sewing_link,&
                                               transform_spinor_frame
-   USE qs_wf_topology_tqc,                    ONLY: inversion_ebr_signature,&
+   USE qs_wf_topology_tqc,              ONLY: inversion_ebr_signature,&
                                               inversion_indicators
 
    IMPLICIT NONE

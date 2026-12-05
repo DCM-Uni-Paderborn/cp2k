@@ -7,7 +7,7 @@
 
 PROGRAM qs_wf_topology_curvature_unittest
    USE kinds,                           ONLY: dp
-   USE qs_wf_topology_curvature,              ONLY: curvature_density,&
+   USE qs_wf_topology_curvature,        ONLY: curvature_density,&
                                               link_plaquette,&
                                               polar_link
 

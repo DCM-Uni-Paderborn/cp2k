@@ -13,12 +13,12 @@ MODULE qs_wf_topology_compatibility
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp
    USE mathconstants,                   ONLY: twopi
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_multiplicities,&
+   USE qs_wf_topology_corepresentations,ONLY: corepresentation_multiplicities,&
                                               corepresentation_table_type,&
                                               projective_corepresentations
-   USE qs_wf_topology_little_group,           ONLY: projective_characters,&
+   USE qs_wf_topology_little_group,     ONLY: projective_characters,&
                                               validate_factor_system
-   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities
+   USE qs_wf_topology_symmetry,         ONLY: character_multiplicities
 
    IMPLICIT NONE
    PRIVATE

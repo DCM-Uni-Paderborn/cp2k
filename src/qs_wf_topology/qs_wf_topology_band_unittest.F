@@ -5,28 +5,28 @@
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
 PROGRAM qs_wf_topology_band_unittest
-   USE ieee_arithmetic,                 ONLY: ieee_quiet_nan,&
-                                              ieee_value
-   USE iso_fortran_env,                 ONLY: output_unit
-   USE kinds,                           ONLY: dp
-   USE mathconstants,                   ONLY: twopi
-   USE mathlib,                         ONLY: inv_3x3
-   USE qs_wf_topology_band_representations,   ONLY: atomic_band_character_polynomial,&
-                                              atomic_band_characters,&
-                                              atomic_band_construct,&
-                                              atomic_band_site_data,&
-                                              atomic_band_site_match,&
-                                              atomic_band_type,&
-                                              atomic_character_compare,&
-                                              atomic_character_polynomial_type
-   USE qs_wf_topology_compatibility,          ONLY: little_group_data_type
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_multiplicities,&
-                                              corepresentation_table_type,&
-                                              projective_corepresentations
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
-                                              projective_characters
-   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities,&
-                                              spin_rotation
+   USE ieee_arithmetic,                     ONLY: ieee_quiet_nan,&
+                                                  ieee_value
+   USE iso_fortran_env,                     ONLY: output_unit
+   USE kinds,                               ONLY: dp
+   USE mathconstants,                       ONLY: twopi
+   USE mathlib,                             ONLY: inv_3x3
+   USE qs_wf_topology_band_representations, ONLY: atomic_band_character_polynomial,&
+                                                  atomic_band_characters,&
+                                                  atomic_band_construct,&
+                                                  atomic_band_site_data,&
+                                                  atomic_band_site_match,&
+                                                  atomic_band_type,&
+                                                  atomic_character_compare,&
+                                                  atomic_character_polynomial_type
+   USE qs_wf_topology_compatibility,        ONLY: little_group_data_type
+   USE qs_wf_topology_corepresentations,    ONLY: corepresentation_multiplicities,&
+                                                  corepresentation_table_type,&
+                                                  projective_corepresentations
+   USE qs_wf_topology_little_group,         ONLY: little_group_factor_system,&
+                                                  projective_characters
+   USE qs_wf_topology_symmetry,             ONLY: character_multiplicities,&
+                                                  spin_rotation
 
    IMPLICIT NONE
    INTEGER :: io_unit

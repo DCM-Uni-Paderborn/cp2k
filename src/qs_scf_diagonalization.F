@@ -729,7 +729,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'do_general_diag_kp'
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: coeffs
-      REAL(dp), POINTER :: effective_u(:, :), adiis_u(:, :)
+      REAL(dp), POINTER                                  :: effective_u(:, :), adiis_u(:, :)
       INTEGER :: backend, cdiis_ncall, handle, ib, ikp, ispin, kplocal, kpmax, &
                  lattice_fft, nb, nkp, nspin, omp_threads, nworkers, fft_ready
       INTEGER, DIMENSION(2)                              :: kp_range
@@ -741,9 +741,9 @@ CONTAINS
       REAL(KIND=dp)                                      :: diis_weight
       REAL(KIND=dp), DIMENSION(:), POINTER               :: eigenvalues
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: xkp
-      TYPE(cp_cfm_type), POINTER :: cksmat, cmos, csmat, cwork
-      TYPE(kp_diag_workspace_type), ALLOCATABLE, TARGET :: workspace(:)
-      TYPE(cp_fm_pool_type), POINTER     :: ao_ao_fm_pool
+      TYPE(cp_cfm_type), POINTER                         :: cksmat, cmos, csmat, cwork
+      TYPE(kp_diag_workspace_type), ALLOCATABLE, TARGET  :: workspace(:)
+      TYPE(cp_fm_pool_type), POINTER                     :: ao_ao_fm_pool
       TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct, mo_struct
       TYPE(cp_fm_type)                                   :: fmlocal, rksmat, rsmat
       TYPE(cp_fm_type), DIMENSION(:), POINTER            :: fmwork

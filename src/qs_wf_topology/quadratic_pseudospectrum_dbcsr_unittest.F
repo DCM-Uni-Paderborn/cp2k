@@ -5,151 +5,42 @@
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
 
-MODULE quadratic_dbcsr_test_methods
-#if defined(__HAS_IEEE_EXCEPTIONS)
-   USE ieee_exceptions, ONLY: IEEE_ALL, ieee_get_halting_mode, ieee_set_halting_mode
-#endif
-   USE kinds, ONLY: dp
-   USE localizer_sparse_inertia, ONLY: sparse_inertia_type, &
-                                       sparse_metric_solve
-   USE message_passing, ONLY: mp_para_env_type
-   USE quadratic_pseudospectrum, ONLY: quadratic_operator_type
-   USE spectral_localizer_dbcsr, ONLY: localizer_dbcsr_apply, &
-                                       localizer_matrix_type
-
-   IMPLICIT NONE
-   PRIVATE
-   PUBLIC :: quadratic_test_type
-
-   TYPE, EXTENDS(quadratic_operator_type) :: quadratic_test_type
-      TYPE(localizer_matrix_type), POINTER :: metric => NULL(), operators(:) => NULL()
-      TYPE(sparse_inertia_type), POINTER :: factors => NULL()
-      TYPE(mp_para_env_type), POINTER :: para_env => NULL()
-      COMPLEX(dp), POINTER :: cholesky(:, :) => NULL()
-      LOGICAL :: use_sparse = .FALSE., wrong_adjoint = .FALSE.
-   CONTAINS
-      PROCEDURE :: apply => test_apply
-      PROCEDURE :: adjoint => test_adjoint
-      PROCEDURE :: solve => test_solve
-   END TYPE quadratic_test_type
-CONTAINS
-! **************************************************************************************************
-!> \brief Apply the metric or a distributed forward operator.
-!> \param this Test context
-!> \param OPERATOR Zero for metric, positive observable index
-!> \param v Input vectors
-!> \param y Output vectors
-!> \param status Return status
-! **************************************************************************************************
-   SUBROUTINE test_apply(this, OPERATOR, v, y, status)
-      CLASS(quadratic_test_type), INTENT(INOUT) :: this
-      INTEGER, INTENT(IN) :: OPERATOR
-      COMPLEX(dp), INTENT(IN) :: v(:, :)
-      COMPLEX(dp), INTENT(OUT) :: y(:, :)
-      INTEGER, INTENT(OUT) :: status
-
-      IF (OPERATOR == 0) THEN
-         CALL localizer_dbcsr_apply(this%metric, v, y, this%para_env)
-      ELSE
-         CALL localizer_dbcsr_apply(this%operators(OPERATOR), v, y, this%para_env)
-      END IF
-      status = 0
-   END SUBROUTINE test_apply
-! **************************************************************************************************
-!> \brief Apply an independently checked adjoint, or the deliberately incorrect forward operator.
-!> \param this Test context
-!> \param OPERATOR Observable index
-!> \param v Input vectors
-!> \param y Adjoint images
-!> \param status Return status
-! **************************************************************************************************
-   SUBROUTINE test_adjoint(this, OPERATOR, v, y, status)
-      CLASS(quadratic_test_type), INTENT(INOUT) :: this
-      INTEGER, INTENT(IN) :: OPERATOR
-      COMPLEX(dp), INTENT(IN) :: v(:, :)
-      COMPLEX(dp), INTENT(OUT) :: y(:, :)
-      INTEGER, INTENT(OUT) :: status
-
-      CALL localizer_dbcsr_apply(this%operators(OPERATOR), v, y, this%para_env, adjoint=.NOT. this%wrong_adjoint)
-      status = 0
-   END SUBROUTINE test_adjoint
-! **************************************************************************************************
-!> \brief Solve the same complex metric with dense or sparse reusable factors.
-!> \param this Test context
-!> \param v Right hand sides
-!> \param y Solutions
-!> \param status Return status
-! **************************************************************************************************
-   SUBROUTINE test_solve(this, v, y, status)
-      CLASS(quadratic_test_type), INTENT(INOUT) :: this
-      COMPLEX(dp), INTENT(IN) :: v(:, :)
-      COMPLEX(dp), INTENT(OUT) :: y(:, :)
-      INTEGER, INTENT(OUT) :: status
-
-      INTEGER :: n
-      REAL(dp), ALLOCATABLE :: rhs(:, :)
-#if defined(__HAS_IEEE_EXCEPTIONS)
-      LOGICAL :: halt(SIZE(IEEE_ALL))
-#endif
-
-      n = SIZE(v, 1)
-      IF (this%use_sparse) THEN
-         ALLOCATE (rhs(2*n, SIZE(v, 2)))
-         rhs(:n, :) = REAL(v, dp)
-         rhs(n + 1:, :) = AIMAG(v)
-         CALL sparse_metric_solve(this%factors, rhs, this%para_env, status)
-         y = CMPLX(rhs(:n, :), rhs(n + 1:, :), dp)
-      ELSE
-         y = v
-#if defined(__HAS_IEEE_EXCEPTIONS)
-         CALL ieee_get_halting_mode(IEEE_ALL, halt)
-         CALL ieee_set_halting_mode(IEEE_ALL, .FALSE.)
-#endif
-         CALL zpotrs('L', n, SIZE(v, 2), this%cholesky, n, y, n, status)
-#if defined(__HAS_IEEE_EXCEPTIONS)
-         CALL ieee_set_halting_mode(IEEE_ALL, halt)
-#endif
-      END IF
-   END SUBROUTINE test_solve
-END MODULE quadratic_dbcsr_test_methods
-
 ! **************************************************************************************************
 !> \brief Distributed non-Hermitian products and metric-aware quadratic translations.
 !> \author Thomas D. Kuehne, tkuehne@cp2k.org
 ! **************************************************************************************************
 PROGRAM quadratic_pseudospectrum_dbcsr_unittest
-   USE bibliography, ONLY: add_all_references
-   USE cp_dbcsr_api, ONLY: &
-      dbcsr_create, dbcsr_distribution_new, dbcsr_distribution_release, dbcsr_distribution_type, &
-      dbcsr_finalize, dbcsr_finalize_lib, dbcsr_get_block_p, dbcsr_init_lib, dbcsr_put_block, &
-      dbcsr_type_no_symmetry
-   USE cp_log_handling, ONLY: cp_add_default_logger, &
-                              cp_logger_create, &
-                              cp_logger_release, &
-                              cp_logger_type, &
-                              cp_rm_default_logger
-   USE ieee_arithmetic, ONLY: ieee_quiet_nan, &
-                              ieee_value
-   USE kinds, ONLY: dp
-   USE localizer_sparse_inertia, ONLY: sparse_inertia_available, &
-                                       sparse_inertia_finish, &
-                                       sparse_inertia_type, &
-                                       sparse_metric_solve, &
-                                       sparse_metric_start
-   USE machine, ONLY: default_output_unit
-   USE message_passing, ONLY: mp_para_env_type, &
-                              mp_world_finalize, &
-                              mp_world_init
-   USE quadratic_pseudospectrum, ONLY: quadratic_dense, &
-                                       quadratic_result_type, &
-                                       quadratic_solve
-   USE quadratic_dbcsr_test_methods, ONLY: quadratic_test_type
-   USE reference_manager, ONLY: remove_all_references
-   USE spectral_localizer_dbcsr, ONLY: localizer_dbcsr_apply, &
-                                       localizer_dbcsr_check, &
-                                       localizer_dbcsr_pencil, &
-                                       localizer_dbcsr_release, &
-                                       localizer_matrix_type
+   USE bibliography,                    ONLY: add_all_references
+   USE cp_dbcsr_api,                    ONLY: &
+        dbcsr_create, dbcsr_distribution_new, dbcsr_distribution_release, dbcsr_distribution_type, &
+        dbcsr_finalize, dbcsr_finalize_lib, dbcsr_get_block_p, dbcsr_init_lib, dbcsr_put_block, &
+        dbcsr_type_no_symmetry
+   USE cp_log_handling,                 ONLY: cp_add_default_logger,&
+                                              cp_logger_create,&
+                                              cp_logger_release,&
+                                              cp_logger_type,&
+                                              cp_rm_default_logger
+   USE ieee_arithmetic,                 ONLY: ieee_quiet_nan,&
+                                              ieee_value
+   USE kinds,                           ONLY: dp
+   USE localizer_sparse_inertia,        ONLY: sparse_inertia_available,&
+                                              sparse_inertia_finish,&
+                                              sparse_inertia_type,&
+                                              sparse_metric_start
+   USE machine,                         ONLY: default_output_unit
+   USE message_passing,                 ONLY: mp_para_env_type,&
+                                              mp_world_finalize,&
+                                              mp_world_init
+   USE quadratic_dbcsr_test_methods,    ONLY: quadratic_test_type
+   USE quadratic_pseudospectrum,        ONLY: quadratic_dense,&
+                                              quadratic_result_type,&
+                                              quadratic_solve
+   USE reference_manager,               ONLY: remove_all_references
+   USE spectral_localizer_dbcsr,        ONLY: localizer_dbcsr_apply,&
+                                              localizer_dbcsr_check,&
+                                              localizer_dbcsr_pencil,&
+                                              localizer_dbcsr_release,&
+                                              localizer_matrix_type
 
    IMPLICIT NONE
    INTEGER, PARAMETER :: n = 18, nb = 6, bs = 3

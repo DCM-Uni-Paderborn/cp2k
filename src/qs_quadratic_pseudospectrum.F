@@ -520,7 +520,7 @@ CONTAINS
 !> \param status Return status
 ! **************************************************************************************************
    SUBROUTINE quadratic_dbcsr_apply(this, OPERATOR, v, y, status)
-      CLASS(quadratic_dbcsr_type), INTENT(INOUT) :: this
+      CLASS(quadratic_dbcsr_type), INTENT(INOUT)         :: this
       INTEGER, INTENT(IN)                                :: operator
       COMPLEX(dp), INTENT(IN)                            :: v(:, :)
       COMPLEX(dp), INTENT(OUT)                           :: y(:, :)
@@ -542,7 +542,7 @@ CONTAINS
 !> \param status Return status
 ! **************************************************************************************************
    SUBROUTINE quadratic_dbcsr_adjoint(this, OPERATOR, v, y, status)
-      CLASS(quadratic_dbcsr_type), INTENT(INOUT) :: this
+      CLASS(quadratic_dbcsr_type), INTENT(INOUT)         :: this
       INTEGER, INTENT(IN)                                :: operator
       COMPLEX(dp), INTENT(IN)                            :: v(:, :)
       COMPLEX(dp), INTENT(OUT)                           :: y(:, :)
@@ -559,13 +559,13 @@ CONTAINS
 !> \param status Return status
 ! **************************************************************************************************
    SUBROUTINE quadratic_dbcsr_solve(this, v, y, status)
-      CLASS(quadratic_dbcsr_type), INTENT(INOUT) :: this
+      CLASS(quadratic_dbcsr_type), INTENT(INOUT)         :: this
       COMPLEX(dp), INTENT(IN)                            :: v(:, :)
       COMPLEX(dp), INTENT(OUT)                           :: y(:, :)
       INTEGER, INTENT(OUT)                               :: status
 
+      INTEGER                                            :: n
       REAL(dp), ALLOCATABLE                              :: rhs(:, :)
-      INTEGER :: n
 
       n = SIZE(v, 1)
       ALLOCATE (rhs(2*n, SIZE(v, 2)))

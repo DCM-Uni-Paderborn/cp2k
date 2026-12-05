@@ -23,7 +23,8 @@ MODULE localizer_dbcsr_factor
 
    IMPLICIT NONE
    PRIVATE
-   PUBLIC :: localizer_factor_type, localizer_factorize, localizer_factor_solve, localizer_factor_release
+   PUBLIC :: localizer_factor_type, localizer_factorize, localizer_factor_solve, &
+             localizer_factor_release
    PUBLIC :: localizer_skew_coo, localizer_dbcsr_pfaffian, localizer_coo_norm
 
    INTEGER, PARAMETER :: tile_size = 16

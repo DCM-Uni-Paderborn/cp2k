@@ -240,12 +240,13 @@ CONTAINS
 !> \param status Return status
 ! **************************************************************************************************
    SUBROUTINE dense_apply(this, OPERATOR, v, y, status)
-      CLASS(dense_operator_type), INTENT(INOUT) :: this
-      INTEGER, INTENT(IN) :: operator
-      COMPLEX(dp), INTENT(IN) :: v(:, :)
-      COMPLEX(dp), INTENT(OUT) :: y(:, :)
-      INTEGER, INTENT(OUT) :: status
-      COMPLEX(dp), POINTER :: observables(:, :, :)
+      CLASS(dense_operator_type), INTENT(INOUT)          :: this
+      INTEGER, INTENT(IN)                                :: operator
+      COMPLEX(dp), INTENT(IN)                            :: v(:, :)
+      COMPLEX(dp), INTENT(OUT)                           :: y(:, :)
+      INTEGER, INTENT(OUT)                               :: status
+
+      COMPLEX(dp), POINTER                               :: observables(:, :, :)
 
       ! Materialize the component descriptor before slicing it for external MATMUL.
       observables => this%operators
@@ -266,12 +267,13 @@ CONTAINS
 !> \param status Return status
 ! **************************************************************************************************
    SUBROUTINE dense_adjoint(this, OPERATOR, v, y, status)
-      CLASS(dense_operator_type), INTENT(INOUT) :: this
-      INTEGER, INTENT(IN) :: operator
-      COMPLEX(dp), INTENT(IN) :: v(:, :)
-      COMPLEX(dp), INTENT(OUT) :: y(:, :)
-      INTEGER, INTENT(OUT) :: status
-      COMPLEX(dp), POINTER :: observables(:, :, :)
+      CLASS(dense_operator_type), INTENT(INOUT)          :: this
+      INTEGER, INTENT(IN)                                :: operator
+      COMPLEX(dp), INTENT(IN)                            :: v(:, :)
+      COMPLEX(dp), INTENT(OUT)                           :: y(:, :)
+      INTEGER, INTENT(OUT)                               :: status
+
+      COMPLEX(dp), POINTER                               :: observables(:, :, :)
 
       observables => this%operators
       y = MATMUL(CONJG(TRANSPOSE(observables(:, :, OPERATOR))), v)

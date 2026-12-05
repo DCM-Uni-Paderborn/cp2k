@@ -43,17 +43,17 @@ MODULE qs_real_space_chern
    USE qs_localizer_torus,              ONLY: localizer_torus_operators,&
                                               torus_gaussian_window,&
                                               torus_plane_geometry
+   USE qs_wf_topology_real_space,       ONLY: finite_chern_marker,&
+                                              periodic_chern_marker
    USE spectral_localizer_dbcsr,        ONLY: localizer_ao_operators,&
                                               localizer_dbcsr_dense,&
                                               localizer_dbcsr_release,&
                                               localizer_matrix_type
-   USE qs_wf_topology_real_space,             ONLY: finite_chern_marker,&
-                                              periodic_chern_marker
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_real_space_chern'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_real_space_chern'
    PUBLIC :: qs_scf_post_real_space_chern
 CONTAINS
 ! **************************************************************************************************
@@ -63,13 +63,13 @@ CONTAINS
    SUBROUTINE qs_scf_post_real_space_chern(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_scf_post_real_space_chern'
-      CHARACTER(len=2), PARAMETER :: planes(6) = ['XY', 'YX', 'XZ', 'ZX', 'YZ', 'ZY']
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_scf_post_real_space_chern'
+      CHARACTER(LEN=2), PARAMETER :: planes(6) = ['XY', 'YX', 'XZ', 'ZX', 'YZ', 'ZY']
       INTEGER, PARAMETER :: axes(2, 6) = RESHAPE([1, 2, 2, 1, 1, 3, 3, 1, 2, 3, 3, 2], [2, 6]), &
          periodicities(6) = [use_perd_xy, use_perd_xy, use_perd_xz, use_perd_xz, use_perd_yz, &
          use_perd_yz]
 
-      CHARACTER(len=256)                                 :: error
+      CHARACTER(LEN=256)                                 :: error
       COMPLEX(dp), ALLOCATABLE                           :: c(:, :), gram(:, :), h(:, :), s(:, :), &
                                                             temporary(:, :), w(:, :), x(:, :, :)
       INTEGER                                            :: formulation, grid(3), handle, i, max_ao, &

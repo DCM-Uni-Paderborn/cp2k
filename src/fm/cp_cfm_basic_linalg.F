@@ -1086,7 +1086,7 @@ CONTAINS
       INTEGER, DIMENSION(9)                              :: desca
 #endif
 #if defined(__HAS_IEEE_EXCEPTIONS)
-      LOGICAL                                  :: halt(SIZE(IEEE_ALL))
+      LOGICAL                                            :: halt(SIZE(IEEE_ALL))
 #endif
 
       CALL timeset(routineN, handle)

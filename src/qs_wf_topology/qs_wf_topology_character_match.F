@@ -12,7 +12,7 @@
 MODULE qs_wf_topology_character_match
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp
-   USE qs_wf_topology_little_group,           ONLY: validate_factor_system
+   USE qs_wf_topology_little_group,     ONLY: validate_factor_system
 
    IMPLICIT NONE
    PRIVATE

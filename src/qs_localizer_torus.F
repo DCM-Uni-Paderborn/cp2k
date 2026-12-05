@@ -44,7 +44,8 @@ MODULE qs_localizer_torus
    IMPLICIT NONE
    PRIVATE
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_localizer_torus'
-   PUBLIC :: localizer_torus_operators, torus_translation_operators, torus_gaussian_window, torus_plane_geometry
+   PUBLIC :: localizer_torus_operators, torus_translation_operators, torus_gaussian_window, &
+             torus_plane_geometry
 CONTAINS
 
 ! **************************************************************************************************

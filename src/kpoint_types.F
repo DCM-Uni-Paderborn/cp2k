@@ -26,6 +26,7 @@ MODULE kpoint_types
                                               cp_logger_type
    USE cp_output_handling,              ONLY: cp_print_key_finished_output,&
                                               cp_print_key_unit_nr
+   USE input_constants,                 ONLY: rskp_backend_gemm
    USE input_cp2k_kpoints,              ONLY: lattice_fft_auto,&
                                               use_complex_wfn,&
                                               use_k290_kpoint_backend,&
@@ -36,7 +37,6 @@ MODULE kpoint_types
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_type,&
                                               section_vals_val_get
-   USE input_constants,                 ONLY: rskp_backend_gemm
    USE kinds,                           ONLY: default_string_length,&
                                               dp
    USE local_gemm_api,                  ONLY: local_gemm_ctxt_type
@@ -684,6 +684,7 @@ CONTAINS
 !> \param symmetry_reduction_method k-point symmetry reduction method
 !> \param gamma_centered ...
 !> \param lattice_fft   lattice FFT selection mode
+!> \param rskp_transform ...
 !> \author JGH
 ! **************************************************************************************************
    SUBROUTINE get_kpoint_info(kpoint, kp_scheme, nkp_grid, kp_shift, symmetry, verbose, &
@@ -722,8 +723,7 @@ CONTAINS
       INTEGER, OPTIONAL                                  :: symmetry_backend, &
                                                             symmetry_reduction_method
       LOGICAL, OPTIONAL                                  :: gamma_centered
-      INTEGER, OPTIONAL                                  :: lattice_fft
-      INTEGER, OPTIONAL                                  :: rskp_transform
+      INTEGER, OPTIONAL                                  :: lattice_fft, rskp_transform
 
       IF (PRESENT(kp_scheme)) kp_scheme = kpoint%kp_scheme
       IF (PRESENT(nkp_grid)) nkp_grid = kpoint%nkp_grid

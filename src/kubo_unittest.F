@@ -7,7 +7,8 @@
 MODULE kubo_test_cases
    IMPLICIT NONE
    PRIVATE
-   PUBLIC :: check_projected_current, check_bloch_current, check_hall_response, check_real_space_chern, check_gaussian_window
+   PUBLIC :: check_projected_current, check_bloch_current, check_hall_response, &
+             check_real_space_chern, check_gaussian_window
    PUBLIC :: check_periodic_chern
 CONTAINS
 

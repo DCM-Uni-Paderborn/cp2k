@@ -13,14 +13,14 @@ MODULE qs_wf_topology_compatibility_lattice
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE qs_wf_topology_atomic_signatures,      ONLY: atomic_signature_star_map,&
+   USE qs_wf_topology_atomic_signatures,ONLY: atomic_signature_star_map,&
                                               atomic_signature_type
-   USE qs_wf_topology_compatibility,          ONLY: little_group_compatibility,&
+   USE qs_wf_topology_compatibility,    ONLY: little_group_compatibility,&
                                               little_group_edge_type
-   USE qs_wf_topology_integer_lattice,        ONLY: integer_lattice_product,&
+   USE qs_wf_topology_integer_lattice,  ONLY: integer_lattice_product,&
                                               integer_lattice_quotient,&
                                               integer_quotient_type
-   USE qs_wf_topology_star_transport,         ONLY: star_operation
+   USE qs_wf_topology_star_transport,   ONLY: star_operation
 
    IMPLICIT NONE
    PRIVATE

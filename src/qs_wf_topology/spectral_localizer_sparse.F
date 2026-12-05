@@ -190,11 +190,11 @@ CONTAINS
 !> \param classification 0 inside the gap, 1 beyond a crossing, 2 unresolved, -4 solver error
 ! **************************************************************************************************
       SUBROUTINE classify_shift(shift, classification)
-      REAL(dp), INTENT(IN)                               :: shift
-      INTEGER, INTENT(OUT)                               :: classification
+         REAL(dp), INTENT(IN)                               :: shift
+         INTEGER, INTENT(OUT)                               :: classification
 
-      INTEGER                                            :: code, count, side
-      LOGICAL                                            :: unresolved
+         INTEGER                                            :: code, count, side
+         LOGICAL                                            :: unresolved
 
          unresolved = .FALSE.
          classification = 0

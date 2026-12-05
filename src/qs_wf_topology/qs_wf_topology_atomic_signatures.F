@@ -10,30 +10,30 @@
 !> \author Thomas D. Kuehne, tkuehne@cp2k.org
 ! **************************************************************************************************
 MODULE qs_wf_topology_atomic_signatures
-   USE ieee_arithmetic,                 ONLY: ieee_is_finite
-   USE kinds,                           ONLY: dp,&
-                                              int_8
-   USE mathconstants,                   ONLY: twopi
-   USE qs_wf_topology_band_representations,   ONLY: &
+   USE ieee_arithmetic,                     ONLY: ieee_is_finite
+   USE kinds,                               ONLY: dp,&
+                                                  int_8
+   USE mathconstants,                       ONLY: twopi
+   USE qs_wf_topology_band_representations, ONLY: &
         atomic_band_character_polynomial, atomic_band_characters, atomic_band_construct, &
         atomic_band_site_data, atomic_band_site_snapshot, atomic_band_type, &
         atomic_character_compare, atomic_character_polynomial_type, atomic_site_data_type
-   USE qs_wf_topology_compatibility,          ONLY: little_group_data_type
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_multiplicities,&
-                                              corepresentation_table_type,&
-                                              projective_corepresentations
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
-                                              projective_characters
-   USE qs_wf_topology_site_relations,         ONLY: site_induction_reduce,&
-                                              site_reduction_type,&
-                                              site_relation_type,&
-                                              site_specialization
-   USE qs_wf_topology_star_transport,         ONLY: star_group_construct,&
-                                              star_group_type,&
-                                              star_irrep_map
-   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities
-   USE qs_wf_topology_wyckoff,                ONLY: wyckoff_families,&
-                                              wyckoff_family_type
+   USE qs_wf_topology_compatibility,        ONLY: little_group_data_type
+   USE qs_wf_topology_corepresentations,    ONLY: corepresentation_multiplicities,&
+                                                  corepresentation_table_type,&
+                                                  projective_corepresentations
+   USE qs_wf_topology_little_group,         ONLY: little_group_factor_system,&
+                                                  projective_characters
+   USE qs_wf_topology_site_relations,       ONLY: site_induction_reduce,&
+                                                  site_reduction_type,&
+                                                  site_relation_type,&
+                                                  site_specialization
+   USE qs_wf_topology_star_transport,       ONLY: star_group_construct,&
+                                                  star_group_type,&
+                                                  star_irrep_map
+   USE qs_wf_topology_symmetry,             ONLY: character_multiplicities
+   USE qs_wf_topology_wyckoff,              ONLY: wyckoff_families,&
+                                                  wyckoff_family_type
 
    IMPLICIT NONE
    PRIVATE

@@ -373,13 +373,13 @@ CONTAINS
 !>       floating-point linear program, rounding or assumption of a unique decomposition.
 ! **************************************************************************************************
    SUBROUTINE nonnegative_integer_solve(matrix, TARGET, exists, coefficients, visited, status, max_nodes)
-      INTEGER(int_8), INTENT(IN) :: matrix(:, :), TARGET(:), max_nodes
-      LOGICAL, INTENT(OUT) :: exists
-      INTEGER(int_8), ALLOCATABLE, INTENT(OUT) :: coefficients(:)
-      INTEGER(int_8), INTENT(OUT) :: visited
-      INTEGER, INTENT(OUT) :: status
-      INTEGER(int_8), ALLOCATABLE :: suffix(:, :), trial(:), verified(:, :)
-      INTEGER :: m, n, i, j
+      INTEGER(int_8), INTENT(IN)                         :: matrix(:, :), TARGET(:), max_nodes
+      LOGICAL, INTENT(OUT)                               :: exists
+      INTEGER(int_8), ALLOCATABLE, INTENT(OUT)           :: coefficients(:)
+      INTEGER(int_8), INTENT(OUT)                        :: visited
+      INTEGER, INTENT(OUT)                               :: status
+      INTEGER(int_8), ALLOCATABLE                        :: suffix(:, :), trial(:), verified(:, :)
+      INTEGER                                            :: m, n, i, j
 
       exists = .FALSE.
       visited = 0
@@ -420,11 +420,11 @@ CONTAINS
 !> \param remainder ...
 ! **************************************************************************************************
       RECURSIVE SUBROUTINE search(column, remainder)
-      INTEGER, INTENT(IN)                                :: column
-      INTEGER(int_8), INTENT(IN)                         :: remainder(:)
+         INTEGER, INTENT(IN)                                :: column
+         INTEGER(int_8), INTENT(IN)                         :: remainder(:)
 
-      INTEGER                                            :: row
-      INTEGER(int_8)                                     :: bound, q, reduced(SIZE(remainder))
+         INTEGER                                            :: row
+         INTEGER(int_8)                                     :: bound, q, reduced(SIZE(remainder))
 
          IF (visited >= max_nodes) THEN
             status = 1

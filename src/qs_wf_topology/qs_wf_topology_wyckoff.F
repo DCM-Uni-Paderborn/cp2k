@@ -13,7 +13,7 @@ MODULE qs_wf_topology_wyckoff
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system
+   USE qs_wf_topology_little_group,     ONLY: little_group_factor_system
 
    IMPLICIT NONE
    PRIVATE

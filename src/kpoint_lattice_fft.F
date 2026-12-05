@@ -28,6 +28,7 @@ MODULE kpoint_lattice_fft
    USE mathconstants,                   ONLY: gaussi,&
                                               twopi,&
                                               z_zero
+
 !$ USE omp_lib, ONLY: omp_get_max_threads
 #include "./base/base_uses.f90"
 
@@ -117,6 +118,12 @@ MODULE kpoint_lattice_fft
 
 CONTAINS
 
+! **************************************************************************************************
+!> \brief ...
+!> \param nfft ...
+!> \param nentries ...
+!> \return ...
+! **************************************************************************************************
    INTEGER FUNCTION lattice_fft_num_threads(nfft, nentries) RESULT(nthreads)
       INTEGER, DIMENSION(3), INTENT(IN)                  :: nfft
       INTEGER, INTENT(IN)                                :: nentries
@@ -127,7 +134,6 @@ CONTAINS
       nthreads = INT(MIN(INT(nthreads, int_8), INT(MAX(1, nentries), int_8), &
                          MAX(1_int_8, 64_int_8*1024_int_8**2/(48_int_8*PRODUCT(INT(nfft, int_8))))))
    END FUNCTION lattice_fft_num_threads
-
 
 ! **************************************************************************************************
 !> \brief Test and map a uniformly shifted reciprocal grid or an explicitly allowed subset.

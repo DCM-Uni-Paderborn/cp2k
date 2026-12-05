@@ -25,7 +25,8 @@
 ! **************************************************************************************************
 MODULE qs_kpoint_operators
    USE cp_cfm_basic_linalg,             ONLY: cp_cfm_scale_and_add_fm
-   USE cp_cfm_types,                    ONLY: cp_cfm_create, cp_cfm_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_create,&
+                                              cp_cfm_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_create, dbcsr_deallocate_matrix, dbcsr_get_info, dbcsr_get_matrix_type, &
         dbcsr_get_readonly_block_p, dbcsr_init_p, dbcsr_p_type, dbcsr_scale, dbcsr_set, &
@@ -65,8 +66,10 @@ MODULE qs_kpoint_operators
                                               rskp_transform_grid_extract,&
                                               rskp_transform_grid_prepare,&
                                               rskp_transform_grid_release
-   USE kpoint_types,                    ONLY: kpoint_clear_scf_smat, kpoint_native_operator_clear, &
-                                              kpoint_native_operator_type, kpoint_env_type,&
+   USE kpoint_types,                    ONLY: kpoint_clear_scf_smat,&
+                                              kpoint_env_type,&
+                                              kpoint_native_operator_clear,&
+                                              kpoint_native_operator_type,&
                                               kpoint_type
    USE mathconstants,                   ONLY: gaussi,&
                                               twopi,&
@@ -83,7 +86,7 @@ MODULE qs_kpoint_operators
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_kpoint_operators'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_kpoint_operators'
 
    PUBLIC :: kpoint_operator_context_create, kpoint_operator_context_release
    PUBLIC :: kpoint_operator_start, kpoint_operator_finish
@@ -388,7 +391,6 @@ CONTAINS
    END SUBROUTINE native_copy
 
 ! **************************************************************************************************
-
 
 ! **************************************************************************************************
 !> \brief Transform and densify one operator using the context-owned workspaces and routing plans.
@@ -1872,9 +1874,9 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(INOUT), TARGET            :: phase(:, :)
       TYPE(cp_fm_type), INTENT(INOUT), OPTIONAL          :: fm_re, fm_im
 
-      REAL(KIND=dp), POINTER                             :: xkp(:, :)
-      LOGICAL                                            :: cached
       INTEGER                                            :: k, row
+      LOGICAL                                            :: cached
+      REAL(KIND=dp), POINTER                             :: xkp(:, :)
 
       CPASSERT(ik >= ctx%kpoints%kp_range(1))
       CPASSERT(ik <= ctx%kpoints%kp_range(2))
@@ -2568,7 +2570,7 @@ CONTAINS
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(OUT)          :: batch(:, :, :)
       REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT), TARGET   :: work(:)
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'kpoint_operator_evaluate_batch'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'kpoint_operator_evaluate_batch'
 
       INTEGER                                            :: c0, col, first, handle, igroup, j, last, &
                                                             nc, nelem, nimages, nr, r0, row, spin, &
@@ -2770,10 +2772,10 @@ CONTAINS
 !> \param cache ...
 ! **************************************************************************************************
       SUBROUTINE allocate_spin_free(cache)
-      TYPE(cp_fm_type), DIMENSION(:), POINTER            :: cache
+         TYPE(cp_fm_type), DIMENSION(:), POINTER            :: cache
 
-      INTEGER                                            :: ic
-      LOGICAL                                            :: reuse
+         INTEGER                                            :: ic
+         LOGICAL                                            :: reuse
 
          reuse = .FALSE.
          IF (ASSOCIATED(cache)) THEN
@@ -2794,12 +2796,12 @@ CONTAINS
 !> \param nrows ...
 ! **************************************************************************************************
       SUBROUTINE store_slot(rsmat, slot, nrows)
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rsmat
-      INTEGER, INTENT(IN)                                :: slot, nrows
+         TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rsmat
+         INTEGER, INTENT(IN)                                :: slot, nrows
 
-      INTEGER                                            :: fft_ready, ikp, ispin, kpmax
-      LOGICAL                                            :: prepared, ready, use_blocks, use_grid
-      TYPE(rskp_grid_type), ALLOCATABLE                  :: grids(:)
+         INTEGER                                            :: fft_ready, ikp, ispin, kpmax
+         LOGICAL                                            :: prepared, ready, use_blocks, use_grid
+         TYPE(rskp_grid_type), ALLOCATABLE                  :: grids(:)
 
          use_grid = kpoints%lattice_fft == lattice_fft_on .OR. &
                     (kpoints%lattice_fft == lattice_fft_auto .AND. SIZE(kpoints%xkp, 2) >= 27)
@@ -2872,13 +2874,13 @@ CONTAINS
 !> \param grid ...
 ! **************************************************************************************************
       SUBROUTINE store_round(rsmat, slot, ikp, ispin, grid)
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rsmat
-      INTEGER, INTENT(IN)                                :: slot, ikp, ispin
-      TYPE(rskp_grid_type), INTENT(IN), OPTIONAL         :: grid
+         TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rsmat
+         INTEGER, INTENT(IN)                                :: slot, ikp, ispin
+         TYPE(rskp_grid_type), INTENT(IN), OPTIONAL         :: grid
 
-      TYPE(cp_fm_type), DIMENSION(:), POINTER            :: cache
-      TYPE(cp_fm_type), POINTER                          :: imag
-      TYPE(kpoint_env_type), POINTER                     :: kp
+         TYPE(cp_fm_type), DIMENSION(:), POINTER            :: cache
+         TYPE(cp_fm_type), POINTER                          :: imag
+         TYPE(kpoint_env_type), POINTER                     :: kp
 
          ! A valid dummy cache is passed on inactive tail groups; get leaves it untouched.
          kp => kpoints%kp_env(MIN(ikp, SIZE(kpoints%kp_env)))%kpoint_env

@@ -62,9 +62,9 @@ MODULE qs_property_symmetry
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_scf_diagonalization,          ONLY: do_general_diag_kp
    USE qs_scf_types,                    ONLY: qs_scf_env_type
-   USE scf_control_types,               ONLY: scf_control_type
-   USE qs_wf_topology_symmetry,               ONLY: spin_rotation,&
+   USE qs_wf_topology_symmetry,         ONLY: spin_rotation,&
                                               transform_spinor_frame
+   USE scf_control_types,               ONLY: scf_control_type
 #include "base/base_uses.f90"
 
    IMPLICIT NONE
@@ -464,9 +464,9 @@ CONTAINS
       REAL(dp), POINTER                                  :: occupations(:), values(:)
       TYPE(cp_cfm_type)                                  :: ao
       TYPE(cp_cfm_type), POINTER                         :: from
-      TYPE(kpoint_operator_context_type)                 :: context
-      TYPE(cp_fm_type)                                   :: global_ao, local_ao
       TYPE(cp_fm_struct_type), POINTER                   :: global_struct, local_struct, work_struct
+      TYPE(cp_fm_type)                                   :: global_ao, local_ao
+      TYPE(kpoint_operator_context_type)                 :: context
       TYPE(cp_cfm_type), TARGET                          :: buffer, empty
       TYPE(mp_para_env_type), POINTER                    :: inter, para
 

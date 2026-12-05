@@ -10,60 +10,60 @@
 !> \author Thomas D. Kuehne, tkuehne@cp2k.org
 ! **************************************************************************************************
 MODULE qs_little_group
-   USE atomic_kind_types,               ONLY: get_atomic_kind
-   USE basis_set_types,                 ONLY: gto_basis_set_type
-   USE cell_types,                      ONLY: cell_type,&
-                                              pbc
-   USE cryssym,                         ONLY: crys_sym_gen,&
-                                              csym_type,&
-                                              release_csym_type
-   USE kinds,                           ONLY: dp,&
-                                              int_8
-   USE mathconstants,                   ONLY: twopi
-   USE message_passing,                 ONLY: mp_para_env_type
-   USE orbital_transformation_matrices, ONLY: calculate_rotmat,&
-                                              orbrotmat_type,&
-                                              release_rotmat
-   USE particle_types,                  ONLY: particle_type
-   USE qs_basis_rotation_methods,       ONLY: set_rotmat_basis
-   USE qs_environment_types,            ONLY: get_qs_env,&
-                                              qs_environment_type
-   USE qs_kind_types,                   ONLY: get_qs_kind,&
-                                              get_qs_kind_set,&
-                                              qs_kind_type
-   USE qs_wf_topology_atomic_signatures,      ONLY: atomic_signature_construct,&
-                                              atomic_signature_from_bands,&
-                                              atomic_signature_type
-   USE qs_wf_topology_band_representations,   ONLY: atomic_site_storage
-   USE qs_wf_topology_compatibility,          ONLY: little_group_compatibility,&
-                                              little_group_data_type,&
-                                              little_group_edge_type,&
-                                              little_group_storage
-   USE qs_wf_topology_compatibility_lattice,  ONLY: compatibility_lattice_construct,&
-                                              compatibility_lattice_type
-   USE qs_wf_topology_corepresentations,      ONLY: corepresentation_multiplicities,&
-                                              corepresentation_table_type,&
-                                              projective_corepresentations
-   USE qs_wf_topology_integer_lattice,        ONLY: integer_lattice_factor,&
-                                              integer_lattice_solve,&
-                                              integer_lattice_type,&
-                                              integer_quotient_class,&
-                                              nonnegative_integer_solve
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system,&
-                                              projective_characters
-   USE qs_wf_topology_reciprocal,             ONLY: reciprocal_refine,&
-                                              reciprocal_sampling,&
-                                              reciprocal_sampling_type
-   USE qs_wf_topology_star_transport,         ONLY: star_group_storage
-   USE qs_wf_topology_symmetry,               ONLY: character_multiplicities,&
-                                              check_sewing_product,&
-                                              subspace_sewing,&
-                                              transform_spinor_frame
+   USE atomic_kind_types,                    ONLY: get_atomic_kind
+   USE basis_set_types,                      ONLY: gto_basis_set_type
+   USE cell_types,                           ONLY: cell_type,&
+                                                   pbc
+   USE cryssym,                              ONLY: crys_sym_gen,&
+                                                   csym_type,&
+                                                   release_csym_type
+   USE kinds,                                ONLY: dp,&
+                                                   int_8
+   USE mathconstants,                        ONLY: twopi
+   USE message_passing,                      ONLY: mp_para_env_type
+   USE orbital_transformation_matrices,      ONLY: calculate_rotmat,&
+                                                   orbrotmat_type,&
+                                                   release_rotmat
+   USE particle_types,                       ONLY: particle_type
+   USE qs_basis_rotation_methods,            ONLY: set_rotmat_basis
+   USE qs_environment_types,                 ONLY: get_qs_env,&
+                                                   qs_environment_type
+   USE qs_kind_types,                        ONLY: get_qs_kind,&
+                                                   get_qs_kind_set,&
+                                                   qs_kind_type
+   USE qs_wf_topology_atomic_signatures,     ONLY: atomic_signature_construct,&
+                                                   atomic_signature_from_bands,&
+                                                   atomic_signature_type
+   USE qs_wf_topology_band_representations,  ONLY: atomic_site_storage
+   USE qs_wf_topology_compatibility,         ONLY: little_group_compatibility,&
+                                                   little_group_data_type,&
+                                                   little_group_edge_type,&
+                                                   little_group_storage
+   USE qs_wf_topology_compatibility_lattice, ONLY: compatibility_lattice_construct,&
+                                                   compatibility_lattice_type
+   USE qs_wf_topology_corepresentations,     ONLY: corepresentation_multiplicities,&
+                                                   corepresentation_table_type,&
+                                                   projective_corepresentations
+   USE qs_wf_topology_integer_lattice,       ONLY: integer_lattice_factor,&
+                                                   integer_lattice_solve,&
+                                                   integer_lattice_type,&
+                                                   integer_quotient_class,&
+                                                   nonnegative_integer_solve
+   USE qs_wf_topology_little_group,          ONLY: little_group_factor_system,&
+                                                   projective_characters
+   USE qs_wf_topology_reciprocal,            ONLY: reciprocal_refine,&
+                                                   reciprocal_sampling,&
+                                                   reciprocal_sampling_type
+   USE qs_wf_topology_star_transport,        ONLY: star_group_storage
+   USE qs_wf_topology_symmetry,              ONLY: character_multiplicities,&
+                                                   check_sewing_product,&
+                                                   subspace_sewing,&
+                                                   transform_spinor_frame
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_little_group'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_little_group'
    PUBLIC :: write_little_group, write_little_group_edges, write_atomic_signatures
    PUBLIC :: prepare_little_group_sampling, write_little_group_sampling, write_little_group_graph
 CONTAINS

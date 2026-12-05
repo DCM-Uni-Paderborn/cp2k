@@ -5,26 +5,26 @@
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
 PROGRAM qs_wf_topology_atomic_unittest
-   USE kinds,                           ONLY: dp,&
-                                              int_8
-   USE mathlib,                         ONLY: inv_3x3
-   USE qs_wf_topology_atomic_signatures,      ONLY: atomic_signature_construct,&
-                                              atomic_signature_decompose,&
-                                              atomic_signature_from_bands,&
-                                              atomic_signature_type
-   USE qs_wf_topology_band_representations,   ONLY: atomic_band_site_snapshot,&
-                                              atomic_band_type,&
-                                              atomic_site_data_type,&
-                                              atomic_site_storage
-   USE qs_wf_topology_compatibility,          ONLY: little_group_compatibility,&
-                                              little_group_data_type,&
-                                              little_group_edge_type
-   USE qs_wf_topology_integer_lattice,        ONLY: integer_lattice_certificate,&
-                                              integer_lattice_factor,&
-                                              integer_lattice_solve,&
-                                              integer_lattice_type,&
-                                              nonnegative_integer_solve
-   USE qs_wf_topology_little_group,           ONLY: little_group_factor_system
+   USE kinds,                               ONLY: dp,&
+                                                  int_8
+   USE mathlib,                             ONLY: inv_3x3
+   USE qs_wf_topology_atomic_signatures,    ONLY: atomic_signature_construct,&
+                                                  atomic_signature_decompose,&
+                                                  atomic_signature_from_bands,&
+                                                  atomic_signature_type
+   USE qs_wf_topology_band_representations, ONLY: atomic_band_site_snapshot,&
+                                                  atomic_band_type,&
+                                                  atomic_site_data_type,&
+                                                  atomic_site_storage
+   USE qs_wf_topology_compatibility,        ONLY: little_group_compatibility,&
+                                                  little_group_data_type,&
+                                                  little_group_edge_type
+   USE qs_wf_topology_integer_lattice,      ONLY: integer_lattice_certificate,&
+                                                  integer_lattice_factor,&
+                                                  integer_lattice_solve,&
+                                                  integer_lattice_type,&
+                                                  nonnegative_integer_solve
+   USE qs_wf_topology_little_group,         ONLY: little_group_factor_system
 
    IMPLICIT NONE
    CALL analytic_tests()

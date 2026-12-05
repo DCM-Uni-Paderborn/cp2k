@@ -1727,7 +1727,9 @@ set(CP2K_PROGS_F
     xc/skala_periodic_partition_unittest.F
     gx_ac_unittest.F)
 
-list(APPEND CP2K_SRCS_F
+list(
+  APPEND
+  CP2K_SRCS_F
   aobasis/ai_gaussian_window.F
   qs_wf_topology/localizer_dbcsr_factor.F
   qs_wf_topology/localizer_sparse_inertia.F
@@ -1751,7 +1753,11 @@ list(APPEND CP2K_SRCS_F
   qs_wf_topology/qs_wf_topology_star_transport.F
   qs_wf_topology/qs_wf_topology_wyckoff.F)
 
-list(APPEND CP2K_PROGS_F
+list(
+  APPEND
+  CP2K_PROGS_F
+  qs_wf_topology/quadratic_dbcsr_test_methods.F
+  qs_wf_topology/localizer_extended_test_cases.F
   qs_wf_topology/quadratic_pseudospectrum_dbcsr_unittest.F
   qs_wf_topology/spectral_localizer_sparse_unittest.F
   qs_wf_topology/qs_wf_topology_atomic_unittest.F

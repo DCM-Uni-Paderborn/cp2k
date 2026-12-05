@@ -10,17 +10,17 @@
 !> \author Thomas D. Kuehne, tkuehne@cp2k.org
 ! **************************************************************************************************
 MODULE qs_wf_topology_site_relations
-   USE ieee_arithmetic,                 ONLY: ieee_is_finite
-   USE kinds,                           ONLY: dp,&
-                                              int_8
-   USE qs_wf_topology_band_representations,   ONLY: atomic_band_characters,&
-                                              atomic_band_construct,&
-                                              atomic_band_site_data,&
-                                              atomic_band_type
-   USE qs_wf_topology_integer_lattice,        ONLY: integer_lattice_factor,&
-                                              integer_lattice_solve,&
-                                              integer_lattice_type
-   USE qs_wf_topology_wyckoff,                ONLY: wyckoff_family_type
+   USE ieee_arithmetic,                     ONLY: ieee_is_finite
+   USE kinds,                               ONLY: dp,&
+                                                  int_8
+   USE qs_wf_topology_band_representations, ONLY: atomic_band_characters,&
+                                                  atomic_band_construct,&
+                                                  atomic_band_site_data,&
+                                                  atomic_band_type
+   USE qs_wf_topology_integer_lattice,      ONLY: integer_lattice_factor,&
+                                                  integer_lattice_solve,&
+                                                  integer_lattice_type
+   USE qs_wf_topology_wyckoff,              ONLY: wyckoff_family_type
 
    IMPLICIT NONE
    PRIVATE

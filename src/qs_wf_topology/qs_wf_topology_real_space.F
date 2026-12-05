@@ -50,7 +50,7 @@ CONTAINS
                                                             projector(:, :)
       INTEGER                                            :: axis, i, info, n, nocc
 #if defined(__HAS_IEEE_EXCEPTIONS)
-      LOGICAL :: halt(SIZE(IEEE_ALL))
+      LOGICAL                                            :: halt(SIZE(IEEE_ALL))
 #endif
 
       marker = 0.0_dp
@@ -139,12 +139,13 @@ CONTAINS
       COMPLEX(dp), ALLOCATABLE :: applied(:, :), chol(:, :), dual(:, :), factor(:, :), &
                                   overlap(:, :), PRODUCT(:, :), projector(:, :), q(:, :, :), rhs(:, :), weighted(:, :), &
                                   work(:)
-      INTEGER                                            :: axis, branch, first, i, index, info, m, n
+      INTEGER                                            :: axis, branch, first, i, index, info, &
+                                                            m, n
       INTEGER, ALLOCATABLE                               :: pivots(:)
       REAL(dp)                                           :: sign
       REAL(dp), ALLOCATABLE                              :: rwork(:), singular(:)
 #if defined(__HAS_IEEE_EXCEPTIONS)
-      LOGICAL :: halt(SIZE(IEEE_ALL))
+      LOGICAL                                            :: halt(SIZE(IEEE_ALL))
 #endif
 
       marker = 0.0_dp

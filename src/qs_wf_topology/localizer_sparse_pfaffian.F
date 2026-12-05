@@ -98,12 +98,12 @@ CONTAINS
       REAL(dp), INTENT(OUT)                              :: residual
       INTEGER(int_8), INTENT(OUT)                        :: fill
       INTEGER, INTENT(OUT)                               :: status
-      INTEGER(int_8), INTENT(IN), OPTIONAL                :: max_memory_bytes
-      INTEGER(int_8), INTENT(OUT), OPTIONAL               :: peak_memory_bytes
-      TYPE(mp_para_env_type), POINTER, OPTIONAL           :: para_env
+      INTEGER(int_8), INTENT(IN), OPTIONAL               :: max_memory_bytes
+      INTEGER(int_8), INTENT(OUT), OPTIONAL              :: peak_memory_bytes
+      TYPE(mp_para_env_type), POINTER, OPTIONAL          :: para_env
       INTEGER(int_8)                                     :: limit, peak
 #if defined(__TACHO) && defined(__HAS_IEEE_EXCEPTIONS)
-      LOGICAL :: halt(SIZE(IEEE_ALL))
+      LOGICAL                                            :: halt(SIZE(IEEE_ALL))
 #endif
 
       sign = 0
@@ -160,27 +160,29 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE sparse_z2_evaluate(order, rows, cols, a, b, para_env, tolerance, metric_ratio, gap, &
                                  invariant, residual, fill, status, max_memory_bytes, peak_memory_bytes, use_native)
-      INTEGER, INTENT(IN) :: order
-      INTEGER, CONTIGUOUS, INTENT(IN) :: rows(:), cols(:)
-      REAL(dp), CONTIGUOUS, INTENT(IN) :: a(:), b(:)
-      REAL(dp), INTENT(IN) :: tolerance, metric_ratio, gap
-      TYPE(mp_para_env_type), POINTER :: para_env
-      INTEGER, INTENT(OUT) :: invariant, status
-      REAL(dp), INTENT(OUT) :: residual
-      INTEGER(int_8), INTENT(OUT) :: fill
-      INTEGER(int_8), INTENT(IN), OPTIONAL :: max_memory_bytes
-      INTEGER(int_8), INTENT(OUT), OPTIONAL :: peak_memory_bytes
-      LOGICAL, INTENT(IN), OPTIONAL :: use_native
-      INTEGER(int_8) :: limit, peak
-      LOGICAL :: native
-      INTEGER :: selection(2)
+      INTEGER, INTENT(IN)                                :: order
+      INTEGER, CONTIGUOUS, INTENT(IN)                    :: rows(:), cols(:)
+      REAL(dp), CONTIGUOUS, INTENT(IN)                   :: a(:), b(:)
+      REAL(dp), INTENT(IN)                               :: tolerance, metric_ratio, gap
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(OUT)                               :: invariant, status
+      REAL(dp), INTENT(OUT)                              :: residual
+      INTEGER(int_8), INTENT(OUT)                        :: fill
+      INTEGER(int_8), INTENT(IN), OPTIONAL               :: max_memory_bytes
+      INTEGER(int_8), INTENT(OUT), OPTIONAL              :: peak_memory_bytes
+      LOGICAL, INTENT(IN), OPTIONAL                      :: use_native
+      INTEGER(int_8)                                     :: limit, peak
+      LOGICAL                                            :: native
+      INTEGER                                            :: selection(2)
 #if defined(__TACHO)
-      INTEGER :: allocation_status, i, invalid, size_global
-      INTEGER(int_8) :: limit_max, limit_min, total
-      INTEGER, ALLOCATABLE :: counts(:), offsets(:), global_rows(:), global_cols(:)
-      REAL(dp), ALLOCATABLE :: global_a(:), global_b(:)
+      INTEGER                                            :: allocation_status, i, invalid, &
+                                                            size_global
+      INTEGER(int_8)                                     :: limit_max, limit_min, total
+      INTEGER, ALLOCATABLE                               :: counts(:), offsets(:), global_rows(:), &
+                                                            global_cols(:)
+      REAL(dp), ALLOCATABLE                              :: global_a(:), global_b(:)
 #if defined(__HAS_IEEE_EXCEPTIONS)
-      LOGICAL :: halt(SIZE(IEEE_ALL))
+      LOGICAL                                            :: halt(SIZE(IEEE_ALL))
 #endif
 #endif
 
@@ -302,19 +304,25 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE native_z2_evaluate(order, rows, cols, a, b, para_env, tolerance, metric_ratio, gap, &
                                  invariant, residual, fill, status, limit, peak)
-      INTEGER, INTENT(IN) :: order, rows(:), cols(:)
-      REAL(dp), INTENT(IN) :: a(:), b(:), tolerance, metric_ratio, gap
-      TYPE(mp_para_env_type), POINTER :: para_env
-      INTEGER, INTENT(OUT) :: invariant, status
-      REAL(dp), INTENT(OUT) :: residual
-      INTEGER(int_8), INTENT(OUT) :: fill, peak
-      INTEGER(int_8), INTENT(IN) :: limit
-      INTEGER :: dimensions(2), i, invalid, k, n, pf, quarter
-      INTEGER(int_8) :: limits(2), current_peak
-      INTEGER, ALLOCATABLE :: tr_rows(:), tr_cols(:), defect_rows(:), defect_cols(:)
-      REAL(dp) :: a_scale, b_scale, error_a, error_b, metric_min, norm_a, norm_b, ranges(4, 2), symmetric_error
-      REAL(dp), ALLOCATABLE :: real_a(:), imag_a(:), real_b(:), imag_b(:), bnorm(:), defect_values(:)
-      COMPLEX(dp) :: av, bv
+      INTEGER, INTENT(IN)                                :: order, rows(:), cols(:)
+      REAL(dp), INTENT(IN)                               :: a(:), b(:), tolerance, metric_ratio, &
+                                                            gap
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(OUT)                               :: invariant, status
+      REAL(dp), INTENT(OUT)                              :: residual
+      INTEGER(int_8), INTENT(OUT)                        :: fill, peak
+      INTEGER(int_8), INTENT(IN)                         :: limit
+      INTEGER                                            :: dimensions(2), i, invalid, k, n, pf, &
+                                                            quarter
+      INTEGER(int_8)                                     :: limits(2), current_peak
+      INTEGER, ALLOCATABLE                               :: tr_rows(:), tr_cols(:), &
+                                                            defect_rows(:), defect_cols(:)
+      REAL(dp)                                           :: a_scale, b_scale, error_a, error_b, &
+                                                            metric_min, norm_a, norm_b, &
+                                                            ranges(4, 2), symmetric_error
+      REAL(dp), ALLOCATABLE                              :: real_a(:), imag_a(:), real_b(:), &
+                                                            imag_b(:), bnorm(:), defect_values(:)
+      COMPLEX(dp)                                        :: av, bv
 
       invariant = 0
       residual = 0.0_dp
@@ -431,12 +439,12 @@ CONTAINS
 !> \param b_value Normalized complex metric entry
 ! **************************************************************************************************
       SUBROUTINE transform_entry(row, col, a_value, b_value)
-      INTEGER, INTENT(IN)                                :: row, col
-      COMPLEX(dp), INTENT(IN)                            :: a_value, b_value
+         INTEGER, INTENT(IN)                                :: row, col
+         COMPLEX(dp), INTENT(IN)                            :: a_value, b_value
 
-      COMPLEX(dp)                                        :: factors(4), va, vb
-      INTEGER                                            :: index, partner_col, partner_row
-      REAL(dp)                                           :: sign_col, sign_row
+         COMPLEX(dp)                                        :: factors(4), va, vb
+         INTEGER                                            :: index, partner_col, partner_row
+         REAL(dp)                                           :: sign_col, sign_row
 
          IF (ABS(a_value) == 0.0_dp .AND. ABS(b_value) == 0.0_dp) RETURN
          partner_row = (3 - (row - 1)/quarter)*quarter + MOD(row - 1, quarter) + 1

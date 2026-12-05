@@ -179,14 +179,14 @@ CONTAINS
 !> \param status 0 success, 1 singular, -4 numerical failure, -5 backend unavailable
 ! **************************************************************************************************
    SUBROUTINE sparse_inertia_count(state, values, para_env, negative, status)
-      TYPE(sparse_inertia_type), INTENT(INOUT) :: state
-      REAL(KIND=dp), INTENT(IN) :: values(:)
-      TYPE(mp_para_env_type), POINTER :: para_env
-      INTEGER, INTENT(OUT) :: negative, status
-      INTEGER :: invalid
+      TYPE(sparse_inertia_type), INTENT(INOUT)           :: state
+      REAL(KIND=dp), INTENT(IN)                          :: values(:)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(OUT)                               :: negative, status
+      INTEGER                                            :: invalid
 #if defined(__MUMPS)
-      INTEGER :: entries, attempt, i
-      INTEGER, ALLOCATABLE :: row_support(:)
+      INTEGER                                            :: entries, attempt, i
+      INTEGER, ALLOCATABLE                               :: row_support(:)
 #endif
 
       negative = 0
@@ -353,13 +353,13 @@ CONTAINS
 !> \param status 0 success, -4 failure, -5 unavailable
 ! **************************************************************************************************
    SUBROUTINE sparse_metric_solve(state, rhs, para_env, status)
-      TYPE(sparse_inertia_type), INTENT(INOUT) :: state
-      REAL(dp), CONTIGUOUS, INTENT(INOUT) :: rhs(:, :)
-      TYPE(mp_para_env_type), POINTER :: para_env
-      INTEGER, INTENT(OUT) :: status
-      INTEGER :: invalid
+      TYPE(sparse_inertia_type), INTENT(INOUT)           :: state
+      REAL(dp), CONTIGUOUS, INTENT(INOUT)                :: rhs(:, :)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(OUT)                               :: status
+      INTEGER                                            :: invalid
 #if defined(__MUMPS)
-      INTEGER :: count
+      INTEGER                                            :: count
 #endif
 
       invalid = 0
