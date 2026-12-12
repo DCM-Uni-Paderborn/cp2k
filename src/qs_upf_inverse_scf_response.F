@@ -68,6 +68,7 @@ MODULE qs_upf_inverse_scf_response
    USE skala_gpw_functional,            ONLY: native_skala_gapw_atom_composite_requested,&
                                               native_skala_gapw_composite_reference,&
                                               native_skala_spin_floors,&
+                                              native_skala_uses_atom_composite_grid,&
                                               skala_gpw_eval,&
                                               xc_section_uses_native_skala_evaluator
    USE xc_derivatives,                  ONLY: xc_functionals_get_needs,&
@@ -194,9 +195,9 @@ CONTAINS
                                                             exchange(:, :, :, :), &
                                                             hartree(:, :, :), paw(:, :, :, :)
       INTEGER                                            :: n, nk, ns, selected, spin
-      LOGICAL                                            :: atomic_xc, do_hfx, fine, model, &
-                                                            rho_valid, tangent, tau_g_valid, &
-                                                            tau_valid, use_tau, valid
+      LOGICAL                                            :: atomic_xc, do_hfx, fine, grid_model, &
+                                                            model, rho_valid, tangent, &
+                                                            tau_g_valid, tau_valid, use_tau, valid
       REAL(dp)                                           :: energies(3), energy, virial(3, 3)
       REAL(dp), ALLOCATABLE                              :: kweights(:)
       TYPE(admm_type), POINTER                           :: admm
@@ -384,7 +385,9 @@ CONTAINS
          CALL pw_transfer(direction(spin), direction_g(spin))
       END DO
       NULLIFY (first_rho, first_tau, response_rho, response_tau)
-      IF (model) THEN
+      grid_model = model
+      IF (atomic_xc .AND. model) grid_model = .NOT. native_skala_uses_atom_composite_grid(xc)
+      IF (grid_model) THEN
          response_constraints => constraints
          ! Keep the selected KS covector. Only the electronic kernel uses the default
          ! clamp branch between the caller's two physical tangent projections.
@@ -393,7 +396,7 @@ CONTAINS
                              particles, cell, .FALSE., virial, density_constraints=response_constraints, &
                              rho_direction=direction, rho_direction_g=direction_g, tau_direction=kinetic_direction, &
                              vxc_rho_response=response_rho, vxc_tau_response=response_tau)
-      ELSE
+      ELSE IF (.NOT. model) THEN
          CALL qs_upf_inverse_xc_grid_kernel(xc, density, density_g, kinetic, direction, direction_g, kinetic_direction, &
                                             weights, pool, response_rho, response_tau)
       END IF
@@ -407,10 +410,12 @@ CONTAINS
             combined_tau(spin)%array = 0.0_dp
          END DO
       END IF
-      DO spin = 1, ns
-         combined_rho(spin)%array = combined_rho(spin)%array + response_rho(spin)%array
-         combined_tau(spin)%array = combined_tau(spin)%array + response_tau(spin)%array
-      END DO
+      IF (ASSOCIATED(response_rho)) THEN
+         DO spin = 1, ns
+            combined_rho(spin)%array = combined_rho(spin)%array + response_rho(spin)%array
+            combined_tau(spin)%array = combined_tau(spin)%array + response_tau(spin)%array
+         END DO
+      END IF
       IF (.NOT. state%gaussian_background .AND. .NOT. fine) THEN
          ! The XC and Hartree responses use the same native density map.
          ! Add their covectors before applying its linear AO transpose.
@@ -472,12 +477,14 @@ CONTAINS
          END IF
       END IF
       DO spin = 1, ns
-         IF (model) THEN
+         IF (grid_model) THEN
             CALL pool%give_back_pw(first_rho(spin))
             CALL pool%give_back_pw(first_tau(spin))
          END IF
-         CALL pool%give_back_pw(response_rho(spin))
-         CALL pool%give_back_pw(response_tau(spin))
+         IF (ASSOCIATED(response_rho)) THEN
+            CALL pool%give_back_pw(response_rho(spin))
+            CALL pool%give_back_pw(response_tau(spin))
+         END IF
          CALL density(spin)%release()
          CALL density_g(spin)%release()
          CALL kinetic(spin)%release()
@@ -488,8 +495,9 @@ CONTAINS
          CALL combined_tau(spin)%release()
       END DO
       IF (do_hfx) operators_direction(:, :, :, :) = operators_direction + exchange
-      IF (model) DEALLOCATE (first_rho, first_tau)
-      DEALLOCATE (response_rho, response_tau, density, density_g, kinetic, &
+      IF (grid_model) DEALLOCATE (first_rho, first_tau)
+      IF (ASSOCIATED(response_rho)) DEALLOCATE (response_rho, response_tau)
+      DEALLOCATE (density, density_g, kinetic, &
                   direction, direction_g, kinetic_direction)
       IF (fine .AND. ASSOCIATED(native_weights)) CALL transferred_weights%release()
       CALL work_g%release()

@@ -55,7 +55,8 @@ MODULE qs_upf_inverse_xc
         skala_density_constraints_matches, skala_density_constraints_type, &
         skala_density_jumps_active, skala_density_samples_active, skala_density_samples_only, &
         skala_density_samples_put
-   USE skala_gpw_functional,            ONLY: skala_gapw_atom_composite_energy,&
+   USE skala_gpw_functional,            ONLY: native_skala_uses_atom_composite_grid,&
+                                              skala_gapw_atom_composite_energy,&
                                               xc_section_uses_native_skala_evaluator
    USE upf_inverse,                     ONLY: upf_inverse_kinetic_type
    USE upf_inverse_precision,           ONLY: upf_inverse_orbital_expectation
@@ -844,7 +845,7 @@ CONTAINS
    END SUBROUTINE integrate_xc_fields
 
 ! **************************************************************************************************
-!> \brief Difference of complete Skala functionals on the same finite atom quadrature.
+!> \brief Evaluate the complete Skala energy on the atomic grid, subtracting the background only for COMMON_GRID.
 !>        Descriptor adjoints include integration weights. The radial base weights are fixed
 !>        under geometry changes. Point, partition-weight and atom-coordinate responses remain.
 !> \param xc_section ...
@@ -857,7 +858,7 @@ CONTAINS
 !> \param weights ...
 !> \param atom_grid Complete local atom blocks, including fixed radial base weights.
 !> \param positions All original-coordinate atomic positions.
-!> \param energy Globally reduced difference of the two complete functional evaluations.
+!> \param energy Globally reduced atomic energy contribution.
 !> \param density_constraints ...
 !> \param just_energy Evaluate the original energy without AO or background derivative assembly.
 !> \param field_response Optional exact primitive direction and resulting signed covector responses.
@@ -995,6 +996,28 @@ CONTAINS
             gradient_direction(:, :, spin) = scale*background_gradient_direction(:, :, MIN(spin, ns))
             tau_direction(:, spin) = scale*background_tau_direction(:, MIN(spin, ns))
          END DO
+      END IF
+      ! ATOM_COMPOSITE evaluates the model once on the physical fields. Only COMMON_GRID
+      ! adds a smooth-grid energy and therefore needs the matching background subtraction.
+      IF (native_skala_uses_atom_composite_grid(xc_section)) THEN
+         state%weighted_adjoint = .TRUE.
+         state%energy_density = 0.0_dp
+         state%background_vdensity = 0.0_dp
+         state%background_vgradient = 0.0_dp
+         state%background_vtau = 0.0_dp
+         IF (PRESENT(field_response)) THEN
+            field_response%background_vdensity = 0.0_dp
+            field_response%background_vgradient = 0.0_dp
+            field_response%background_vtau = 0.0_dp
+         END IF
+         IF (just_energy) RETURN
+         CALL MOVE_ALLOC(point_derivative, state%point_derivative)
+         CALL MOVE_ALLOC(weight_derivative, state%weight_derivative)
+         ALLOCATE (state%atom_derivative(3, SIZE(positions, 2)), SOURCE=0.0_dp)
+         DO atom = 1, SIZE(local_atoms)
+            state%atom_derivative(:, local_atoms(atom)) = atom_derivative(:, atom)
+         END DO
+         RETURN
       END IF
       DO spin = 1, 2
          density(:, spin) = scale*background_density(:, MIN(spin, ns))

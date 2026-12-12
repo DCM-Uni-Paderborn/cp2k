@@ -70,6 +70,7 @@ MODULE qs_vxc
    USE skala_gpw_functional,            ONLY: get_skala_native_section,&
                                               native_skala_gapw_composite_direct_ao,&
                                               native_skala_gapw_composite_reference,&
+                                              native_skala_uses_atom_composite_grid,&
                                               skala_gpw_eval,&
                                               skala_gpw_weight_derivative,&
                                               xc_section_uses_native_skala_evaluator
@@ -300,6 +301,11 @@ CONTAINS
       defer_native_skala_to_atom_composite = .FALSE.
       IF (PRESENT(native_skala_defer_to_atom_composite)) THEN
          defer_native_skala_to_atom_composite = native_skala_defer_to_atom_composite
+      END IF
+      IF (inverse_active .AND. native_skala_grid) THEN
+         IF (dft_control%qs_control%gapw .OR. dft_control%qs_control%gapw_xc .OR. inverse_composite) THEN
+            defer_native_skala_to_atom_composite = native_skala_uses_atom_composite_grid(xc_section)
+         END IF
       END IF
       CPASSERT(.NOT. defer_native_skala_to_atom_composite .OR. native_skala_grid)
       native_gapw_composite_reference = native_skala_grid .AND. &
@@ -692,6 +698,7 @@ CONTAINS
          ! we get back the right my_vxc_rho and my_vxc_tau as required
          !
          IF (defer_native_skala_to_atom_composite) THEN
+            IF (PRESENT(native_skala_atom_force)) native_skala_atom_force = 0.0_dp
             ! The atom-centered composite path supplies the complete SKALA energy and
             ! VXC below qs_vxc_create. Keep only storage for that VXC (and any additive
             ! nonlocal-dispersion potential) instead of evaluating the smooth grid here.
@@ -735,7 +742,7 @@ CONTAINS
                                   project_density_potential=.NOT. inverse_active)
          END IF
 
-         IF (PRESENT(upf_weight_potential) .AND. ASSOCIATED(weights_use)) THEN
+         IF (PRESENT(upf_weight_potential) .AND. ASSOCIATED(weights_use) .AND. .NOT. defer_native_skala_to_atom_composite) THEN
             BLOCK
                TYPE(pw_r3d_rs_type) :: weight_covector
                TYPE(pw_c1d_gs_type) :: covector_g, folded_g
