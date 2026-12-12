@@ -86,7 +86,7 @@ CONTAINS
 !> \param store_fields Override the bounded default cache for dense reference or streamed evaluation.
 !> \param basis_type Native basis role, ORB by default.
 !> \param center_rotations Fixed reference group for the full GAPW atom integrals.
-!> \param refine Use moving atomic quadrature for the compact orbital terms at Gamma.
+!> \param refine Use moving atomic quadrature for the compact orbital terms.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_grid_prepare(ks_env, grid, images, reduced_k, frame, info, atom_local, direct, store_fields, &
                                           basis_type, center_rotations, refine)
@@ -420,7 +420,9 @@ CONTAINS
       IF (ALLOCATED(frame%orbital_weights)) npoint = SIZE(frame%orbital_weights)
       IF (npoint == 0 .OR. 32_int_8*nao*npoint > max_point_field_bytes) RETURN
       block = MIN(npoint, qs_upf_inverse_block_size(frame%ao))
-      ALLOCATE (soft(block, nao), gradient(block, nao, 3), STAT=status)
+      ALLOCATE (soft(block, nao), STAT=status)
+      IF (status /= 0) RETURN
+      ALLOCATE (gradient(block, nao, 3), STAT=status)
       IF (status /= 0) RETURN
       ALLOCATE (frame%gamma_fields(npoint, nao, 4), STAT=status)
       IF (status /= 0) RETURN
