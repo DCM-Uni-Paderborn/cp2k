@@ -103,6 +103,7 @@ MODULE qs_upf_inverse_scf
    USE qs_uspp_types,                   ONLY: qs_uspp_init,&
                                               qs_uspp_release,&
                                               qs_uspp_type
+   USE skala_model_selection,           ONLY: xc_section_uses_native_skala_grid
    USE upf_inverse,                     ONLY: upf_inverse_fields_init,&
                                               upf_inverse_kinetic_init
    USE upf_local_integrals,             ONLY: upf_local_fourier,&
@@ -191,9 +192,6 @@ CONTAINS
       CPASSERT(ASSOCIATED(uspp) .AND. ASSOCIATED(grid))
       IF (.NOT. (control%qs_control%gpw .OR. control%qs_control%gapw_xc .OR. control%qs_control%gapw)) THEN
          CPABORT("Scalar UPF SCF requires GPW, GAPW_XC or GAPW")
-      END IF
-      IF ((control%qs_control%gapw_xc .OR. control%qs_control%gapw) .AND. control%use_model_backend) THEN
-         CPABORT("Atom-centered UPF XC requires the native grid evaluator")
       END IF
       IF (control%drho_by_collocation) THEN
          CPABORT("Inverse SCF needs spectral XC gradients")
@@ -368,7 +366,8 @@ CONTAINS
          END DO
          CALL qs_upf_inverse_paw_evaluate(state%paw, state%bloch%frames, state%paw_density, state%bloch%weights, &
                                           functional, density_cutoff, gradient_cutoff, energies, &
-                                          state%paw_operator, state%paw_potential)
+                                          state%paw_operator, state%paw_potential, &
+                                          semilocal_xc=.NOT. xc_section_uses_native_skala_grid(xc_section))
       ELSE
          DO spin = 1, ns
             CALL qs_upf_inverse_matrix_gather(state%frame%ao, density(spin, 1)%matrix, gamma)
@@ -376,7 +375,8 @@ CONTAINS
          END DO
          CALL qs_upf_inverse_paw_evaluate(state%paw, [state%frame], state%paw_density, [1.0_dp], &
                                           functional, density_cutoff, gradient_cutoff, energies, &
-                                          state%paw_operator, state%paw_potential)
+                                          state%paw_operator, state%paw_potential, &
+                                          semilocal_xc=.NOT. xc_section_uses_native_skala_grid(xc_section))
       END IF
       state%paw_density_evaluation = state%density_evaluations
    END SUBROUTINE qs_upf_inverse_scf_paw_evaluate
