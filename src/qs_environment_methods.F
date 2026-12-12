@@ -107,19 +107,23 @@ CONTAINS
 !> \param qs_env Initialized Quickstep environment
 !> \param grids Grid dimensions and cutoff shapes, unallocated without a physical UPF kind
 !> \param rotations Angular reference group used by the original UPF quadratures
+!> \param cartesian_half_turns Restrict learned XC to the supported spatial subgroup.
 ! **************************************************************************************************
-   SUBROUTINE qs_env_symmetry_grids(qs_env, grids, rotations)
+   SUBROUTINE qs_env_symmetry_grids(qs_env, grids, rotations, cartesian_half_turns)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(crys_sym_grid_type), ALLOCATABLE, INTENT(OUT) :: grids(:)
-      REAL(dp), ALLOCATABLE, INTENT(OUT)                  :: rotations(:, :, :)
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: rotations(:, :, :)
+      LOGICAL, INTENT(INOUT)                             :: cartesian_half_turns
 
       INTEGER                                            :: kind, level, ngrid
-      LOGICAL                                            :: has_paw, has_upf, has_uspp, interpolate_xc
+      LOGICAL                                            :: has_paw, has_upf, has_uspp, &
+                                                            interpolate_xc
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dft_control_type), POINTER                    :: control
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_grid_type), POINTER                        :: grid
       TYPE(qs_kind_type), POINTER                        :: kinds(:)
+      TYPE(section_vals_type), POINTER                   :: xc_section
 
       CALL get_qs_env(qs_env, qs_kind_set=kinds, pw_env=pw_env, cell=cell, dft_control=control)
       has_upf = .FALSE.
@@ -134,6 +138,10 @@ CONTAINS
          has_paw = has_paw .OR. kinds(kind)%sgp_potential%upf_data%is_paw
       END DO
       IF (.NOT. has_upf) RETURN
+      ! Select the supported subgroup before constructing the irreducible mesh.
+      ! Keep any stricter user selection and validate the resulting operations as usual.
+      xc_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC")
+      IF (xc_section_uses_gauxc_model(xc_section)) cartesian_half_turns = .TRUE.
       ! The atomic XC background is sampled with a separable stencil on the native grid.
       interpolate_xc = ((has_uspp .OR. has_paw) .AND. (control%qs_control%gapw .OR. control%qs_control%gapw_xc)) .OR. &
                        (has_paw .AND. control%use_gauxc)
