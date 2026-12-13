@@ -185,6 +185,12 @@ CONTAINS
       rtbse_env%sim_time = REAL(rtbse_env%sim_start, dp)*rtbse_env%sim_dt
       ! Output 0 time moments and field
       IF (.NOT. rtbse_env%restart_extracted) THEN
+         ! the trace's first row precedes the time loop's first make_field; print_ft tests and subtracts it
+         IF (rtbse_env%dft_control%apply_efield_field) THEN
+            CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_start, rtbse_env%sim_time)
+         ELSE
+            rtbse_env%field(:) = 0.0_dp
+         END IF
          CALL output_field(rtbse_env, append_opt=.FALSE.)
          CALL output_moments(rtbse_env, rtbse_env%rho)
       END IF
@@ -1299,13 +1305,15 @@ CONTAINS
       CALL dbcsr_create(metric_dbcsr(1), name="RI_metric_dbcsr", template=bs_env%mat_RI_RI%matrix)
 
       ! Calculate full coulomb RI basis elements - V _ (PQ) matrix
+      ! both 2c builds unregularized: bs_env%regularization_RI is set for GW's own use of the metric,
+      ! while the metric here is inverted plainly
       NULLIFY (nl_2c)
       CALL build_2c_neighbor_lists(nl_2c, bs_env%basis_set_RI, bs_env%basis_set_RI, &
                                    coulomb_op, "Coulomb_neighbor_2c_list", rtbse_env%qs_env, &
                                    sym_ij=.FALSE., molecular=.TRUE.)
       CALL build_2c_integrals(V_dbcsr_a, bs_env%eps_filter, rtbse_env%qs_env, nl_2c, &
                               bs_env%basis_set_RI, bs_env%basis_set_RI, coulomb_op, &
-                              do_kpoints=.FALSE., regularization_RI=bs_env%regularization_RI)
+                              do_kpoints=.FALSE., regularization_RI=0.0_dp)
       ! Calculate the RI metric elements
       ! nl_2c is automatically rewritten (even reallocated) in this routine
       CALL build_2c_neighbor_lists(nl_2c, bs_env%basis_set_RI, bs_env%basis_set_RI, &
@@ -1313,7 +1321,7 @@ CONTAINS
                                    sym_ij=.FALSE., molecular=.TRUE.)
       CALL build_2c_integrals(metric_dbcsr, bs_env%eps_filter, rtbse_env%qs_env, nl_2c, &
                               bs_env%basis_set_RI, bs_env%basis_set_RI, bs_env%ri_metric, &
-                              do_kpoints=.FALSE., regularization_RI=bs_env%regularization_RI)
+                              do_kpoints=.FALSE., regularization_RI=0.0_dp)
       ! nl_2c no longer needed
       CALL release_neighbor_list_sets(nl_2c)
       CALL cp_fm_create(metric_fm, bs_env%fm_RI_RI%matrix_struct)

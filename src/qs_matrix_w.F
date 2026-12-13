@@ -54,7 +54,8 @@ MODULE qs_matrix_w
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
-   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_weighted_images
    USE scf_control_types,               ONLY: scf_control_type
 #include "./base/base_uses.f90"
 
@@ -107,6 +108,7 @@ CONTAINS
 
          IF (do_kpoints) THEN
             BLOCK
+               LOGICAL :: project_hamiltonian
                TYPE(cp_fm_type), DIMENSION(2)                   :: fmwork
                TYPE(cp_fm_struct_type), POINTER                   :: ao_ao_fmstruct
                TYPE(cp_fm_type), POINTER                          :: mo_coeff
@@ -134,8 +136,13 @@ CONTAINS
                END DO
                CALL cp_fm_struct_release(ao_ao_fmstruct)
 
-               ! energy weighted density matrices in k-space
-               IF (scf_control%use_ot) THEN
+               ! A DIIS Hamiltonian can give a stationary density but shifted eigenvalues.
+               ! Use the physical Hamiltonian in the occupied space for the overlap derivative.
+               project_hamiltonian = scf_control%use_ot
+               IF (ASSOCIATED(kpoints%scf_diis_buffer)) THEN
+                  project_hamiltonian = project_hamiltonian .OR. kpoints%scf_diis_buffer%extrapolated
+               END IF
+               IF (project_hamiltonian) THEN
                   IF (ALLOCATED(kpoints%hubbard_v)) CALL plus_u(qs_env, matrix_h=matrix_ks_kp)
                   CALL kpoint_ot_energy_weighted_matrices(kpoints, matrix_ks_kp, fmwork(1))
                ELSE
@@ -148,9 +155,13 @@ CONTAINS
                      CALL plus_u(qs_env, matrix_w=matrix_w_kp)
                   END IF
                END IF
-               ! energy weighted density matrices in real space
-               CALL kpoint_density_transform(kpoints, matrix_w_kp, .TRUE., &
-                                             matrix_s_kp(1, 1)%matrix, sab_nl, fmwork)
+               ! Energy-weighted density matrices in real space.
+               IF (qs_upf_inverse_scf_active(qs_env%ks_env)) THEN
+                  CALL qs_upf_inverse_scf_weighted_images(qs_env%ks_env, matrix_w_kp)
+               ELSE
+                  CALL kpoint_density_transform(kpoints, matrix_w_kp, .TRUE., &
+                                                matrix_s_kp(1, 1)%matrix, sab_nl, fmwork)
+               END IF
 
                DO is = 1, SIZE(fmwork)
                   CALL cp_fm_release(fmwork(is))
