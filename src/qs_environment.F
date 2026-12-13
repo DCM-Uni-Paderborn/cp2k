@@ -154,7 +154,8 @@ MODULE qs_environment
                                               qs_write_dispersion
    USE qs_energy_types,                 ONLY: allocate_qs_energy,&
                                               qs_energy_type
-   USE qs_environment_methods,          ONLY: qs_env_setup
+   USE qs_environment_methods,          ONLY: qs_env_setup,&
+                                              qs_env_symmetry_grids
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type,&
                                               set_qs_env
@@ -213,7 +214,7 @@ MODULE qs_environment
                                               se_taper_type
    USE semi_empirical_utils,            ONLY: se_cutoff_compatible
    USE skala_model_selection,           ONLY: xc_section_uses_native_skala_grid,&
-                                              xc_section_uses_skala_model
+                                              xc_section_uses_skala_checkpoint
    USE tblite_interface,                ONLY: tb_get_basis,&
                                               tb_init_geometry,&
                                               tb_init_wf,&
@@ -323,7 +324,7 @@ CONTAINS
       IF (option == xc_vdw_fun_nonloc) THEN
          CALL cp_abort(__LOCATION__, "GAPW low spin ROKS does not support nonlocal vdW functionals.")
       END IF
-      IF (dft_control%use_gauxc) THEN
+      IF (dft_control%use_model_backend) THEN
          IF (xc_section_uses_native_skala_grid(xc_section)) THEN
             CALL cp_abort(__LOCATION__, &
                           "GAPW low spin ROKS requires the molecular GauXC grid, not native Skala grids.")
@@ -354,11 +355,12 @@ CONTAINS
 !> \param silent ...
 !> \param multip ...
 !> \param charge ...
+!> \param blacs_env_ext ...
 !> \author Creation (22.05.2000,MK)
 ! **************************************************************************************************
    SUBROUTINE qs_init(qs_env, para_env, root_section, globenv, cp_subsys, kpoint_env, &
                       qmmm, qmmm_env_qm, force_env_section, subsys_section, &
-                      use_motion_section, silent, multip, charge)
+                      use_motion_section, silent, multip, charge, blacs_env_ext)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -372,17 +374,20 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: use_motion_section
       LOGICAL, INTENT(IN), OPTIONAL                      :: silent
       INTEGER, INTENT(IN), OPTIONAL                      :: multip, charge
+      TYPE(cp_blacs_env_type), OPTIONAL, POINTER         :: blacs_env_ext
 
       CHARACTER(LEN=default_string_length)               :: basis_type
       INTEGER                                            :: ikind, method_id, nelectron_total, &
-                                                            nkind, nkp_grid(3), tddfpt_kernel
+                                                            nkind, tddfpt_kernel
+      INTEGER, ALLOCATABLE                               :: nkp_grid(:)
       LOGICAL :: dftb_kpoint_sym_restricted, do_active_space, do_admm_rpa, do_bse, do_debug_fdiff, &
          do_debug_forces, do_debug_stress_tensor, do_dftb_scc, do_dftb_scc_high_l, do_ec_hfx, &
-         do_et, do_exx, do_gw, do_hfx, do_kpoints, do_linear_response, do_mp2, do_ri_mp2, &
-         do_ri_rpa, do_ri_sos_mp2, do_tddfpt, do_tddfpt_unsupported_kpoints, do_wfc_low_scaling, &
-         do_wfc_low_scaling_kpoints, do_xtb_tblite, final_kpoint_reinit, is_identical, is_semi, &
-         kpoint_explicit, kpoint_verbose, mp2_present, my_qmmm, ot_energies, owned_kpoints, &
-         qmmm_decoupl, same_except_frac, use_real_wfn, use_ref_cell
+         do_et, do_exx, do_gw, do_hfx, do_kpoints, do_linear_response, do_mp2, do_ri_hfx, &
+         do_ri_mp2, do_ri_rpa, do_ri_sos_mp2, do_tddfpt, do_tddfpt_unsupported_kpoints, &
+         do_wfc_low_scaling, do_wfc_low_scaling_kpoints, do_xtb_tblite, final_kpoint_reinit, &
+         is_identical, is_semi, kpoint_explicit, kpoint_verbose, mp2_present, my_qmmm, &
+         ot_energies, owned_kpoints, qmmm_decoupl, same_except_frac, slab_hfx, use_real_wfn, &
+         use_ref_cell
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rtmat
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: my_cell, my_cell_ref
@@ -466,14 +471,18 @@ CONTAINS
                          particle_set=particle_set)
 
       CALL set_ks_env(ks_env, para_env=para_env)
-      IF (PRESENT(globenv)) THEN
-         CALL cp_blacs_env_create(blacs_env, para_env, globenv%blacs_grid_layout, &
-                                  globenv%blacs_repeatable)
+      IF (PRESENT(blacs_env_ext)) THEN
+         CALL set_ks_env(ks_env, blacs_env=blacs_env_ext)
       ELSE
-         CALL cp_blacs_env_create(blacs_env, para_env)
+         IF (PRESENT(globenv)) THEN
+            CALL cp_blacs_env_create(blacs_env, para_env, globenv%blacs_grid_layout, &
+                                     globenv%blacs_repeatable)
+         ELSE
+            CALL cp_blacs_env_create(blacs_env, para_env)
+         END IF
+         CALL set_ks_env(ks_env, blacs_env=blacs_env)
+         CALL cp_blacs_env_release(blacs_env)
       END IF
-      CALL set_ks_env(ks_env, blacs_env=blacs_env)
-      CALL cp_blacs_env_release(blacs_env)
 
       !   *** Setup the grids for the G-space Interpolation if any
       CALL cp_ddapc_ewald_create(qs_env%cp_ddapc_ewald, qmmm_decoupl, my_cell, &
@@ -504,6 +513,11 @@ CONTAINS
          do_hfx = .FALSE.
          hfx_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%HF")
          CALL section_vals_get(hfx_section, explicit=do_hfx)
+         slab_hfx = .FALSE.
+         IF (do_hfx .AND. COUNT(my_cell%perd /= 0) == 2) THEN
+            CALL section_vals_val_get(hfx_section, "RI%_SECTION_PARAMETERS_", l_val=do_ri_hfx)
+            slab_hfx = .NOT. do_ri_hfx
+         END IF
          do_exx = .FALSE.
          rpa_hfx_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%WF_CORRELATION%RI_RPA%HF")
          CALL section_vals_get(rpa_hfx_section, explicit=do_exx)
@@ -594,7 +608,7 @@ CONTAINS
                                                           do_mp2 .OR. do_ri_mp2 .OR. do_ri_sos_mp2, &
                                                           do_ri_rpa .AND. .NOT. do_gw, do_bse, &
                                                           do_wfc_low_scaling, do_wfc_low_scaling_kpoints, &
-                                                          do_xtb_tblite, .FALSE.)
+                                                          do_xtb_tblite, .FALSE., slab_hfx)
          CALL kpoint_initialize(kpoints, particle_set, my_cell)
       END IF
 
@@ -602,6 +616,12 @@ CONTAINS
                           subsys_section, silent=silent, multip=multip, charge=charge)
 
       CALL get_qs_env(qs_env, dft_control=dft_control)
+      final_kpoint_reinit = .FALSE.
+      IF (kpoints%symmetry .AND. .NOT. kpoints%full_grid .AND. .NOT. kpoints%inversion_symmetry_only) THEN
+         ! Select the common group of the initialized PW grids before allocating k-point orbitals.
+         CALL qs_env_symmetry_grids(qs_env, kpoints%integration_grids, kpoints%angular_rotations)
+         final_kpoint_reinit = ALLOCATED(kpoints%integration_grids)
+      END IF
       IF (owned_kpoints) THEN
          do_dftb_scc_high_l = .FALSE.
          IF (method_id == do_method_dftb .AND. do_dftb_scc) THEN
@@ -614,14 +634,16 @@ CONTAINS
                                                           do_mp2 .OR. do_ri_mp2 .OR. do_ri_sos_mp2, &
                                                           do_ri_rpa .AND. .NOT. do_gw, do_bse, &
                                                           do_wfc_low_scaling, do_wfc_low_scaling_kpoints, &
-                                                          do_xtb_tblite, do_dftb_scc_high_l, &
+                                                          do_xtb_tblite, do_dftb_scc_high_l, slab_hfx, &
                                                           restricted=dftb_kpoint_sym_restricted)
-         final_kpoint_reinit = dftb_kpoint_sym_restricted .OR. kpoint_verbose
-         IF (final_kpoint_reinit) THEN
-            CALL kpoint_reset_initialization(kpoints)
-            CALL set_kpoint_info(kpoints, verbose=kpoint_verbose)
-            CALL kpoint_initialize(kpoints, particle_set, my_cell)
-         END IF
+         final_kpoint_reinit = final_kpoint_reinit .OR. dftb_kpoint_sym_restricted .OR. kpoint_verbose
+      END IF
+      IF (final_kpoint_reinit) THEN
+         CALL kpoint_reset_initialization(kpoints)
+         IF (owned_kpoints) CALL set_kpoint_info(kpoints, verbose=kpoint_verbose)
+         CALL kpoint_initialize(kpoints, particle_set, my_cell)
+      END IF
+      IF (owned_kpoints) THEN
          dft_section => section_vals_get_subs_vals(qs_env%input, "DFT")
          CALL write_kpoint_info(kpoints, dft_section=dft_section)
       END IF
@@ -668,9 +690,10 @@ CONTAINS
       CALL section_vals_get(hfx_section, explicit=do_hfx)
       CALL get_qs_env(qs_env, dft_control=dft_control, scf_control=scf_control, nelectron_total=nelectron_total)
       IF (do_hfx) THEN
-         ! Retrieve particle_set and atomic_kind_set (needed for both kinds of initialization)
-         nkp_grid = 1
-         IF (do_kpoints) CALL get_kpoint_info(kpoints, nkp_grid=nkp_grid)
+         IF (do_kpoints) THEN
+            ALLOCATE (nkp_grid, SOURCE=kpoints%nkp_grid)
+            IF (kpoints%kp_scheme == "GAMMA") nkp_grid(:) = 1
+         END IF
          IF (dft_control%do_admm) THEN
             basis_type = 'AUX_FIT'
          ELSE
@@ -850,6 +873,7 @@ CONTAINS
 !> \param do_wfc_low_scaling_kpoints ...
 !> \param do_xtb_tblite ...
 !> \param do_dftb_scc_high_l ...
+!> \param slab_hfx four-center exchange in a two-dimensional cell
 !> \param restricted ...
 ! **************************************************************************************************
    SUBROUTINE restrict_unsupported_atomic_kpoint_symmetry(kpoints, method_id, do_gw, &
@@ -857,12 +881,12 @@ CONTAINS
                                                           do_debug_fdiff, &
                                                           do_mp2, do_rpa, do_bse, do_wfc_low_scaling, &
                                                           do_wfc_low_scaling_kpoints, do_xtb_tblite, &
-                                                          do_dftb_scc_high_l, restricted)
+                                                          do_dftb_scc_high_l, slab_hfx, restricted)
       TYPE(kpoint_type), POINTER                         :: kpoints
       INTEGER, INTENT(IN)                                :: method_id
       LOGICAL, INTENT(IN) :: do_gw, do_tddfpt, do_active_space, do_linear_response, &
          do_debug_fdiff, do_mp2, do_rpa, do_bse, do_wfc_low_scaling, do_wfc_low_scaling_kpoints, &
-         do_xtb_tblite, do_dftb_scc_high_l
+         do_xtb_tblite, do_dftb_scc_high_l, slab_hfx
       LOGICAL, INTENT(OUT), OPTIONAL                     :: restricted
 
       CHARACTER(LEN=default_string_length)               :: kp_scheme, reason
@@ -908,6 +932,8 @@ CONTAINS
                                                          do_mp2, do_rpa, do_bse, do_wfc_low_scaling, &
                                                          do_wfc_low_scaling_kpoints, do_xtb_tblite, &
                                                          do_dftb_scc_high_l)
+      ! The 3D space group can wrap atoms across the nonperiodic boundary.
+      IF (slab_hfx) reason = "2D four-center HFX"
       IF (LEN_TRIM(reason) == 0) RETURN
 
       CALL cp_warn(__LOCATION__, &
@@ -2013,13 +2039,13 @@ CONTAINS
             CALL qs_dispersion_nonloc_init(dispersion_env, para_env)
          END IF
          IF (dispersion_env%type == xc_vdw_fun_none .AND. &
-             xc_section_uses_skala_model(xc_section)) THEN
+             xc_section_uses_skala_checkpoint(xc_section)) THEN
             CALL cp_warn(__LOCATION__, &
-                         "SKALA versions 1.0 and 1.1 were optimized together with a D3(BJ) "// &
-                         "dispersion correction, but no dispersion correction is active. "// &
-                         "Add one, e.g. VDW_POTENTIAL/POTENTIAL_TYPE PAIR_POTENTIAL with "// &
-                         "PAIR_POTENTIAL/TYPE DFTD3(BJ), REFERENCE_FUNCTIONAL SKALA, and "// &
-                         "PARAMETER_FILE_NAME dftd3.dat.")
+                         "SKALA models were optimized with a D3(BJ) dispersion "// &
+                         "correction, but no dispersion correction is active. Add "// &
+                         "VDW_POTENTIAL with PAIR_POTENTIAL/TYPE DFTD3(BJ) and "// &
+                         "PARAMETER_FILE_NAME dftd3.dat; REFERENCE_FUNCTIONAL defaults "// &
+                         "to SKALA. Zero-damping DFTD3 is not supported.")
          END IF
          CALL set_qs_env(qs_env, dispersion_env=dispersion_env)
       ELSE IF (dft_control%qs_control%method_id == do_method_dftb) THEN

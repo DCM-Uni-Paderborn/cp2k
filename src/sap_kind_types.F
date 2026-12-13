@@ -52,11 +52,11 @@ MODULE sap_kind_types
          LOGICAL                                    :: sgf_soft_only = .FALSE.
          REAL(KIND=dp)                              :: maxac = 0.0_dp
          REAL(KIND=dp)                              :: maxach = 0.0_dp
+         REAL(KIND=dp)                              :: maxalk = 0.0_dp
          REAL(KIND=dp), DIMENSION(3)                :: rac = 0.0_dp
-         ${integral_type}$(KIND=dp), DIMENSION(:, :, :), POINTER :: acint => NULL()
-         ${integral_type}$(KIND=dp), DIMENSION(:, :, :), POINTER :: achint => NULL()
-         ${integral_type}$(KIND=dp), DIMENSION(:, :, :), POINTER :: alint => NULL()
-         ${integral_type}$(KIND=dp), DIMENSION(:, :, :), POINTER :: alkint => NULL()
+         ${integral_type}$ (KIND=dp), DIMENSION(:, :, :), POINTER :: acint => NULL()
+         ${integral_type}$ (KIND=dp), DIMENSION(:, :, :), POINTER :: achint => NULL()
+         ${integral_type}$ (KIND=dp), DIMENSION(:, :, :), POINTER :: alkint => NULL()
       END TYPE clist${type_suffix}$_type
 
       TYPE alist${type_suffix}$_type
@@ -99,7 +99,7 @@ CONTAINS
 !> \brief ...
 !> \param sap_int ...
 ! **************************************************************************************************
-      SUBROUTINE release_sap_int_${suffix}$(sap_int)
+      SUBROUTINE release_sap_int_${suffix}$ (sap_int)
 
          TYPE(sap_int${type_suffix}$_type), DIMENSION(:), &
             POINTER                                         :: sap_int
@@ -123,9 +123,6 @@ CONTAINS
                         END IF
                         IF (ASSOCIATED(clist%achint)) THEN
                            DEALLOCATE (clist%achint)
-                        END IF
-                        IF (ASSOCIATED(clist%alint)) THEN
-                           DEALLOCATE (clist%alint)
                         END IF
                         IF (ASSOCIATED(clist%alkint)) THEN
                            DEALLOCATE (clist%alkint)
@@ -156,7 +153,7 @@ CONTAINS
 !> \param alist ...
 !> \param atom ...
 ! **************************************************************************************************
-      SUBROUTINE get_alist_${suffix}$(sap_int, alist, atom)
+      SUBROUTINE get_alist_${suffix}$ (sap_int, alist, atom)
 
          TYPE(sap_int${type_suffix}$_type), INTENT(IN)      :: sap_int
          TYPE(alist${type_suffix}$_type), INTENT(OUT), &
@@ -266,7 +263,7 @@ CONTAINS
 !> \brief ...
 !> \param sap_int ...
 ! **************************************************************************************************
-      SUBROUTINE sap_sort_${suffix}$(sap_int)
+      SUBROUTINE sap_sort_${suffix}$ (sap_int)
          TYPE(sap_int${type_suffix}$_type), DIMENSION(:), &
             POINTER                                         :: sap_int
 
@@ -321,9 +318,9 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_sap_ints'
 
       INTEGER :: first_col, handle, i, iac, iatom, ikind, ilist, iset, j, jneighbor, katom, kkind, &
-         l, lc_max, lc_min, ldai, ldai_nl, ldsab, lppnl, maxco, maxder, maxl, maxlgto, maxlppnl, &
-         maxppnl, maxsgf, na, nb, ncoa, ncoc, nkind, nlist, nneighbor, nnl, np, nppnl, nprjc, &
-         nseta, nsgfa, prjc, sgfa, slot
+                 l, lc_max, lc_min, ldai, ldai_nl, ldsab, lppnl, maxco, maxder, maxl, maxlgto, maxlppnl, &
+                 maxppnl, maxsgf, na, nb, ncoa, ncoc, nkind, nlist, nneighbor, nnl, np, nppnl, nprjc, &
+                 nseta, nsgfa, prjc, sgfa, slot
       INTEGER, DIMENSION(3)                              :: cell_c
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, npgfa, nprj_ppnl, &
                                                             nsgf_seta
