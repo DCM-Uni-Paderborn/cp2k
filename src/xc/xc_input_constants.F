@@ -8,6 +8,8 @@
 !> \brief input constants for xc
 ! **************************************************************************************************
 MODULE xc_input_constants
+   USE kinds,                           ONLY: dp
+
    IMPLICIT NONE
    PRIVATE
 
@@ -36,6 +38,8 @@ MODULE xc_input_constants
 
    INTEGER, PARAMETER, PUBLIC               :: skala_gpw_atom_partition_hard = 1, &
                                                skala_gpw_atom_partition_smooth = 2
+
+   REAL(dp), PARAMETER, PUBLIC              :: skala_default_context_radius = 20.0_dp
 
    !VWN xc functional flavours
    INTEGER, PARAMETER, PUBLIC               :: do_vwn5 = 1, &

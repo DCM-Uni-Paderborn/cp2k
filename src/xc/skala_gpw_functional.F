@@ -181,11 +181,11 @@ CONTAINS
    END SUBROUTINE read_skala_native_controls
 
 ! **************************************************************************************************
-!> \brief Select a fixed physical support when requested for periodic smooth Skala grids.
+!> \brief Select the physical support of periodic smooth Skala grids.
 !> \param xc_section Exchange-correlation settings.
 !> \param cell Physical cell.
 !> \param partition Native grid atom partition.
-!> \return Support radius in bohr, or zero to use the standard partition.
+!> \return Support radius in bohr, or zero for the nearest-image partition.
 ! **************************************************************************************************
    FUNCTION periodic_context_radius(xc_section, cell, partition) RESULT(radius)
       TYPE(section_vals_type), POINTER                   :: xc_section
@@ -193,18 +193,17 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: partition
       REAL(dp)                                           :: radius
 
-      LOGICAL                                            :: requested
       TYPE(section_vals_type), POINTER                   :: native
 
       radius = 0.0_dp
       IF (partition /= skala_gpw_atom_partition_smooth .OR. ALL(cell%perd == 0)) RETURN
       native => get_skala_native_section(xc_section)
       IF (.NOT. ASSOCIATED(native)) RETURN
-      CALL section_vals_val_get(native, "CONTEXT_RADIUS", explicit=requested)
-      IF (.NOT. requested) RETURN
+      IF (native_skala_uses_atom_composite_grid(xc_section) .AND. &
+          .NOT. native_skala_gapw_composite_reference(xc_section)) RETURN
       radius = section_get_rval(native, "CONTEXT_RADIUS")
-      IF (.NOT. (radius > 0.0_dp .AND. radius < SQRT(HUGE(radius)))) THEN
-         CALL cp_abort(__LOCATION__, "SKALA_NATIVE%CONTEXT_RADIUS must be finite and positive.")
+      IF (.NOT. (radius >= 0.0_dp .AND. radius < SQRT(HUGE(radius)))) THEN
+         CALL cp_abort(__LOCATION__, "SKALA_NATIVE%CONTEXT_RADIUS must be finite and nonnegative.")
       END IF
    END FUNCTION periodic_context_radius
 

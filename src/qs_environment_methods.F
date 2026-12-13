@@ -62,7 +62,9 @@ MODULE qs_environment_methods
    USE qs_rho0_types,                   ONLY: rho0_mpole_type
    USE qs_upf_inverse_atom_grid,        ONLY: qs_upf_reference_rotations
    USE scf_control_types,               ONLY: scf_control_type
-   USE skala_model_selection,           ONLY: xc_section_uses_gauxc
+   USE skala_gpw_functional,            ONLY: native_skala_uses_atom_composite_grid
+   USE skala_model_selection,           ONLY: xc_section_uses_gauxc,&
+                                              xc_section_uses_native_skala_grid
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -116,7 +118,7 @@ CONTAINS
       LOGICAL, INTENT(INOUT)                             :: cartesian_half_turns
 
       INTEGER                                            :: kind, level, ngrid
-      LOGICAL                                            :: has_paw, has_upf, has_uspp, &
+      LOGICAL                                            :: atom_xc, has_paw, has_upf, has_uspp, &
                                                             interpolate_xc
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dft_control_type), POINTER                    :: control
@@ -143,8 +145,11 @@ CONTAINS
       xc_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC")
       IF (xc_section_uses_gauxc(xc_section)) cartesian_half_turns = .TRUE.
       ! The atomic XC background is sampled with a separable stencil on the native grid.
-      interpolate_xc = ((has_uspp .OR. has_paw) .AND. (control%qs_control%gapw .OR. control%qs_control%gapw_xc)) .OR. &
-                       (has_paw .AND. control%use_model_backend)
+      atom_xc = control%qs_control%gapw .OR. control%qs_control%gapw_xc
+      IF (has_uspp .AND. xc_section_uses_native_skala_grid(xc_section)) THEN
+         atom_xc = atom_xc .OR. native_skala_uses_atom_composite_grid(xc_section)
+      END IF
+      interpolate_xc = ((has_uspp .OR. has_paw) .AND. atom_xc) .OR. (has_paw .AND. control%use_model_backend)
       CPASSERT(ASSOCIATED(pw_env))
       CPASSERT(ASSOCIATED(pw_env%pw_pools))
       ngrid = SIZE(pw_env%pw_pools)
@@ -166,8 +171,7 @@ CONTAINS
          grids(level + 1) = crys_sym_grid_type(grid%npts, grid%spherical)
       END IF
       CALL qs_upf_reference_rotations(cell, control%qs_control%upf_angular_reference_cell, kinds, &
-                                      control%qs_control%gapw .OR. control%qs_control%gapw_xc .OR. &
-                                      control%qs_control%uspp_method == uspp_method_inverse, rotations)
+                                      atom_xc .OR. control%qs_control%uspp_method == uspp_method_inverse, rotations)
    END SUBROUTINE qs_env_symmetry_grids
 
 ! **************************************************************************************************

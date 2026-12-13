@@ -306,8 +306,10 @@ CONTAINS
       fine = .NOT. pw_grid_compare(native_pool%pw_grid, pool%pw_grid)
       grid => native_r(1)%pw_grid
       IF (fine) grid => pool%pw_grid
+      grid_model = model
+      IF (model) grid_model = .NOT. native_skala_uses_atom_composite_grid(xc)
       atomic_xc = control%qs_control%gapw .OR. control%qs_control%gapw_xc .OR. &
-                  ALLOCATED(state%paw_reconstruction)
+                  ALLOCATED(state%paw_reconstruction) .OR. (model .AND. .NOT. grid_model)
       IF (atomic_xc) THEN
          CPASSERT(ASSOCIATED(state%xc_grid, grid))
          CPASSERT(ALLOCATED(state%xc_matrices))
@@ -385,8 +387,6 @@ CONTAINS
          CALL pw_transfer(direction(spin), direction_g(spin))
       END DO
       NULLIFY (first_rho, first_tau, response_rho, response_tau)
-      grid_model = model
-      IF (atomic_xc .AND. model) grid_model = .NOT. native_skala_uses_atom_composite_grid(xc)
       IF (grid_model) THEN
          response_constraints => constraints
          ! Keep the selected KS covector. Only the electronic kernel uses the default

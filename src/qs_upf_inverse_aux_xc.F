@@ -52,6 +52,8 @@ MODULE qs_upf_inverse_aux_xc
                                               qs_upf_inverse_xc_semilocal_kernel_available
    USE qs_vxc,                          ONLY: qs_vxc_create
    USE rs_pw_interface,                 ONLY: pw_real_transfer
+   USE skala_gpw_functional,            ONLY: native_skala_uses_atom_composite_grid,&
+                                              xc_section_uses_native_skala_evaluator
    USE xc_derivatives,                  ONLY: xc_functionals_get_needs
    USE xc_rho_cflags_types,             ONLY: xc_rho_cflags_type
 #include "./base/base_uses.f90"
@@ -361,6 +363,9 @@ CONTAINS
          CALL qs_upf_inverse_scf_xc_source_adjoint(ks_env, potential, kinetic_potential, operators, context=state)
          ! GAPW_XC also uses the atom residual, although its charge remains a global grid source.
          atomic = control%qs_control%gapw .OR. control%qs_control%gapw_xc .OR. ALLOCATED(state%paw_reconstruction)
+         IF (xc_section_uses_native_skala_evaluator(xc_section)) THEN
+            atomic = atomic .OR. native_skala_uses_atom_composite_grid(xc_section)
+         END IF
          IF (atomic .AND. have_functional) THEN
             CPASSERT(ALLOCATED(state%xc%operators))
             valid = ALL(SHAPE(state%xc%operators) == SHAPE(operators))

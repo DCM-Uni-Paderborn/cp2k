@@ -20,14 +20,11 @@ MODULE input_cp2k_skala
                                               section_type
    USE kinds,                           ONLY: dp
    USE string_utilities,                ONLY: s2a
-   USE xc_input_constants,              ONLY: skala_gapw_atom_composite_grid,&
-                                              skala_gapw_common_grid,&
-                                              skala_gapw_cp2k_default,&
-                                              skala_gapw_direct_valence,&
-                                              skala_gapw_paw_one_center,&
-                                              skala_gapw_paw_one_center_split,&
-                                              skala_gpw_atom_partition_hard,&
-                                              skala_gpw_atom_partition_smooth
+   USE xc_input_constants,              ONLY: &
+        skala_default_context_radius, skala_gapw_atom_composite_grid, skala_gapw_common_grid, &
+        skala_gapw_cp2k_default, skala_gapw_direct_valence, skala_gapw_paw_one_center, &
+        skala_gapw_paw_one_center_split, skala_gpw_atom_partition_hard, &
+        skala_gpw_atom_partition_smooth
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -364,12 +361,11 @@ CONTAINS
                                "resolves MODEL SKALA from SKALA_CUDA_MODEL; HOST uses SKALA_MODEL.")
 
       CALL keyword_create(keyword, __LOCATION__, name="CONTEXT_RADIUS", &
-                          description="Set the physical radius of smooth periodic atomic contexts in native-grid Skala. "// &
-                          "All contributing lattice images are retained within this radius, independent of "// &
-                          "the primitive cell or supercell. Smooth context and neighbor windows include "// &
-                          "their analytical force and stress derivatives. Applies to the periodic SMOOTH "// &
-                          "COMMON_GRID layout. Omitting this keyword retains the standard partition.", &
-                          usage="CONTEXT_RADIUS 20.0", default_r_val=20.0_dp, unit_str="bohr")
+                          description="For periodic COMMON_GRID with ATOM_PARTITION SMOOTH, include all lattice images "// &
+                          "within a fixed radius (default 20 bohr). The smooth windows contribute to forces and "// &
+                          "stress. Set zero to recover the previous nearest-image partition, which can change "// &
+                          "when the cell is replicated.", &
+                          usage="CONTEXT_RADIUS 20.0", default_r_val=skala_default_context_radius, unit_str="bohr")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -396,12 +392,13 @@ CONTAINS
          description="Select the numerical layout for native-grid Skala irrespective of the "// &
          "electronic core representation. ATOM_COMPOSITE, the default, evaluates complete "// &
          "atom-centered radial/Lebedev blocks. GPW and pseudopotential direct-valence fields "// &
-         "are interpolated from CP2K's plane-wave grid; GAPW primitive fields are combined "// &
+         "are interpolated from CP2K's plane-wave grid. For periodic direct valence calculations "// &
+         "with only NC UPFs, the atom partition has a fixed range of 20 bohr. GAPW primitive fields are combined "// &
          "before nonlinear feature construction. The matching interpolation, partition, and "// &
          "one-center adjoints return VXC, forces, and stress to CP2K. Mixed all-electron and "// &
          "pseudopotential kinds use the same syntax and are reconstructed per kind. COMMON_GRID retains "// &
          "evaluation on CP2K's regular real-space grid as a cutoff-sensitive reference and "// &
-         "diagnostic layout; mixed core representations require ATOM_COMPOSITE.", &
+         "diagnostic layout. Mixed core representations require ATOM_COMPOSITE.", &
          usage="LAYOUT ATOM_COMPOSITE", &
          enum_c_vals=s2a("COMMON_GRID", "ATOM_COMPOSITE"), &
          enum_i_vals=[skala_gapw_common_grid, skala_gapw_atom_composite_grid], &

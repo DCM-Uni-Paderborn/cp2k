@@ -121,7 +121,8 @@ MODULE qs_vxc_atom
                                               xc_dset_release,&
                                               xc_dset_zero_all
    USE xc_derivatives,                  ONLY: xc_functionals_get_needs
-   USE xc_input_constants,              ONLY: skala_gapw_cp2k_default,&
+   USE xc_input_constants,              ONLY: skala_default_context_radius,&
+                                              skala_gapw_cp2k_default,&
                                               skala_gapw_direct_valence,&
                                               skala_gapw_paw_one_center,&
                                               skala_gapw_paw_one_center_split
@@ -355,11 +356,12 @@ CONTAINS
       INTEGER, DIMENSION(:), POINTER                     :: atom_list
       LOGICAL :: accint, atom_composite_active, atom_composite_diagnostic, &
          atom_composite_reference, comp_geometry_valid, composite_partition_layout_valid, &
-         direct_valence_atom_composite, donlcc, evaluate_hard, evaluate_soft, gradient_f, lsd, &
-         my_calculate_forces, native_grid_diagnostics, nlcc, one_center_kind, paw_atom, &
-         paw_pseudopotentials, requested_atom_composite_grid, rho_g_valid, skala_atom_grid, &
-         source_matrix_local, tau_f, tau_r_valid, use_atom_composite_density, &
-         use_atom_composite_gradient, use_atom_composite_tau, use_virial
+         direct_valence_atom_composite, donlcc, evaluate_hard, evaluate_soft, &
+         fixed_composite_radius, gradient_f, lsd, my_calculate_forces, native_grid_diagnostics, &
+         nlcc, one_center_kind, paw_atom, paw_pseudopotentials, requested_atom_composite_grid, &
+         rho_g_valid, skala_atom_grid, source_matrix_local, tau_f, tau_r_valid, &
+         use_atom_composite_density, use_atom_composite_gradient, use_atom_composite_tau, &
+         use_virial
       REAL(dp) :: agr, alpha, atom_composite_exc, atom_composite_nelec, coefficient, &
          composite_cross_cutoff_max, composite_cross_density_max, composite_cross_grad_max, &
          composite_cross_kin_max, composite_density_max, composite_density_min, &
@@ -503,6 +505,7 @@ CONTAINS
       IF (PRESENT(direct_valence_atom_grid)) THEN
          direct_valence_atom_composite = direct_valence_atom_grid
       END IF
+      fixed_composite_radius = direct_valence_atom_composite
       requested_atom_composite_grid = .FALSE.
       IF (PRESENT(atom_composite_grid)) requested_atom_composite_grid = atom_composite_grid
 
@@ -569,6 +572,11 @@ CONTAINS
             NULLIFY (gth_potential, sgp_potential)
             CALL get_qs_kind(my_kind_set(ikind), paw_atom=paw_atom, &
                              gth_potential=gth_potential, sgp_potential=sgp_potential)
+            IF (fixed_composite_radius .AND. .NOT. my_kind_set(ikind)%ghost) THEN
+               fixed_composite_radius = ASSOCIATED(sgp_potential)
+               IF (fixed_composite_radius) fixed_composite_radius = ALLOCATED(sgp_potential%upf_data)
+               IF (fixed_composite_radius) fixed_composite_radius = sgp_potential%upf_data%pseudo_type == "NC"
+            END IF
             paw_pseudopotentials = paw_pseudopotentials .OR. &
                                    (paw_atom .AND. (ASSOCIATED(gth_potential) .OR. &
                                                     ASSOCIATED(sgp_potential)))
@@ -835,7 +843,7 @@ CONTAINS
                          skala_state%native_atom%native_comp_local_atoms(SIZE(composite_local_atoms)), &
                          skala_state%native_atom%native_comp_kind(SIZE(composite_local_atoms)), &
                          skala_state%native_atom%native_comp_grid_sizes(SIZE(composite_local_atoms)))
-               CALL build_skala_composite_partition(composite_atom_coords, cell, &
+               CALL build_skala_composite_partition(composite_atom_coords, cell, fixed_composite_radius, &
                                                     composite_partition_layout, &
                                                     composite_partition_target_image)
                composite_partition_layout_valid = .TRUE.
@@ -1656,7 +1664,7 @@ CONTAINS
                END DO
 !$OMP END PARALLEL DO
                IF (.NOT. composite_partition_layout_valid) THEN
-                  CALL build_skala_composite_partition(composite_atom_coords, cell, &
+                  CALL build_skala_composite_partition(composite_atom_coords, cell, fixed_composite_radius, &
                                                        composite_partition_layout, &
                                                        local_partition_target_image)
                   composite_partition_layout_valid = .TRUE.
@@ -4770,29 +4778,27 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Build the SKALA atom-composite partition layout.
-!>        Periodically repeated cells use a basis-invariant Cartesian window whose radius scales
-!>        with the periodic-subspace Wigner-Seitz measure (volume, in-plane area, or length);
-!>        isolated cells keep the fractional (auxiliary-index) window.
+!>        For NC UPF valence fields, keep the same Cartesian support under replication and strain.
 !> \param atom_coords Cartesian base-atom coordinates.
 !> \param cell Current cell.
+!> \param fixed_radius Use the fixed NC UPF context instead of scaling with the periodic cell.
 !> \param layout Partition layout to build.
 !> \param target_image Reference-atom index of the layout.
 ! **************************************************************************************************
-   SUBROUTINE build_skala_composite_partition(atom_coords, cell, layout, target_image)
+   SUBROUTINE build_skala_composite_partition(atom_coords, cell, fixed_radius, layout, target_image)
       REAL(dp), INTENT(IN)                               :: atom_coords(:, :)
       TYPE(cell_type), POINTER                           :: cell
+      LOGICAL, INTENT(IN)                                :: fixed_radius
       TYPE(skala_periodic_partition_type), INTENT(OUT)   :: layout
       INTEGER, INTENT(OUT)                               :: target_image
 
-      INTEGER                                            :: nper
       REAL(dp)                                           :: cutoff_radius
 
-      nper = COUNT(cell%perd == 1)
-      IF (nper >= 1) THEN
-         ! Basis-invariant Cartesian window scaled by the periodic-subspace Wigner-Seitz radius.
-         cutoff_radius = skala_periodic_window_radius(cell)
+      IF (ANY(cell%perd == 1)) THEN
+         cutoff_radius = skala_default_context_radius
+         IF (.NOT. fixed_radius) cutoff_radius = skala_periodic_window_radius(cell)
          CALL build_periodic_atom_image_layout(atom_coords, cell, 1, layout, target_image, &
-                                               cutoff_radius, radius_scales=.TRUE.)
+                                               cutoff_radius, radius_scales=.NOT. fixed_radius)
       ELSE
          ! Isolated systems keep the fractional window with auxiliary-index periodicity.
          CALL build_periodic_atom_image_layout(atom_coords, cell, 1, layout, target_image, &

@@ -36,6 +36,7 @@
       &XC_FUNCTIONAL
         &SKALA_NATIVE
           ATOM_PARTITION SMOOTH
+          CONTEXT_RADIUS 0.0
           DIAGNOSTICS F
           LAYOUT COMMON_GRID
           MODEL SKALA

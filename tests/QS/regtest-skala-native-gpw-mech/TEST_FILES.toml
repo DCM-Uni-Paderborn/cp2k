@@ -15,3 +15,13 @@
   {matcher = "Atomic_force_1_z", tol = 1e-6, ref = 0.140426029},
   {matcher = "M031", tol = 1e-6, ref = 90102.3888883}
 ]
+"H2_USPP_SKALA_GPW.inp"                 = [
+  {matcher = "M011", tol = 1e-8, ref = -1.198136723202471},
+  {matcher = "Atomic_force_1_z", tol = 1e-6, ref = 0.140426029},
+  {matcher = "M031", tol = 1e-6, ref = 90102.3888883}
+]
+"H2_USPP_SKALA_COMMON.inp"              = [
+  {matcher = "M011", tol = 1e-8, ref = -1.580034239841587},
+  {matcher = "Atomic_force_1_z", tol = 1e-6, ref = -0.049490257},
+  {matcher = "M031", tol = 1e-6, ref = 152584.447145}
+]

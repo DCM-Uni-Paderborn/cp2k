@@ -306,9 +306,8 @@ CONTAINS
          defer_native_skala_to_atom_composite = native_skala_defer_to_atom_composite
       END IF
       IF (inverse_active .AND. native_skala_grid) THEN
-         IF (dft_control%qs_control%gapw .OR. dft_control%qs_control%gapw_xc .OR. inverse_composite) THEN
-            defer_native_skala_to_atom_composite = native_skala_uses_atom_composite_grid(xc_section)
-         END IF
+         ! ATOM_COMPOSITE supplies the full XC contribution also for USPP with GPW.
+         defer_native_skala_to_atom_composite = native_skala_uses_atom_composite_grid(xc_section)
       END IF
       CPASSERT(.NOT. defer_native_skala_to_atom_composite .OR. native_skala_grid)
       native_gapw_composite_reference = native_skala_grid .AND. &
@@ -775,8 +774,8 @@ CONTAINS
             END BLOCK
          END IF
 
-         IF ((dft_control%qs_control%gapw_xc .OR. dft_control%qs_control%gapw .OR. &
-              inverse_composite) .AND. inverse_active) THEN
+         IF (inverse_active .AND. (dft_control%qs_control%gapw_xc .OR. dft_control%qs_control%gapw .OR. &
+                                   inverse_composite .OR. defer_native_skala_to_atom_composite)) THEN
             IF (do_adiabatic_rescaling .OR. my_scaling /= 1.0_dp) THEN
                CPABORT("Inverse atom XC functional rescaling is not implemented")
             END IF

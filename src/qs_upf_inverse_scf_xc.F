@@ -50,7 +50,8 @@ MODULE qs_upf_inverse_scf_xc
    USE qs_upf_inverse_atom_grid,        ONLY: qs_upf_atom_kind_grid,&
                                               qs_upf_inverse_atom_grid_prepare,&
                                               qs_upf_inverse_atom_grid_ref_type,&
-                                              qs_upf_inverse_atom_grid_response
+                                              qs_upf_inverse_atom_grid_response,&
+                                              qs_upf_reference_rotations
    USE qs_upf_inverse_augmentation,     ONLY: qs_upf_inverse_augmentation_fourier_collocate,&
                                               qs_upf_inverse_augmentation_fourier_integrate,&
                                               qs_upf_inverse_augmentation_has_support,&
@@ -1163,6 +1164,11 @@ CONTAINS
                       dft_control=control)
       CALL comm%set_handle(para_env%get_handle())
       quadrature = control%qs_control%gapw_control%quadrature
+      ! GPW USPP may first need the angular reference group when Skala selects ATOM_COMPOSITE.
+      IF (atom_blocks .AND. .NOT. ALLOCATED(state%angular_rotations)) THEN
+         CALL qs_upf_reference_rotations(cell, control%qs_control%upf_angular_reference_cell, kinds, &
+                                         .TRUE., state%angular_rotations)
+      END IF
       ALLOCATE (grids(SIZE(kinds)), state%core_cache(SIZE(kinds)), state%core_kinetic_cache(SIZE(kinds)), &
                 kind_of(SIZE(atoms)), support(SIZE(atoms)))
       ALLOCATE (native_radius(SIZE(kinds)), SOURCE=0.0_dp)
