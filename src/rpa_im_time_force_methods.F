@@ -166,7 +166,8 @@ MODULE rpa_im_time_force_methods
    USE rpa_im_time_force_types,         ONLY: im_time_force_type
    USE rs_pw_interface,                 ONLY: potential_pw2rs
    USE task_list_types,                 ONLY: task_list_type
-   USE time_frequency_grids,            ONLY: time_frequency_grid_type
+   USE time_frequency_grids,            ONLY: time_frequency_grid_release,&
+                                              time_frequency_grid_type
    USE virial_types,                    ONLY: virial_type
 #include "./base/base_uses.f90"
 
@@ -2695,14 +2696,14 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_2c_gpw_forces'
 
-      INTEGER :: atom_a, color, handle, i, i_RI, i_xyz, iatom, igrid_level, ikind, ipgf, iset, j, &
-         j_RI, jatom, lb_RI, n_RI, natom, ncoa, ncoms, nkind, nproc, nseta, o1, offset, pdims(2), &
-         sgfa, ub_RI
+      INTEGER :: atom_a, color, handle, i, i_RI, i_xyz, iatom, igrid_level, ikind, ipgf, iset, &
+         j_RI, jatom, lb_RI, n_RI, natom, ncoa, ncoms, nkind, nseta, o1, offset, pdims(2), sgfa, &
+         ub_RI
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, iproc_map, kind_of, &
                                                             sizes_RI
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_dist, row_dist
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, npgfa, nsgfa
-      INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa, pgrid
+      INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa
       LOGICAL                                            :: found, one_proc_group
       REAL(dp)                                           :: cutoff_old, radius, relative_cutoff_old
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: e_cutoff_old, wf_vector
@@ -2718,6 +2719,7 @@ CONTAINS
          DIMENSION(:), TARGET                            :: basis_set_ri_aux
       TYPE(gto_basis_set_type), POINTER                  :: basis_set_a
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos
+      TYPE(mp_cart_type)                                 :: cart_comm
       TYPE(mp_para_env_type), POINTER                    :: para_env, para_env_ext
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_orb
@@ -2767,16 +2769,10 @@ CONTAINS
          col_dist(jatom) = MODULO(jatom, pdims(2))
       END DO
 
-      ALLOCATE (pgrid(0:pdims(1) - 1, 0:pdims(2) - 1))
-      nproc = 0
-      DO i = 0, pdims(1) - 1
-         DO j = 0, pdims(2) - 1
-            pgrid(i, j) = nproc
-            nproc = nproc + 1
-         END DO
-      END DO
+      CALL cart_comm%create(para_env, 2, pdims)
 
-      CALL dbcsr_distribution_new(dbcsr_dist, group=para_env%get_handle(), pgrid=pgrid, row_dist=row_dist, col_dist=col_dist)
+      CALL dbcsr_distribution_new(dbcsr_dist, group=cart_comm%get_handle(), &
+                                  row_dist=row_dist, col_dist=col_dist)
 
       !The temporary DBCSR integrals and derivatives matrices in this flat distribution
       CALL dbcsr_create(tmp_G_PQ, template=G_PQ, matrix_type=dbcsr_type_no_symmetry, dist=dbcsr_dist)
@@ -2795,11 +2791,7 @@ CONTAINS
       ELSE
          !Split the communicator accross the columns of the matrix
          ncoms = MIN(pdims(2), para_env%num_pe/mp2_env%mp2_num_proc)
-         DO i = 0, pdims(1) - 1
-            DO j = 0, pdims(2) - 1
-               IF (pgrid(i, j) == para_env%mepos) color = MODULO(j + 1, ncoms)
-            END DO
-         END DO
+         color = MODULO(cart_comm%mepos_cart(2) + 1, ncoms)
          CALL para_env_ext%from_split(para_env, color)
       END IF
 
@@ -2827,7 +2819,8 @@ CONTAINS
          IF (one_proc_group) THEN
             iproc_map = 0
             DO iatom = 1, natom
-               IF (pgrid(row_dist(iatom), col_dist(jatom)) == para_env%mepos) iproc_map(iatom) = 1
+               IF (row_dist(iatom) == cart_comm%mepos_cart(1) .AND. &
+                   col_dist(jatom) == cart_comm%mepos_cart(2)) iproc_map(iatom) = 1
             END DO
             IF (.NOT. ANY(iproc_map == 1)) CYCLE
          ELSE
@@ -2979,7 +2972,8 @@ CONTAINS
 
       CALL dbcsr_release(tmp_G_PQ)
       CALL dbcsr_distribution_release(dbcsr_dist)
-      DEALLOCATE (col_dist, row_dist, pgrid)
+      CALL cart_comm%free()
+      DEALLOCATE (col_dist, row_dist)
 
       CALL mp_para_env_release(para_env_ext)
 
@@ -3279,12 +3273,12 @@ CONTAINS
          !Only want response XC contribution, but SCF+response Hartree contribution
          DO ispin = 1, nspins
             !Hartree
-            CALL pw_transfer(vh_rspace, vhxc_rspace)
+            CALL pw_copy(vh_rspace, vhxc_rspace)
             CALL integrate_v_rspace(v_rspace=vhxc_rspace, &
                                     hmat=scrm(ispin), pmat=rho_ao(ispin), &
                                     qs_env=qs_env, calculate_forces=.TRUE.)
             !XC
-            CALL pw_transfer(vxc_rspace(ispin), vhxc_rspace)
+            CALL pw_copy(vxc_rspace(ispin), vhxc_rspace)
             CALL integrate_v_rspace(v_rspace=vhxc_rspace, &
                                     hmat=scrm(ispin), pmat=matrix_p_mp2(ispin), &
                                     qs_env=qs_env, calculate_forces=.TRUE.)
@@ -3296,8 +3290,7 @@ CONTAINS
          END DO
       ELSE
          DO ispin = 1, nspins
-            CALL pw_transfer(vh_rspace, vhxc_rspace)
-            CALL pw_axpy(vxc_rspace(ispin), vhxc_rspace)
+            CALL pw_axpy(vhxc_rspace, vh_rspace, vxc_rspace(ispin))
             CALL integrate_v_rspace(v_rspace=vhxc_rspace, &
                                     hmat=scrm(ispin), pmat=rho_ao(ispin), &
                                     qs_env=qs_env, calculate_forces=.TRUE.)
@@ -3924,7 +3917,7 @@ CONTAINS
    END SUBROUTINE build_Y_matrix
 
 ! **************************************************************************************************
-!> \brief Overwrites the "optimal" Laplace quadrature with that of the first step
+!> \brief Overwrites the "optimal" Laplace quadrature with the one kept for the present energy range
 !> \param grid ...
 !> \param do_laplace ...
 !> \param do_im_time ...
@@ -3939,6 +3932,20 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
       INTEGER                                            :: jquad
+      REAL(KIND=dp)                                      :: E_gap, E_range
+      TYPE(section_vals_type), POINTER                   :: input
+
+      ! The kept grid is only valid for the energy range it was built for. If a later geometry lies
+      ! outside this range, WF_CORRELATION%E_GAP / E_RANGE have changed and the new grid is kept.
+      CALL get_qs_env(qs_env, input=input)
+      CALL section_vals_val_get(input, "DFT%XC%WF_CORRELATION%E_GAP", r_val=E_gap)
+      CALL section_vals_val_get(input, "DFT%XC%WF_CORRELATION%E_RANGE", r_val=E_range)
+      IF (E_gap /= qs_env%mp2_env%ri_rpa_im_time%E_gap_of_kept_grid .OR. &
+          E_range /= qs_env%mp2_env%ri_rpa_im_time%E_range_of_kept_grid) THEN
+         CALL time_frequency_grid_release(qs_env%mp2_env%ri_rpa_im_time%time_frequency_grid)
+         qs_env%mp2_env%ri_rpa_im_time%E_gap_of_kept_grid = E_gap
+         qs_env%mp2_env%ri_rpa_im_time%E_range_of_kept_grid = E_range
+      END IF
 
       IF (do_laplace .OR. do_im_time) THEN
          IF (.NOT. ALLOCATED(qs_env%mp2_env%ri_rpa_im_time%time_frequency_grid%imaginary_time)) THEN

@@ -2611,20 +2611,6 @@ CONTAINS
       CALL add_eps_filter_keyword(section)
       CALL add_ri_keywords(section)
 
-      CALL keyword_create(keyword, __LOCATION__, name="REGULARIZATION_RI_CORRECTION", &
-                          description="Relative eigenvalue cut of the RI metric applied only by "// &
-                          "the Gamma-point correction of W (Gamma-only RI-RS GW). "// &
-                          "Metric eigenvectors with eigenvalues between "// &
-                          "REGULARIZATION_RI and this value times the largest eigenvalue are "// &
-                          "kept in the dielectric function, in the fold of W and in the exchange "// &
-                          "self-energy, and left out of the correction. A value at or below "// &
-                          "REGULARIZATION_RI makes the correction use the same pseudo-inverse as "// &
-                          "the regular terms.", &
-                          usage="REGULARIZATION_RI_CORRECTION 1.0E-4", &
-                          default_r_val=1.0E-4_dp)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
       CALL keyword_create(keyword, __LOCATION__, name="MEMORY_PER_PROC", &
                           description="Specify the available memory per MPI process (in GB). The "// &
                           "default value -1 means that the available memory per MPI process is detected "// &
@@ -2634,16 +2620,6 @@ CONTAINS
                           "where the available memory is always detected automatically.", &
                           usage="MEMORY_PER_PROC 16", &
                           default_r_val=-1.0_dp)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, name="APPROX_KP_EXTRAPOL", &
-                          description="If true, use only a 4x4 kpoint mesh for frequency "// &
-                          "points $\omega_j, j \ge 2$ (instead of a 4x4 and 6x6 k-point mesh). "// &
-                          "The k-point extrapolation of $W_{PQ}(i\omega_j,\mathbf{q})$ "// &
-                          "is done approximately from $W_{PQ}(i\omega_1,\mathbf{q})$.", &
-                          usage="APPROX_KP_EXTRAPOL", &
-                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -2663,14 +2639,19 @@ CONTAINS
          keyword, __LOCATION__, name="KPOINTS_W", &
          description="Monkhorst-Pack k-point mesh of size N_x, N_y, N_z for calculating "// &
          "$W_{PQ}^\mathbf{R}=\int_\text{BZ}\frac{d\mathbf{k}}{\Omega_\text{BZ}}\, "// &
-         "e^{-i\mathbf{k}\cdot\mathbf{R}}\,W_{PQ}(\mathbf{k})$. "// &
-         "For non-periodic directions α, choose N_α = 1. "// &
-         "Automatic choice of the k-point mesh for negative "// &
-         "values, i.e. KPOINTS_W -1 -1 -1. "// &
-         "K-point extrapolation of W is automatically switched on. "// &
-         "Gamma-only RI-RS GW (periodic cell without k-points in the SCF) always uses "// &
-         "KPOINTS_W 1 1 1 with the Gamma-point correction; that is its default, and any other "// &
-         "mesh is rejected.", &
+         "e^{-i\mathbf{k}\cdot\mathbf{R}}\,W_{PQ}(\mathbf{k})$ in the tensor-based GW with "// &
+         "k-points in the SCF. For non-periodic directions α, choose N_α = 1. "// &
+         "Automatic choice of the k-point mesh (four times the SCF k-point mesh) for "// &
+         "negative values, i.e. KPOINTS_W -1 -1 -1. "// &
+         "K-point extrapolation of W with a second, twice finer mesh is always switched on. "// &
+         "The large-cell Gamma-point GW (periodic cell without k-points in the SCF; "// &
+         "PERIODIC X, Y, Z, XY, XZ, YZ or XYZ, a wire with its cell vector along the Cartesian "// &
+         "axis, a slab with its two periodic cell vectors perpendicular to the non-periodic "// &
+         "axis) computes W at the single point q = 0 plus the analytic Gamma-point "// &
+         "head-and-wing correction, with the erfc RI metric (RI_CUTOFF_ATTENUATION) and the "// &
+         "smooth regularized inverse of the RI metric (REGULARIZATION_RI). It requires "// &
+         "KPOINTS_W 1 1 1, which is its default; any other mesh is rejected. RI-RS GW with "// &
+         "k-points in the SCF uses the SCF k-point mesh.", &
          usage="KPOINTS_W N_x  N_y  N_z", &
          n_var=3, type_of_var=integer_t, default_i_vals=[-1, -1, -1])
       CALL section_add_keyword(section, keyword)
@@ -2705,7 +2686,8 @@ CONTAINS
                           "Note that we used ω_max = 1 Ha = 27.211 eV in the benchmark "// &
                           "M. Azizi et al., PRB 109, 245101 (2024). "// &
                           "With ANALYTIC_CONTINUATION NEVANLINNA, only used for the Padé fallback of "// &
-                          "levels without Nevanlinna interpolant.", &
+                          "levels without Nevanlinna interpolant. GW with k-points at the "// &
+                          "electronic temperature of SMEAR: 300 eV unless given in the input.", &
                           unit_str="eV", &
                           usage="FREQ_MAX_FIT 20.0", &
                           default_r_val=cp_unit_to_cp2k(value=10.0_dp, unit_str="eV"))
@@ -2719,7 +2701,10 @@ CONTAINS
                           "analytic continuation: in the file bandstructure_SCF_and_G0W0, GW levels with "// &
                           "unstable analytic continuation are marked with *, and GW levels with multiple "// &
                           "solutions of the quasiparticle equation are marked with m. PADE fits a Padé "// &
-                          "approximant to Σ(iω) below FREQ_MAX_FIT.", &
+                          "approximant to Σ(iω) below FREQ_MAX_FIT. GW with k-points at the "// &
+                          "electronic temperature of SMEAR needs PADE (its default there): "// &
+                          "the self-energy is then known only at the Matsubara frequencies, "// &
+                          "and NEVANLINNA gives bands that are not smooth in k.", &
                           usage="ANALYTIC_CONTINUATION PADE", &
                           enum_c_vals=s2a("NEVANLINNA", "PADE"), &
                           enum_i_vals=[gw_ac_nevanlinna, gw_ac_pade], &
@@ -2746,7 +2731,11 @@ CONTAINS
                           "$H^\text{QP}_{mn} = \varepsilon_n^\text{DFT}\delta_{mn} + \Sigma^\text{x}_{mn} - "// &
                           "v^\text{xc}_{mn} + \Sigma^\text{c}_{mn}$ is built in the Kohn-Sham MO basis; its "// &
                           "occupied-virtual blocks are set to zero. The quasiparticle energies are written to "// &
-                          "the file Quasiparticle_energies_singlepole.", &
+                          "the file Quasiparticle_energies_singlepole. Available in the tensor-based "// &
+                          "Gamma-point code and, with the RI_RS section, in the RI-RS code for molecules "// &
+                          "and for periodic Gamma-only cells (PERIODIC X, Y, Z, XY, XZ, YZ or XYZ, no k-points in "// &
+                          "the SCF; Gamma-point W). Static COHSEX is evaluated at the Gamma-point only: "// &
+                          "other k-points in DOS%KPOINTS or BANDSTRUCTURE_PATH abort.", &
                           usage="&COHSEX QP_UPDATE", &
                           enum_c_vals=s2a("OFF", "DIAGONAL", "QP_UPDATE"), &
                           enum_i_vals=[cohsex_off, cohsex_diagonal, cohsex_qp_update], &

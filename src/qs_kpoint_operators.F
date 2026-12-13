@@ -241,11 +241,11 @@ CONTAINS
             CPASSERT(ASSOCIATED(matrices(ik, row)%matrix_struct))
             compatible = ASSOCIATED(matrices(ik, row)%matrix_struct%para_env, kpoints%para_env_kp)
             compatible = compatible .AND. matrices(ik, row)%matrix_struct%nrow_global == &
-               kpoints%kp_env(ik)%kpoint_env%pmat(1, 1)%matrix_struct%nrow_global
+               kpoints%kp_env(ik)%pmat(1, 1)%matrix_struct%nrow_global
             compatible = compatible .AND. matrices(ik, row)%matrix_struct%ncol_global == &
-               kpoints%kp_env(ik)%kpoint_env%pmat(1, 1)%matrix_struct%ncol_global
+               kpoints%kp_env(ik)%pmat(1, 1)%matrix_struct%ncol_global
             compatible = compatible .AND. native_layout(matrices(ik, row)%matrix_struct, &
-                                                        kpoints%kp_env(ik)%kpoint_env%pmat(1, 1)%matrix_struct)
+                                                        kpoints%kp_env(ik)%pmat(1, 1)%matrix_struct)
             CPASSERT(compatible)
             IF (kpoints%use_real_wfn) THEN
                imaginary = MAXVAL(ABS(AIMAG(matrices(ik, row)%local_data)))
@@ -2425,9 +2425,8 @@ CONTAINS
       ASSOCIATE (kpoints => ctx%kpoints)
          ! Clear padding as well as physical rows/columns, as in the per-k-point path.
          DO ikp = 1, nk
-            kp => kpoints%kp_env(ikp)%kpoint_env
             DO ispin = 1, nrows
-               cache => kpoint_operator_cache(kp, slot, ispin)
+               cache => kpoint_operator_cache(kpoints%kp_env(ikp), slot, ispin)
                DO ic = 1, nc
                   cache(ic)%local_data(:, :) = 0.0_dp
                END DO
@@ -2473,7 +2472,7 @@ CONTAINS
                                                    values, factors, RESULT, pack=k == 1)
                DO j = 1, nbatch
                   ikp = k + j - 1
-                  kp => ctx%kpoints%kp_env(ikp)%kpoint_env
+                  kp => ctx%kpoints%kp_env(ikp)
                   cache => kpoint_operator_cache(kp, slot, ispin)
                   DO ic = 1, nc
                      DO col = 1, ctx%rs_route%entry(4, first)
@@ -2738,7 +2737,7 @@ CONTAINS
       CALL kpoint_operator_ensure_group(ctx)
       matrix_struct => ctx%fmlocal%matrix_struct
       DO ikp = 1, SIZE(kpoints%kp_env)
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          reuse = .FALSE.
          IF (ASSOCIATED(kp%ot_hmat)) THEN
             IF (ALL(SHAPE(kp%ot_hmat) == [ncomp, nspin])) THEN
@@ -2883,7 +2882,7 @@ CONTAINS
          TYPE(kpoint_env_type), POINTER                     :: kp
 
          ! A valid dummy cache is passed on inactive tail groups; get leaves it untouched.
-         kp => kpoints%kp_env(MIN(ikp, SIZE(kpoints%kp_env)))%kpoint_env
+         kp => kpoints%kp_env(MIN(ikp, SIZE(kpoints%kp_env)))
          cache => kpoint_operator_cache(kp, slot, ispin)
          NULLIFY (imag)
          IF (SIZE(cache) == 2) imag => cache(2)

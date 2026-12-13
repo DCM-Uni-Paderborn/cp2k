@@ -32,12 +32,12 @@ MODULE kpoint_methods
                                               cp_fm_to_cfm
    USE cp_control_types,                ONLY: hairy_probes_type
    USE cp_dbcsr_api,                    ONLY: &
-        dbcsr_copy, dbcsr_create, dbcsr_deallocate_matrix, dbcsr_distribute, &
-        dbcsr_distribution_get, dbcsr_distribution_type, dbcsr_get_block_p, dbcsr_get_info, &
-        dbcsr_get_readonly_block_p, dbcsr_get_stored_coordinates, dbcsr_iterator_blocks_left, &
-        dbcsr_iterator_next_block, dbcsr_iterator_readonly_start, dbcsr_iterator_start, &
-        dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_p_type, dbcsr_replicate_all, dbcsr_set, &
-        dbcsr_type, dbcsr_type_antisymmetric, dbcsr_type_no_symmetry, dbcsr_type_symmetric
+        dbcsr_copy, dbcsr_create, dbcsr_deallocate_matrix, dbcsr_distribution_get, &
+        dbcsr_distribution_type, dbcsr_get_block_p, dbcsr_get_info, dbcsr_get_readonly_block_p, &
+        dbcsr_get_stored_coordinates, dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, &
+        dbcsr_iterator_readonly_start, dbcsr_iterator_start, dbcsr_iterator_stop, &
+        dbcsr_iterator_type, dbcsr_p_type, dbcsr_set, dbcsr_type, dbcsr_type_antisymmetric, &
+        dbcsr_type_no_symmetry, dbcsr_type_symmetric
    USE cp_dbcsr_contrib,                ONLY: dbcsr_dot
    USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl
    USE cp_dbcsr_operations,             ONLY: copy_fm_to_dbcsr
@@ -80,9 +80,14 @@ MODULE kpoint_methods
                                               lattice_fft_num_threads,&
                                               lattice_fft_shape,&
                                               regular_kpoint_grid
-   USE kpoint_types,                    ONLY: &
-        find_kpoint_rotation_slot, get_kpoint_info, kind_rotmat_type, kpoint_env_create, &
-        kpoint_env_p_type, kpoint_env_type, kpoint_sym_create, kpoint_sym_type, kpoint_type
+   USE kpoint_types,                    ONLY: find_kpoint_rotation_slot,&
+                                              get_kpoint_info,&
+                                              kind_rotmat_type,&
+                                              kpoint_env_type,&
+                                              kpoint_star_type,&
+                                              kpoint_sym_create,&
+                                              kpoint_sym_type,&
+                                              kpoint_type
    USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
                                               LOCAL_GEMM_PU_HOST,&
                                               local_gemm_ctxt_type
@@ -92,6 +97,7 @@ MODULE kpoint_methods
    USE mathlib,                         ONLY: inv_3x3
    USE memory_utilities,                ONLY: reallocate
    USE message_passing,                 ONLY: mp_cart_type,&
+                                              mp_comm_type,&
                                               mp_para_env_type
    USE parallel_gemm_api,               ONLY: parallel_gemm
    USE particle_types,                  ONLY: particle_type
@@ -113,7 +119,6 @@ MODULE kpoint_methods
                                               neighbor_list_set_p_type
    USE scf_control_types,               ONLY: smear_type
    USE smearing_utils,                  ONLY: Smearkp,&
-                                              Smearkp2,&
                                               smearing_separate_spin,&
                                               smearing_spin_targets
    USE util,                            ONLY: get_limit,&
@@ -158,6 +163,7 @@ MODULE kpoint_methods
    PUBLIC :: kpoint_initialize, kpoint_env_initialize, kpoint_initialize_mos, &
              kpoint_initialize_mo_set
    PUBLIC :: kpoint_init_cell_index, kpoint_set_mo_occupation
+   PUBLIC :: kpoint_star_create, kpoint_star_density, kpoint_star_operator
    PUBLIC :: kpoint_smearing_edge_status
    PUBLIC :: kpoint_density_matrices, kpoint_density_transform, calibrate_symmetry_phases
    PUBLIC :: kpoint_ot_energy_weighted_density
@@ -177,6 +183,213 @@ MODULE kpoint_methods
 ! **************************************************************************************************
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Index the native symmetry contributions without adding little-group multiplicities.
+!>        Each explicit contribution has its original representative weight divided by nwght.
+!>        The corresponding relative weight defines the unweighted operator adjoint, including
+!>        zero-weight representatives. AO blocks follow the native atom order. The cell Fourier
+!>        gauge uses exp(-i*k_target*L_atom), with the original atom images.
+!> \param kpoint Borrowed initialized native k-point metadata.
+!> \param ao_sizes AO block sizes for all atoms, including empty blocks.
+!> \param map Owned contribution indices and borrowed native symmetry data.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_create(kpoint, ao_sizes, map)
+      TYPE(kpoint_type), POINTER                         :: kpoint
+      INTEGER, INTENT(IN)                                :: ao_sizes(:)
+      TYPE(kpoint_star_type), INTENT(OUT)                :: map
+
+      INTEGER                                            :: a, ik, is, link, n, ncontrib, nlink
+      INTEGER, ALLOCATABLE                               :: counts(:)
+      LOGICAL                                            :: valid
+      TYPE(kp_symmetry_op_type)                          :: op
+      TYPE(kpoint_sym_type), POINTER                     :: sym
+
+      CPASSERT(ASSOCIATED(kpoint))
+      CPASSERT(kpoint%nkp > 0)
+      CPASSERT(ASSOCIATED(kpoint%xkp) .AND. ASSOCIATED(kpoint%wkp))
+      CPASSERT(ASSOCIATED(kpoint%kp_sym))
+      CPASSERT(SIZE(kpoint%wkp) == kpoint%nkp)
+      CPASSERT(ALL(SHAPE(kpoint%xkp) == [3, kpoint%nkp]))
+      CPASSERT(ALL(kpoint%wkp >= 0.0_dp))
+      CPASSERT(ABS(SUM(kpoint%wkp) - 1.0_dp) <= 128.0_dp*EPSILON(0.0_dp)*kpoint%nkp)
+      n = SIZE(ao_sizes)
+      CPASSERT(n > 0 .AND. SUM(ao_sizes) > 0)
+      CPASSERT(ALL(ao_sizes >= 0))
+      map%kpoints => kpoint
+      ALLOCATE (map%first(n), map%last(n), counts(n))
+      link = 0
+      DO a = 1, n
+         map%first(a) = link + 1
+         link = link + ao_sizes(a)
+         map%last(a) = link
+      END DO
+      nlink = 0
+      DO ik = 1, kpoint%nkp
+         CPASSERT(ASSOCIATED(kpoint%kp_sym(ik)%kpoint_sym))
+         sym => kpoint%kp_sym(ik)%kpoint_sym
+         ncontrib = 1
+         IF (sym%apply_symmetry) ncontrib = sym%nwght
+         CPASSERT(ncontrib > 0)
+         nlink = nlink + ncontrib
+      END DO
+      ALLOCATE (map%representative(nlink), map%operation(nlink), map%vectors(3, nlink), &
+                map%weights(nlink), map%relative_weights(nlink))
+      link = 0
+      DO ik = 1, kpoint%nkp
+         sym => kpoint%kp_sym(ik)%kpoint_sym
+         ncontrib = 1
+         IF (sym%apply_symmetry) ncontrib = sym%nwght
+         DO is = 1, ncontrib
+            link = link + 1
+            map%representative(link) = ik
+            map%operation(link) = 0
+            map%vectors(:, link) = kpoint%xkp(:, ik)
+            map%relative_weights(link) = 1.0_dp/REAL(ncontrib, dp)
+            map%weights(link) = kpoint%wkp(ik)*map%relative_weights(link)
+            IF (.NOT. sym%apply_symmetry) CYCLE
+            CPASSERT(ASSOCIATED(kpoint%atype) .AND. ASSOCIATED(kpoint%kind_rotmat))
+            CPASSERT(SIZE(kpoint%atype) == n)
+            CALL kp_symmetry_op_init(op, kpoint, sym, is, original_atom_positions=.TRUE.)
+            CPASSERT(SIZE(op%atom_map) == n)
+            CPASSERT(ALL(op%atom_map >= 1 .AND. op%atom_map <= n))
+            CPASSERT(ALL(ao_sizes(op%atom_map) == ao_sizes))
+            counts = 0
+            DO a = 1, n
+               counts(op%atom_map(a)) = counts(op%atom_map(a)) + 1
+               IF (ao_sizes(a) == 0) CYCLE
+               CPASSERT(ASSOCIATED(op%kind_rot(op%atom_kind(a))%rmat))
+               valid = ALL(SHAPE(op%kind_rot(op%atom_kind(a))%rmat) == [ao_sizes(a), ao_sizes(a)])
+               CPASSERT(valid)
+            END DO
+            CPASSERT(ALL(counts == 1))
+            map%operation(link) = is
+            map%vectors(:, link) = sym%xkp(:, is)
+         END DO
+      END DO
+   END SUBROUTINE kpoint_star_create
+
+! **************************************************************************************************
+!> \brief Expand unweighted AO density matrices with native rotations and cell-gauge phases.
+!> \param map Native contribution map.
+!> \param density Replicated AO matrices indexed by irreducible representative.
+!> \param expanded New matrices indexed by explicit contribution, without mesh weights.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_density(map, density, expanded)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+      COMPLEX(dp), INTENT(IN)                            :: density(:, :, :)
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: expanded(:, :, :)
+
+      INTEGER                                            :: link, n
+
+      CPASSERT(ASSOCIATED(map%kpoints))
+      n = SUM(map%last - map%first + 1)
+      CPASSERT(ALL(SHAPE(density) == [n, n, map%kpoints%nkp]))
+      ALLOCATE (expanded(n, n, SIZE(map%weights)))
+      DO link = 1, SIZE(map%weights)
+         CALL kpoint_star_matrix(map, link, density(:, :, map%representative(link)), expanded(:, :, link), .FALSE.)
+      END DO
+   END SUBROUTINE kpoint_star_density
+
+! **************************************************************************************************
+!> \brief Return the weighted adjoint as unweighted irreducible AO operators.
+!>        Averaging by the relative star multiplicity applies each original mesh weight once
+!>        in the native trace pairing. No division by a possibly zero representative weight occurs.
+!> \param map Native contribution map.
+!> \param operators Unweighted operators indexed by explicit contribution.
+!> \param reduced New unweighted operators indexed by irreducible representative.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_operator(map, operators, reduced)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+      COMPLEX(dp), INTENT(IN)                            :: operators(:, :, :)
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: reduced(:, :, :)
+
+      COMPLEX(dp), ALLOCATABLE                           :: matrix(:, :)
+      INTEGER                                            :: ik, link, n
+
+      CPASSERT(ASSOCIATED(map%kpoints))
+      n = SUM(map%last - map%first + 1)
+      CPASSERT(ALL(SHAPE(operators) == [n, n, SIZE(map%weights)]))
+      IF (ALL(map%operation == 0)) THEN
+         ALLOCATE (reduced, SOURCE=operators)
+         RETURN
+      END IF
+      ALLOCATE (reduced(n, n, map%kpoints%nkp), matrix(n, n))
+      reduced = z_zero
+      DO link = 1, SIZE(map%weights)
+         ik = map%representative(link)
+         CALL kpoint_star_matrix(map, link, operators(:, :, link), matrix, .TRUE.)
+         reduced(:, :, ik) = reduced(:, :, ik) + map%relative_weights(link)*matrix
+      END DO
+   END SUBROUTINE kpoint_star_operator
+
+! **************************************************************************************************
+!> \brief Apply one native AO symmetry map or its real-Hermitian trace adjoint.
+!>        Only atom-block workspaces are allocated. No dense AO rotation matrix is formed.
+!> \param map Native contribution map.
+!> \param link Explicit contribution index.
+!> \param matrix Input AO matrix.
+!> \param transformed New AO matrix.
+!> \param adjoint Apply the transpose of the real-linear map, including time reversal.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_matrix(map, link, matrix, transformed, adjoint)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+      INTEGER, INTENT(IN)                                :: link
+      COMPLEX(dp), INTENT(IN)                            :: matrix(:, :)
+      COMPLEX(dp), INTENT(OUT)                           :: transformed(:, :)
+      LOGICAL, INTENT(IN)                                :: adjoint
+
+      INTEGER                                            :: a, b, ia, ib, ik, is, na, nb, shift(3)
+      REAL(dp)                                           :: phase(2, 2)
+      REAL(dp), ALLOCATABLE                              :: cpart(:, :), cwork(:, :), rpart(:, :), &
+                                                            rwork(:, :), work(:, :)
+      REAL(dp), POINTER                                  :: left(:, :), right(:, :)
+      TYPE(kp_symmetry_op_type)                          :: op
+      TYPE(kpoint_sym_type), POINTER                     :: sym
+
+      ik = map%representative(link)
+      is = map%operation(link)
+      IF (is == 0) THEN
+         transformed = matrix
+         RETURN
+      END IF
+      sym => map%kpoints%kp_sym(ik)%kpoint_sym
+      CALL kp_symmetry_op_init(op, map%kpoints, sym, is, original_atom_positions=.TRUE.)
+      transformed = z_zero
+      DO b = 1, SIZE(map%first)
+         nb = map%last(b) - map%first(b) + 1
+         IF (nb == 0) CYCLE
+         ib = op%atom_map(b)
+         right => op%kind_rot(op%atom_kind(b))%rmat
+         DO a = 1, SIZE(map%first)
+            na = map%last(a) - map%first(a) + 1
+            IF (na == 0) CYCLE
+            ia = op%atom_map(a)
+            left => op%kind_rot(op%atom_kind(a))%rmat
+            CALL ensure_work_matrix(rpart, na, nb)
+            CALL ensure_work_matrix(cpart, na, nb)
+            rpart = 0.0_dp
+            cpart = 0.0_dp
+            shift = op%cell_shift(:, a) - op%cell_shift(:, b)
+            IF (adjoint) THEN
+               CALL kp_symmetry_rotate_block(REAL(matrix(map%first(ia):map%last(ia), map%first(ib):map%last(ib)), dp), &
+                                             TRANSPOSE(left), TRANSPOSE(right), .FALSE., 1.0_dp, rpart, work)
+               CALL kp_symmetry_rotate_block(AIMAG(matrix(map%first(ia):map%last(ia), map%first(ib):map%last(ib))), &
+                                             TRANSPOSE(left), TRANSPOSE(right), .FALSE., 1.0_dp, cpart, work)
+               CALL kp_symmetry_phase_factors(shift, op%xkp, op%time_reversal, .FALSE., phase)
+               transformed(map%first(a):map%last(a), map%first(b):map%last(b)) = &
+                  CMPLX(phase(1, 1)*rpart + phase(2, 1)*cpart, phase(1, 2)*rpart + phase(2, 2)*cpart, dp)
+            ELSE
+               CALL kp_symmetry_phase_block(REAL(matrix(map%first(a):map%last(a), map%first(b):map%last(b)), dp), &
+                                            shift, op%xkp, op%time_reversal, rwork, cwork, &
+                                            AIMAG(matrix(map%first(a):map%last(a), map%first(b):map%last(b))))
+               CALL kp_symmetry_rotate_block(rwork, left, right, .FALSE., 1.0_dp, rpart, work)
+               CALL kp_symmetry_rotate_block(cwork, left, right, .FALSE., 1.0_dp, cpart, work)
+               transformed(map%first(ia):map%last(ia), map%first(ib):map%last(ib)) = CMPLX(rpart, cpart, dp)
+            END IF
+         END DO
+      END DO
+   END SUBROUTINE kpoint_star_matrix
 
 ! **************************************************************************************************
 !> \brief Index full-grid links by irreducible k-point without rescanning the complete mesh.
@@ -462,7 +675,9 @@ CONTAINS
                          inversion_symmetry_only=kpoint%inversion_symmetry_only, &
                          use_spglib_reduction= &
                          kpoint%symmetry_reduction_method == use_spglib_kpoint_symmetry, &
-                         use_spglib_backend=kpoint%symmetry_backend == use_spglib_kpoint_backend)
+                         use_spglib_backend=kpoint%symmetry_backend == use_spglib_kpoint_backend, &
+                         integration_grids=kpoint%integration_grids, &
+                         angular_rotations=kpoint%angular_rotations)
          IF (crys_sym%inversion_only) kpoint%inversion_symmetry_only = .TRUE.
          kpoint%nkp = crys_sym%nkpoint
          ALLOCATE (kpoint%xkp(3, kpoint%nkp), kpoint%wkp(kpoint%nkp))
@@ -572,6 +787,8 @@ CONTAINS
                                     use_spglib_reduction= &
                                     kpoint%symmetry_reduction_method == use_spglib_kpoint_symmetry, &
                                     use_spglib_backend=kpoint%symmetry_backend == use_spglib_kpoint_backend, &
+                                    integration_grids=kpoint%integration_grids, &
+                                    angular_rotations=kpoint%angular_rotations, &
                                     partial_property_orbits=partial_property_orbits)
             IF (crys_sym%inversion_only) kpoint%inversion_symmetry_only = .TRUE.
             IF (ASSOCIATED(kpoint%xkp)) THEN
@@ -804,24 +1021,21 @@ CONTAINS
    CONTAINS
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param env ...
+!> \brief Allocate and initialize the states owned by this k-point group.
+!> \param env Owned local states for the orbital or ADMM basis.
 ! **************************************************************************************************
       SUBROUTINE create_local_environments(env)
-         TYPE(kpoint_env_p_type), INTENT(OUT), POINTER      :: env(:)
+         TYPE(kpoint_env_type), INTENT(OUT), POINTER        :: env(:)
 
          INTEGER                                            :: ik, ikk
-         TYPE(kpoint_env_type), POINTER                     :: kp
 
          ALLOCATE (env(nkp_loc))
          DO ik = 1, nkp_loc
             ikk = kpoint%kp_range(1) + ik - 1
-            CALL kpoint_env_create(env(ik)%kpoint_env)
-            kp => env(ik)%kpoint_env
-            kp%nkpoint = ikk
-            kp%wkp = kpoint%wkp(ikk)
-            kp%xkp(1:3) = kpoint%xkp(1:3, ikk)
-            kp%is_local = (kpoint%para_env_kp%num_pe == 1)
+            env(ik)%nkpoint = ikk
+            env(ik)%wkp = kpoint%wkp(ikk)
+            env(ik)%xkp(:) = kpoint%xkp(1:3, ikk)
+            env(ik)%is_local = (kpoint%para_env_kp%num_pe == 1)
          END DO
       END SUBROUTINE create_local_environments
 
@@ -898,9 +1112,9 @@ CONTAINS
          ! Allocate one MO set per spin; its coefficient matrix owns the scalar type.
          DO ik = 1, nkp_loc
             IF (aux_fit) THEN
-               kp => kpoint%kp_aux_env(ik)%kpoint_env
+               kp => kpoint%kp_aux_env(ik)
             ELSE
-               kp => kpoint%kp_env(ik)%kpoint_env
+               kp => kpoint%kp_env(ik)
             END IF
             ALLOCATE (kp%mos(nspin))
             DO is = 1, nspin
@@ -964,9 +1178,9 @@ CONTAINS
             CALL cp_fm_get_info(fmlocal, matrix_struct=matrix_struct)
             DO ik = 1, nkp_loc
                IF (aux_fit) THEN
-                  kp => kpoint%kp_aux_env(ik)%kpoint_env
+                  kp => kpoint%kp_aux_env(ik)
                ELSE
-                  kp => kpoint%kp_env(ik)%kpoint_env
+                  kp => kpoint%kp_env(ik)
                END IF
                ! density matrix
                CALL cp_fm_release(kp%pmat)
@@ -1012,7 +1226,7 @@ CONTAINS
 
       DO ik = 1, SIZE(kpoint%kp_env)
          CALL mpools_get(kpoint%mpools, ao_mo_fm_pools=ao_mo_fm_pools)
-         moskp => kpoint%kp_env(ik)%kpoint_env%mos
+         moskp => kpoint%kp_env(ik)%mos
          CPASSERT(ASSOCIATED(moskp))
          DO ispin = 1, SIZE(moskp)
             IF (ASSOCIATED(moskp(ispin)%mo_coeff) .OR. &
@@ -1582,7 +1796,7 @@ CONTAINS
 
       ! first collect all the eigenvalues
       CALL get_kpoint_info(kpoint, nkp=nkp)
-      kp => kpoint%kp_env(1)%kpoint_env
+      kp => kpoint%kp_env(1)
       nspin = SIZE(kp%mos)
       my_separate_spin_occupations = smearing_separate_spin(smear%fixed_mag_mom)
       IF (PRESENT(separate_spin_occupations)) THEN
@@ -1609,7 +1823,7 @@ CONTAINS
       kplocal = kp_range(2) - kp_range(1) + 1
       DO ikpgr = 1, kplocal
          ik = kp_range(1) + ikpgr - 1
-         kp => kpoint%kp_env(ikpgr)%kpoint_env
+         kp => kpoint%kp_env(ikpgr)
          DO ispin = 1, nspin
             mo_set => kp%mos(ispin)
             CALL get_mo_set(mo_set, eigenvalues=eigenvalues)
@@ -1663,7 +1877,7 @@ CONTAINS
 
          DO ikpgr = 1, kplocal
             ik = kp_range(1) + ikpgr - 1
-            kp => kpoint%kp_env(ikpgr)%kpoint_env
+            kp => kpoint%kp_env(ikpgr)
             DO ispin = 1, nspin
                mo_set => kp%mos(ispin)
                CALL get_mo_set(mo_set, eigenvalues=eigenvalues, occupation_numbers=occupation)
@@ -1686,22 +1900,22 @@ CONTAINS
                ! finite electronic temperature
                IF (nspin == 1) THEN
                   nel = REAL(nelectron, KIND=dp)
-                  CALL Smearkp(wocc(:, :, 1), mus(1), kTS, weig(:, :, 1), nel, wkp, &
+                  CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                                smear%electronic_temperature, 2.0_dp, smear_fermi_dirac)
                   kTS_spin(1) = kTS
                ELSE IF (my_separate_spin_occupations) THEN
                   nel = spin_targets(1)
-                  CALL Smearkp(wocc(:, :, 1), mus(1), kTS, weig(:, :, 1), nel, wkp, &
+                  CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                                smear%electronic_temperature, 1.0_dp, smear_fermi_dirac)
                   kTS_spin(1) = kTS
                   nel = spin_targets(2)
-                  CALL Smearkp(wocc(:, :, 2), mus(2), kTS, weig(:, :, 2), nel, wkp, &
+                  CALL Smearkp(wocc(:, :, 2:2), mus(2), kTS, weig(:, :, 2:2), nel, wkp, &
                                smear%electronic_temperature, 1.0_dp, smear_fermi_dirac)
                   kTS_spin(2) = kTS
                ELSE
                   nel = REAL(ne_a, KIND=dp) + REAL(ne_b, KIND=dp)
-                  CALL Smearkp2(wocc(:, :, :), mu, kTS, weig(:, :, :), nel, wkp, &
-                                smear%electronic_temperature, smear_fermi_dirac)
+                  CALL Smearkp(wocc(:, :, :), mu, kTS, weig(:, :, :), nel, wkp, &
+                               smear%electronic_temperature, 1.0_dp, smear_fermi_dirac)
                   kTS = kTS/2._dp
                   kTS_spin(1:2) = kTS
                   mus(1:2) = mu
@@ -1709,22 +1923,22 @@ CONTAINS
             CASE (smear_gaussian, smear_mp, smear_mv)
                IF (nspin == 1) THEN
                   nel = REAL(nelectron, KIND=dp)
-                  CALL Smearkp(wocc(:, :, 1), mus(1), kTS, weig(:, :, 1), nel, wkp, &
+                  CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                                smear%smearing_width, 2.0_dp, smear%method)
                   kTS_spin(1) = kTS
                ELSE IF (my_separate_spin_occupations) THEN
                   nel = spin_targets(1)
-                  CALL Smearkp(wocc(:, :, 1), mus(1), kTS, weig(:, :, 1), nel, wkp, &
+                  CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                                smear%smearing_width, 1.0_dp, smear%method)
                   kTS_spin(1) = kTS
                   nel = spin_targets(2)
-                  CALL Smearkp(wocc(:, :, 2), mus(2), kTS, weig(:, :, 2), nel, wkp, &
+                  CALL Smearkp(wocc(:, :, 2:2), mus(2), kTS, weig(:, :, 2:2), nel, wkp, &
                                smear%smearing_width, 1.0_dp, smear%method)
                   kTS_spin(2) = kTS
                ELSE
                   nel = REAL(ne_a, KIND=dp) + REAL(ne_b, KIND=dp)
-                  CALL Smearkp2(wocc(:, :, :), mu, kTS, weig(:, :, :), nel, wkp, &
-                                smear%smearing_width, smear%method)
+                  CALL Smearkp(wocc(:, :, :), mu, kTS, weig(:, :, :), nel, wkp, &
+                               smear%smearing_width, 1.0_dp, smear%method)
                   kTS = kTS/2._dp
                   kTS_spin(1:2) = kTS
                   mus(1:2) = mu
@@ -1736,16 +1950,16 @@ CONTAINS
             ! fixed occupations (2/1)
             IF (nspin == 1) THEN
                nel = REAL(nelectron, KIND=dp)
-               CALL Smearkp(wocc(:, :, 1), mus(1), kTS, weig(:, :, 1), nel, wkp, &
+               CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                             0.0_dp, 2.0_dp, smear_gaussian)
                kTS_spin(1) = kTS
             ELSE
                nel = REAL(ne_a, KIND=dp)
-               CALL Smearkp(wocc(:, :, 1), mus(1), kTS, weig(:, :, 1), nel, wkp, &
+               CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                             0.0_dp, 1.0_dp, smear_gaussian)
                kTS_spin(1) = kTS
                nel = REAL(ne_b, KIND=dp)
-               CALL Smearkp(wocc(:, :, 2), mus(2), kTS, weig(:, :, 2), nel, wkp, &
+               CALL Smearkp(wocc(:, :, 2:2), mus(2), kTS, weig(:, :, 2:2), nel, wkp, &
                             0.0_dp, 1.0_dp, smear_gaussian)
                kTS_spin(2) = kTS
             END IF
@@ -1768,7 +1982,7 @@ CONTAINS
          END IF
          DO ikpgr = 1, kplocal
             ik = kp_range(1) + ikpgr - 1
-            kp => kpoint%kp_env(ikpgr)%kpoint_env
+            kp => kpoint%kp_env(ikpgr)
             DO ispin = 1, nspin
                mo_set => kp%mos(ispin)
                CALL get_mo_set(mo_set, eigenvalues=eigenvalues, occupation_numbers=occupation)
@@ -1923,9 +2137,9 @@ CONTAINS
       IF (PRESENT(for_aux_fit)) aux_fit = for_aux_fit
       IF (aux_fit) THEN
          CPASSERT(ASSOCIATED(kpoint%kp_aux_env))
-         kp => kpoint%kp_aux_env(1)%kpoint_env
+         kp => kpoint%kp_aux_env(1)
       ELSE
-         kp => kpoint%kp_env(1)%kpoint_env
+         kp => kpoint%kp_env(1)
       END IF
       CALL get_mo_set(kp%mos(1), nao=nao, nmo=nmo)
       IF (kpoint%use_real_wfn) THEN
@@ -2071,9 +2285,9 @@ CONTAINS
       TYPE(kpoint_env_type), POINTER                     :: kp
 
       IF (aux_fit) THEN
-         kp => kpoint%kp_aux_env(ikpgr)%kpoint_env
+         kp => kpoint%kp_aux_env(ikpgr)
       ELSE
-         kp => kpoint%kp_env(ikpgr)%kpoint_env
+         kp => kpoint%kp_env(ikpgr)
       END IF
       CALL get_mo_set(kp%mos(ispin), occupation_numbers=occupation, eigenvalues=eigenvalues)
       IF (wtype) THEN
@@ -2158,7 +2372,7 @@ CONTAINS
       pmat_diag = 0.0_dp
 
       ! work matrix
-      CALL cp_fm_get_info(kpoint%kp_env(1)%kpoint_env%pmat(1, 1), &
+      CALL cp_fm_get_info(kpoint%kp_env(1)%pmat(1, 1), &
                           matrix_struct=matrix_struct, nrow_global=nao)
       IF (kpoint%use_real_wfn) THEN
          CALL cp_fm_create(f1work, matrix_struct, nrow=nao, ncol=nao)
@@ -2173,7 +2387,7 @@ CONTAINS
       CALL get_kpoint_info(kpoint, kp_range=kp_range)
       kplocal = kp_range(2) - kp_range(1) + 1
       DO ikpgr = 1, kplocal
-         kp => kpoint%kp_env(ikpgr)%kpoint_env
+         kp => kpoint%kp_env(ikpgr)
          DO ispin = 1, nspin
             IF (kpoint%use_real_wfn) THEN
                pmat => kp%pmat(1, ispin)
@@ -2330,9 +2544,9 @@ CONTAINS
       END IF
       ! initialize real space density matrices
       IF (aux_fit) THEN
-         kp => kpoint%kp_aux_env(1)%kpoint_env
+         kp => kpoint%kp_aux_env(1)
       ELSE
-         kp => kpoint%kp_env(1)%kpoint_env
+         kp => kpoint%kp_env(1)
       END IF
       nspin = SIZE(kp%mos)
       nc = SIZE(kp%pmat, 1)
@@ -2347,9 +2561,9 @@ CONTAINS
       DO ispin = 1, nspin
          DO ikp = 1, kplocal
             IF (aux_fit) THEN
-               kp => kpoint%kp_aux_env(ikp)%kpoint_env
+               kp => kpoint%kp_aux_env(ikp)
             ELSE
-               kp => kpoint%kp_env(ikp)%kpoint_env
+               kp => kpoint%kp_env(ikp)
             END IF
             DO ic = 1, nc
                IF (PRESENT(pmat_ext)) THEN
@@ -3680,13 +3894,15 @@ CONTAINS
 !> \param is index in the existing symmetry contribution list
 !> \param for_aux_fit ...
 !> \param mixed_aux_orb ...
+!> \param original_atom_positions Use the symmetry shifts for the input atom images.
 ! **************************************************************************************************
-   SUBROUTINE kp_symmetry_op_init(op, kpoint, kpsym, is, for_aux_fit, mixed_aux_orb)
+   SUBROUTINE kp_symmetry_op_init(op, kpoint, kpsym, is, for_aux_fit, mixed_aux_orb, original_atom_positions)
       TYPE(kp_symmetry_op_type), INTENT(OUT)             :: op
       TYPE(kpoint_type), POINTER                         :: kpoint
       TYPE(kpoint_sym_type), POINTER                     :: kpsym
       INTEGER, INTENT(IN)                                :: is
-      LOGICAL, INTENT(IN), OPTIONAL                      :: for_aux_fit, mixed_aux_orb
+      LOGICAL, INTENT(IN), OPTIONAL                      :: for_aux_fit, mixed_aux_orb, &
+                                                            original_atom_positions
 
       INTEGER                                            :: iatom, rot_slot
       LOGICAL                                            :: aux_fit, has_phase, my_mixed, perm, &
@@ -3715,6 +3931,9 @@ CONTAINS
       op%atom_map => kpsym%f0(:, is)
       op%atom_kind => kpoint%atype
       op%cell_shift => kpsym%fcell_gauge(:, :, is)
+      IF (PRESENT(original_atom_positions)) THEN
+         IF (original_atom_positions) op%cell_shift => kpsym%fcell(:, :, is)
+      END IF
       op%xkp(:) = kpsym%xkp(:, is)
       op%time_reversal = kpsym%rotp(is) < 0
 
@@ -3751,15 +3970,21 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'symtrans_phase'
 
-      INTEGER                                            :: handle, icol, ip, irow, jcol, jp, jrow, &
-                                                            mynode, nthreads, numnodes, owner
+      INTEGER :: blk_size, group_handle, handle, iblk, icol, ip, iproc, irow, jcol, jp, jrow, &
+         m_pos, mynode, ncols_t, ncomp, nrows_t, nthreads, numnodes, owner, total_recv_blks, &
+         total_recv_vals, total_send_blks, total_send_vals, v_pos
+      INTEGER, ALLOCATABLE, DIMENSION(:) :: recv_meta, rmeta_cnt, rmeta_displ, rval_cnt, &
+         rval_displ, send_meta, smeta_cnt, smeta_displ, smeta_pos, sval_cnt, sval_displ, sval_pos
+      INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: recv_counts, send_counts
       INTEGER, DIMENSION(3)                              :: shift
       LOGICAL                                            :: found, trans
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: cwork, rwork, twork
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: recv_data, send_data
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: crot, cwork, rrot, rwork, twork
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: cblock, left_rot, rblock, right_rot, &
                                                             scblock, srblock
       TYPE(dbcsr_distribution_type)                      :: dist
       TYPE(dbcsr_iterator_type)                          :: iter
+      TYPE(mp_comm_type)                                 :: group
 
       CALL timeset(routineN, handle)
 
@@ -3771,68 +3996,219 @@ CONTAINS
       END IF
 
       CALL dbcsr_get_info(rpmat, distribution=dist)
-      CALL dbcsr_distribution_get(dist, mynode=mynode, numnodes=numnodes)
-      IF (numnodes /= 1 .AND. op%redistribute) THEN
-         CALL dbcsr_replicate_all(rpmat)
-         IF (.NOT. real_only) CALL dbcsr_replicate_all(cpmat)
-      END IF
+      CALL dbcsr_distribution_get(dist, group=group_handle, mynode=mynode, numnodes=numnodes)
 
       CALL dbcsr_set(srpmat, 0.0_dp)
       IF (.NOT. real_only) CALL dbcsr_set(scpmat, 0.0_dp)
 
-      nthreads = 1
-!$    nthreads = omp_get_max_threads()
-      ! Atom permutations preserve row ownership, while block scheduling can race on a target row.
+      IF (numnodes == 1 .OR. .NOT. op%redistribute) THEN
+         nthreads = 1
+!$       nthreads = omp_get_max_threads()
+         ! Atom permutations preserve row ownership, while block scheduling can race on a target row.
 !$OMP PARALLEL DEFAULT(NONE) NUM_THREADS(nthreads) &
-!$OMP SHARED(rpmat,cpmat,srpmat,scpmat,real_only,op,reverse_phase,mynode) &
+!$OMP SHARED(rpmat,cpmat,srpmat,scpmat,real_only,op,reverse_phase) &
 !$OMP PRIVATE(iter,irow,icol,rblock,cblock,rwork,cwork,twork,left_rot,right_rot,shift, &
-!$OMP         found,ip,jp,jrow,jcol,trans,srblock,scblock,owner)
-      CALL dbcsr_iterator_readonly_start(iter, rpmat, dynamic=.TRUE., dynamic_byrows=.TRUE.)
-      DO WHILE (dbcsr_iterator_blocks_left(iter))
-         CALL dbcsr_iterator_next_block(iter, irow, icol, rblock)
-         shift(:) = op%cell_shift(:, icol) - op%cell_shift(:, irow)
-         IF (reverse_phase) shift(:) = -shift
-         IF (real_only) THEN
-            CALL kp_symmetry_phase_block(rblock, shift, op%xkp, op%time_reversal, rwork)
-         ELSE
-            CALL dbcsr_get_readonly_block_p(matrix=cpmat, row=irow, col=icol, block=cblock, found=found)
-            IF (.NOT. found) NULLIFY (cblock)
-            CALL kp_symmetry_phase_block(rblock, shift, op%xkp, op%time_reversal, rwork, cwork, cblock)
-         END IF
+!$OMP         found,ip,jp,jrow,jcol,trans,srblock,scblock)
+         CALL dbcsr_iterator_readonly_start(iter, rpmat)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, irow, icol, rblock)
+            shift(:) = op%cell_shift(:, icol) - op%cell_shift(:, irow)
+            IF (reverse_phase) shift(:) = -shift
+            IF (real_only) THEN
+               CALL kp_symmetry_phase_block(rblock, shift, op%xkp, op%time_reversal, rwork)
+            ELSE
+               CALL dbcsr_get_readonly_block_p(matrix=cpmat, row=irow, col=icol, block=cblock, found=found)
+               IF (.NOT. found) NULLIFY (cblock)
+               CALL kp_symmetry_phase_block(rblock, shift, op%xkp, op%time_reversal, rwork, cwork, cblock)
+            END IF
 
-         ip = op%atom_map(irow)
-         jp = op%atom_map(icol)
-         jrow = MIN(ip, jp)
-         jcol = MAX(ip, jp)
-         trans = ip > jp
-         IF (trans) THEN
-            left_rot => op%kind_rot(op%atom_kind(icol))%rmat
-            right_rot => op%kind_rot_right(op%atom_kind(irow))%rmat
-         ELSE
-            left_rot => op%kind_rot(op%atom_kind(irow))%rmat
-            right_rot => op%kind_rot_right(op%atom_kind(icol))%rmat
-         END IF
+            ip = op%atom_map(irow)
+            jp = op%atom_map(icol)
+            jrow = MIN(ip, jp)
+            jcol = MAX(ip, jp)
+            trans = ip > jp
+            IF (trans) THEN
+               left_rot => op%kind_rot(op%atom_kind(icol))%rmat
+               right_rot => op%kind_rot_right(op%atom_kind(irow))%rmat
+            ELSE
+               left_rot => op%kind_rot(op%atom_kind(irow))%rmat
+               right_rot => op%kind_rot_right(op%atom_kind(icol))%rmat
+            END IF
 
-         CALL dbcsr_get_block_p(matrix=srpmat, row=jrow, col=jcol, block=srblock, found=found)
-         IF (.NOT. found) THEN
-            CALL dbcsr_get_stored_coordinates(srpmat, jrow, jcol, owner)
-            CPASSERT(owner /= mynode)
-            CYCLE
-         END IF
-         CALL kp_symmetry_rotate_block(rwork, left_rot, right_rot, trans, 1.0_dp, srblock, twork)
-         IF (.NOT. real_only) THEN
-            CALL dbcsr_get_block_p(matrix=scpmat, row=jrow, col=jcol, block=scblock, found=found)
+            CALL dbcsr_get_block_p(matrix=srpmat, row=jrow, col=jcol, block=srblock, found=found)
             CPASSERT(found)
-            ! Returning to the stored upper triangle conjugates the imaginary part.
-            CALL kp_symmetry_rotate_block(cwork, left_rot, right_rot, trans, &
-                                          MERGE(-1.0_dp, 1.0_dp, trans), scblock, twork)
-         END IF
-      END DO
-      CALL dbcsr_iterator_stop(iter)
+            CALL kp_symmetry_rotate_block(rwork, left_rot, right_rot, trans, 1.0_dp, srblock, twork)
+            IF (.NOT. real_only) THEN
+               CALL dbcsr_get_block_p(matrix=scpmat, row=jrow, col=jcol, block=scblock, found=found)
+               CPASSERT(found)
+               ! Returning to the stored upper triangle conjugates the imaginary part.
+               CALL kp_symmetry_rotate_block(cwork, left_rot, right_rot, trans, &
+                                             MERGE(-1.0_dp, 1.0_dp, trans), scblock, twork)
+            END IF
+         END DO
+         CALL dbcsr_iterator_stop(iter)
 !$OMP END PARALLEL
-      IF (numnodes /= 1 .AND. op%redistribute) THEN
-         CALL dbcsr_distribute(rpmat)
-         IF (.NOT. real_only) CALL dbcsr_distribute(cpmat)
+      ELSE
+         CALL group%set_handle(group_handle)
+         ncomp = MERGE(1, 2, real_only)
+         ALLOCATE (send_counts(2, numnodes), recv_counts(2, numnodes))
+         send_counts = 0
+
+         CALL dbcsr_iterator_readonly_start(iter, rpmat)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, irow, icol, rblock)
+            ip = op%atom_map(irow)
+            jp = op%atom_map(icol)
+            jrow = MIN(ip, jp)
+            jcol = MAX(ip, jp)
+            CALL dbcsr_get_stored_coordinates(srpmat, jrow, jcol, owner)
+            IF (owner /= mynode) THEN
+               trans = ip > jp
+               IF (trans) THEN
+                  nrows_t = SIZE(op%kind_rot(op%atom_kind(icol))%rmat, 1)
+                  ncols_t = SIZE(op%kind_rot_right(op%atom_kind(irow))%rmat, 1)
+               ELSE
+                  nrows_t = SIZE(op%kind_rot(op%atom_kind(irow))%rmat, 1)
+                  ncols_t = SIZE(op%kind_rot_right(op%atom_kind(icol))%rmat, 1)
+               END IF
+               send_counts(1, owner + 1) = send_counts(1, owner + 1) + 1
+               send_counts(2, owner + 1) = send_counts(2, owner + 1) + ncomp*nrows_t*ncols_t
+            END IF
+         END DO
+         CALL dbcsr_iterator_stop(iter)
+
+         CALL group%alltoall(send_counts, recv_counts, 2)
+
+         ALLOCATE (smeta_cnt(numnodes), smeta_displ(numnodes), smeta_pos(numnodes))
+         ALLOCATE (rmeta_cnt(numnodes), rmeta_displ(numnodes))
+         ALLOCATE (sval_cnt(numnodes), sval_displ(numnodes), sval_pos(numnodes))
+         ALLOCATE (rval_cnt(numnodes), rval_displ(numnodes))
+         smeta_cnt(:) = 2*send_counts(1, :)
+         rmeta_cnt(:) = 2*recv_counts(1, :)
+         sval_cnt(:) = send_counts(2, :)
+         rval_cnt(:) = recv_counts(2, :)
+         smeta_displ(1) = 0
+         rmeta_displ(1) = 0
+         sval_displ(1) = 0
+         rval_displ(1) = 0
+         DO iproc = 2, numnodes
+            smeta_displ(iproc) = smeta_displ(iproc - 1) + smeta_cnt(iproc - 1)
+            rmeta_displ(iproc) = rmeta_displ(iproc - 1) + rmeta_cnt(iproc - 1)
+            sval_displ(iproc) = sval_displ(iproc - 1) + sval_cnt(iproc - 1)
+            rval_displ(iproc) = rval_displ(iproc - 1) + rval_cnt(iproc - 1)
+         END DO
+         smeta_pos(:) = smeta_displ(:)
+         sval_pos(:) = sval_displ(:)
+
+         total_send_blks = SUM(send_counts(1, :))
+         total_send_vals = SUM(send_counts(2, :))
+         total_recv_blks = SUM(recv_counts(1, :))
+         total_recv_vals = SUM(recv_counts(2, :))
+         ALLOCATE (send_meta(MAX(1, 2*total_send_blks)), recv_meta(MAX(1, 2*total_recv_blks)))
+         ALLOCATE (send_data(MAX(1, total_send_vals)), recv_data(MAX(1, total_recv_vals)))
+
+         CALL dbcsr_iterator_readonly_start(iter, rpmat)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, irow, icol, rblock)
+            shift(:) = op%cell_shift(:, icol) - op%cell_shift(:, irow)
+            IF (reverse_phase) shift(:) = -shift
+            IF (real_only) THEN
+               CALL kp_symmetry_phase_block(rblock, shift, op%xkp, op%time_reversal, rwork)
+            ELSE
+               CALL dbcsr_get_readonly_block_p(matrix=cpmat, row=irow, col=icol, block=cblock, found=found)
+               IF (.NOT. found) NULLIFY (cblock)
+               CALL kp_symmetry_phase_block(rblock, shift, op%xkp, op%time_reversal, rwork, cwork, cblock)
+            END IF
+
+            ip = op%atom_map(irow)
+            jp = op%atom_map(icol)
+            jrow = MIN(ip, jp)
+            jcol = MAX(ip, jp)
+            trans = ip > jp
+            IF (trans) THEN
+               left_rot => op%kind_rot(op%atom_kind(icol))%rmat
+               right_rot => op%kind_rot_right(op%atom_kind(irow))%rmat
+            ELSE
+               left_rot => op%kind_rot(op%atom_kind(irow))%rmat
+               right_rot => op%kind_rot_right(op%atom_kind(icol))%rmat
+            END IF
+
+            CALL dbcsr_get_stored_coordinates(srpmat, jrow, jcol, owner)
+            IF (owner == mynode) THEN
+               CALL dbcsr_get_block_p(matrix=srpmat, row=jrow, col=jcol, block=srblock, found=found)
+               CPASSERT(found)
+               CALL kp_symmetry_rotate_block(rwork, left_rot, right_rot, trans, 1.0_dp, srblock, twork)
+               IF (.NOT. real_only) THEN
+                  CALL dbcsr_get_block_p(matrix=scpmat, row=jrow, col=jcol, block=scblock, found=found)
+                  CPASSERT(found)
+                  ! Returning to the stored upper triangle conjugates the imaginary part.
+                  CALL kp_symmetry_rotate_block(cwork, left_rot, right_rot, trans, &
+                                                MERGE(-1.0_dp, 1.0_dp, trans), scblock, twork)
+               END IF
+            ELSE
+               nrows_t = SIZE(left_rot, 1)
+               ncols_t = SIZE(right_rot, 1)
+               blk_size = nrows_t*ncols_t
+               m_pos = smeta_pos(owner + 1)
+               send_meta(m_pos + 1) = jrow
+               send_meta(m_pos + 2) = jcol
+               smeta_pos(owner + 1) = m_pos + 2
+
+               CALL ensure_work_matrix(rrot, nrows_t, ncols_t)
+               rrot(:, :) = 0.0_dp
+               CALL kp_symmetry_rotate_block(rwork, left_rot, right_rot, trans, 1.0_dp, rrot, twork)
+               v_pos = sval_pos(owner + 1)
+               IF (blk_size > 0) THEN
+                  send_data(v_pos + 1:v_pos + blk_size) = RESHAPE(rrot, [blk_size])
+                  v_pos = v_pos + blk_size
+               END IF
+               IF (.NOT. real_only) THEN
+                  CALL ensure_work_matrix(crot, nrows_t, ncols_t)
+                  crot(:, :) = 0.0_dp
+                  ! Returning to the stored upper triangle conjugates the imaginary part.
+                  CALL kp_symmetry_rotate_block(cwork, left_rot, right_rot, trans, &
+                                                MERGE(-1.0_dp, 1.0_dp, trans), crot, twork)
+                  IF (blk_size > 0) THEN
+                     send_data(v_pos + 1:v_pos + blk_size) = RESHAPE(crot, [blk_size])
+                     v_pos = v_pos + blk_size
+                  END IF
+               END IF
+               sval_pos(owner + 1) = v_pos
+            END IF
+         END DO
+         CALL dbcsr_iterator_stop(iter)
+
+         CALL group%alltoall(send_meta, smeta_cnt, smeta_displ, recv_meta, rmeta_cnt, rmeta_displ)
+         CALL group%alltoall(send_data, sval_cnt, sval_displ, recv_data, rval_cnt, rval_displ)
+
+         v_pos = 1
+         DO iblk = 1, total_recv_blks
+            jrow = recv_meta(2*(iblk - 1) + 1)
+            jcol = recv_meta(2*(iblk - 1) + 2)
+            CALL dbcsr_get_block_p(matrix=srpmat, row=jrow, col=jcol, block=srblock, found=found)
+            CPASSERT(found)
+            nrows_t = SIZE(srblock, 1)
+            ncols_t = SIZE(srblock, 2)
+            blk_size = nrows_t*ncols_t
+            IF (blk_size > 0) THEN
+               srblock(:, :) = srblock(:, :) + &
+                               RESHAPE(recv_data(v_pos:v_pos + blk_size - 1), [nrows_t, ncols_t])
+               v_pos = v_pos + blk_size
+            END IF
+            IF (.NOT. real_only) THEN
+               CALL dbcsr_get_block_p(matrix=scpmat, row=jrow, col=jcol, block=scblock, found=found)
+               CPASSERT(found)
+               IF (blk_size > 0) THEN
+                  scblock(:, :) = scblock(:, :) + &
+                                  RESHAPE(recv_data(v_pos:v_pos + blk_size - 1), [nrows_t, ncols_t])
+                  v_pos = v_pos + blk_size
+               END IF
+            END IF
+         END DO
+
+         DEALLOCATE (send_counts, recv_counts, send_meta, recv_meta, send_data, recv_data)
+         DEALLOCATE (smeta_cnt, smeta_displ, smeta_pos, rmeta_cnt, rmeta_displ)
+         DEALLOCATE (sval_cnt, sval_displ, sval_pos, rval_cnt, rval_displ)
       END IF
 
       CALL timestop(handle)

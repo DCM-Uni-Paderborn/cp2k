@@ -105,7 +105,7 @@ CONTAINS
 
       para => points%blacs_env_all%para_env
       nmo = SIZE(values, 1)/2
-      CALL get_mo_set(points%kp_env(1)%kpoint_env%mos(1), nao=nao)
+      CALL get_mo_set(points%kp_env(1)%mos(1), nao=nao)
       CPASSERT(SIZE(values, 1) == 2*nmo .AND. SIZE(values, 2) == SIZE(xkp, 2))
       CPASSERT(ALL(SHAPE(coefficients) == [2*nmo, SIZE(band_map), SIZE(xkp, 2)]))
       NULLIFY (ao_struct, mo_struct, work_struct)
@@ -143,7 +143,7 @@ CONTAINS
       owners = 0
       DO ir = points%kp_range(1), points%kp_range(2)
          ilocal = ir - points%kp_range(1) + 1
-         kp => points%kp_env(ilocal)%kpoint_env
+         kp => points%kp_env(ilocal)
          CALL cp_cfm_get_submatrix(kp%mos(1)%cmo_coeff, source)
          CALL get_mo_set(kp%mos(1), eigenvalues=scalar_values)
          ! Visit the representative first, retaining only one complete SOC source frame per group.

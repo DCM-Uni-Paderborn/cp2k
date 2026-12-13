@@ -101,7 +101,7 @@ MODULE qs_scf
         ot_precond_none, ot_precond_s_inverse, outer_scf_becke_constraint, &
         outer_scf_hirshfeld_constraint, outer_scf_optimizer_broyden, &
         outer_scf_optimizer_newton_ls, plus_u_lowdin, plus_u_tensorial, sic_eo, smear_fermi_dirac, &
-        smear_gaussian, smear_mp, smear_mv, tblite_scc_mixer_tblite
+        smear_gaussian, smear_mp, smear_mv, soc_method_self_consistent, tblite_scc_mixer_tblite
    USE input_section_types,             ONLY: section_vals_get_subs_vals,&
                                               section_vals_type
    USE kinds,                           ONLY: default_path_length,&
@@ -254,6 +254,7 @@ MODULE qs_scf
                                               scf_control_type
    USE smeagol_interface,               ONLY: run_smeagol_bulktrans,&
                                               run_smeagol_emtrans
+   USE soc_total_energy,                ONLY: spinor_density_matrix_in_scf_step
    USE tblite_interface,                ONLY: tb_get_energy,&
                                               tb_native_scc_mixer_active,&
                                               tb_scf_mixer_error,&
@@ -852,6 +853,11 @@ CONTAINS
                CALL tb_get_energy(qs_env, qs_env%tb_tblite, energy)
             END IF
 
+            ! DFT%SOC: spin-traced density matrix of the spinors in p_mix_new
+            IF (dft_control%soc_method == soc_method_self_consistent) THEN
+               CALL spinor_density_matrix_in_scf_step(qs_env, scf_env)
+            END IF
+
             IF (scf_control%diagonalization%update_method == diag_update_method_adiis) THEN
                CALL qs_scf_commit_density_candidate(scf_env, rho)
                density_full_step = .TRUE.
@@ -1271,7 +1277,7 @@ CONTAINS
       END IF
 
       DO ik = 1, SIZE(kpoints%kp_env)
-         kp => kpoints%kp_env(ik)%kpoint_env
+         kp => kpoints%kp_env(ik)
          IF (ASSOCIATED(kp%mos)) THEN
             DO ispin = 1, SIZE(kp%mos)
                CALL deallocate_mo_set(kp%mos(ispin))
@@ -1374,11 +1380,19 @@ CONTAINS
 
       IF (do_kpoints) THEN
          IF (ALLOCATED(kpoints%native_density)) THEN
-            IF (scf_env%method /= general_diag_method_nr .OR. &
-                scf_control%diagonalization%update_method == diag_update_method_adiis .OR. &
-                (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr)) THEN
-               CPABORT("Inverse Bloch SCF requires STANDARD and direct mixing")
-            END IF
+            SELECT CASE (scf_env%method)
+            CASE (general_diag_method_nr)
+               IF (scf_control%diagonalization%update_method == diag_update_method_adiis .OR. &
+                   (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr)) THEN
+                  CPABORT("Augmented Bloch SCF requires STANDARD and direct or no mixing")
+               END IF
+            CASE (ot_method_nr)
+               IF (scf_env%mixing_method /= no_mixing_nr .OR. dft_control%smear .OR. scf_control%smear%do_smear) THEN
+                  CPABORT("Augmented Bloch OT requires fixed occupations and no density mixing")
+               END IF
+            CASE DEFAULT
+               CPABORT("Augmented Bloch SCF requires STANDARD diagonalization or OT")
+            END SELECT
             IF (.NOT. kpoints%native_density_seeded) THEN
                CALL qs_upf_inverse_scf_core(qs_env%ks_env)
                CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks_kp, matrix_metric_kp=matrix_s_kp)
@@ -2095,8 +2109,7 @@ CONTAINS
       IF (local_init) ALLOCATE (local_s(2, SIZE(kpoints%kp_env)*nspin_ot), local_c(SIZE(kpoints%kp_env)*nspin_ot))
 
       DO ikpoint_local = 1, SIZE(kpoints%kp_env)
-         kp => kpoints%kp_env(ikpoint_local)%kpoint_env
-         CPASSERT(ASSOCIATED(kp))
+         kp => kpoints%kp_env(ikpoint_local)
          CPASSERT(ASSOCIATED(kp%mos))
          CPASSERT(ASSOCIATED(kp%ot_smat))
          CPASSERT(nspin_ot <= SIZE(kp%mos))
@@ -2311,7 +2324,7 @@ CONTAINS
       END IF
       ALLOCATE (scf_env%ot_preconditioner(n_ot_channels))
       DO local_kpoint = 1, SIZE(kpoints%kp_env)
-         kp => kpoints%kp_env(local_kpoint)%kpoint_env
+         kp => kpoints%kp_env(local_kpoint)
          ikpoint = kp%nkpoint
          DO ispin = 1, nspin_ot
             ot_channel = qs_ot_channel_index(ispin, ikpoint, nspin_ot)
@@ -2328,7 +2341,7 @@ CONTAINS
          nlocal = SIZE(kpoints%kp_env)*nspin_ot
          ALLOCATE (local_c(2, nlocal), local_h(2, nlocal), local_s(2, nlocal))
          DO local_kpoint = 1, SIZE(kpoints%kp_env)
-            kp => kpoints%kp_env(local_kpoint)%kpoint_env
+            kp => kpoints%kp_env(local_kpoint)
             DO ispin = 1, nspin_ot
                ot_channel = qs_ot_channel_index(ispin, kp%nkpoint, nspin_ot)
                local_channel = ot_channel - first_channel + 1
@@ -2355,8 +2368,7 @@ CONTAINS
       END IF
 
       DO local_kpoint = 1, SIZE(kpoints%kp_env)
-         kp => kpoints%kp_env(local_kpoint)%kpoint_env
-         CPASSERT(ASSOCIATED(kp))
+         kp => kpoints%kp_env(local_kpoint)
          CPASSERT(ASSOCIATED(kp%ot_hmat))
          CPASSERT(ASSOCIATED(kp%ot_smat))
          CPASSERT(SIZE(kp%ot_smat) >= 2)

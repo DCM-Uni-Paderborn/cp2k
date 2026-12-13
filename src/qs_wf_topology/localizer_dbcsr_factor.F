@@ -14,7 +14,7 @@ MODULE localizer_dbcsr_factor
         dbcsr_create, dbcsr_distribution_new, dbcsr_distribution_release, dbcsr_distribution_type, &
         dbcsr_finalize, dbcsr_get_block_p, dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, &
         dbcsr_iterator_start, dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_put_block, &
-        dbcsr_release, dbcsr_type, dbcsr_type_no_symmetry
+        dbcsr_release, dbcsr_type, dbcsr_type_no_symmetry, dbcsr_work_create
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp,&
                                               int_8
@@ -367,8 +367,8 @@ CONTAINS
       sizes(nb) = order - (nb - 1)*tile_size
       CALL dbcsr_distribution_new(distribution, group=para_env%get_handle(), pgrid=grid, &
                                   row_dist=row_dist, col_dist=col_dist)
-      CALL dbcsr_create(matrix, 'LOCALIZER SCHUR', distribution, dbcsr_type_no_symmetry, sizes, sizes, &
-                        mutable_work=.TRUE.)
+      CALL dbcsr_create(matrix, 'LOCALIZER SCHUR', distribution, dbcsr_type_no_symmetry, sizes, sizes)
+      CALL dbcsr_work_create(matrix, work_mutable=.TRUE.)
       CALL dbcsr_distribution_release(distribution)
       ALLOCATE (send_count(0:np - 1), recv_count(0:np - 1), send_disp(0:np - 1), &
                 recv_disp(0:np - 1), position(0:np - 1))

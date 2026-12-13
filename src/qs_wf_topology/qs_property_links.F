@@ -229,12 +229,12 @@ CONTAINS
             IF (context%cached_points(1, group) /= ik) THEN
                destination => empty
                IF (mygroup == group) destination => context%c_left
-               CALL cp_cfm_copy_general(full%kp_env(ik)%kpoint_env%mos(spin)%cmo_coeff, destination, para)
+               CALL cp_cfm_copy_general(full%kp_env(ik)%mos(spin)%cmo_coeff, destination, para)
             END IF
             IF (context%cached_points(2, group) /= ik2) THEN
                destination => empty
                IF (mygroup == group) destination => context%c_right
-               CALL cp_cfm_copy_general(full%kp_env(ik2)%kpoint_env%mos(spin)%cmo_coeff, destination, para)
+               CALL cp_cfm_copy_general(full%kp_env(ik2)%mos(spin)%cmo_coeff, destination, para)
             END IF
             context%cached_points(:, group) = [ik, ik2]
          END DO

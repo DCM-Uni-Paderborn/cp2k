@@ -10,7 +10,7 @@ QS/regtest-kp-unfold
 QS/regtest-libgint                                          libGint libint offload_cuda
 MIMIC/regtest-qmmm                                          mimic mpiranks==4
 TMC/regtest_ana_on_the_fly                                  parallel mpiranks>2
-QS/regtest-cusolver                                         cusolvermp
+QS/regtest-cusolver                                         cusolver
 QS/regtest-dlaf                                             dlaf spglib
 QS/regtest-dlaf-2                                           dlaf libint
 QS/regtest-openpmd                                          openpmd
@@ -39,6 +39,7 @@ QS/regtest-hfx                                              libint
 QS/regtest-debug-6                                          libint
 QS/regtest-gpw-8
 QS/regtest-scalable-gw                                      libint
+QS/regtest-scalable-gw-kpoints                              libint
 Fist/regtest-opt
 QS/regtest-gapw_xc                                          libint
 xTB/regtest-gfn0-m1                                         libdftd4
@@ -57,6 +58,7 @@ Fist/regtest-7-2
 QS/regtest-xastdp                                           libint libxc
 QS/regtest-plus_u
 QS/regtest-kp-hfx-ri-admm-2                                 libint
+QS/regtest-kp-hfx-admm                                      libint
 QS/regtest-ot-1
 QS/regtest-ls-rtp
 xTB/regtest-gfn0-m2                                         libdftd4
@@ -64,6 +66,8 @@ QS/regtest-kp-3
 QS/regtest-gw-realspace                                     libint
 QS/regtest-gw-realspace-kp                                  libint
 QS/regtest-rpa-realspace-kp                                 libint
+QS/regtest-soc-kp                                           libint
+QS/regtest-soc-gamma                                        libint
 QS/regtest-nlcc-1                                           libint libxc
 SE/regtest-2-1
 QMMM/QS/regtest-1
@@ -186,6 +190,7 @@ QS/regtest-dft-vdw-corr-4                                   libdftd4
 QS/regtest-pod
 QS/regtest-dft-d4-auto-ref                                  libdftd4 libint libxc
 QS/regtest-rtbse                                            libint
+QS/regtest-sbe                                              libint !ifx
 QS/regtest-skala-native-gpw-coords                          skala
 QS/regtest-stda-force-3                                     libint
 QS/regtest-gw2x                                             libint libxc
@@ -366,6 +371,7 @@ QS/regtest-cdft-4-1
 QS/regtest-ps-implicit-2-3
 QS/regtest-skala-native-gapw-ae-kp                          skala
 QS/regtest-gauxc-api                                        gauxc
+QS/regtest-gauxc-model                                      gauxc gauxc_host gauxc_onedft
 QS/regtest-double-hybrid-grad-numer-meta                    libxc
 QMMM/QS/regtest-image
 QS/regtest-mp2-lr-stress                                    libint

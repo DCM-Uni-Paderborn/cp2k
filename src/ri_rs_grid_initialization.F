@@ -12,7 +12,7 @@ MODULE ri_rs_grid_initialization
    USE basis_set_types,                 ONLY: gto_basis_set_type
    USE cell_types,                      ONLY: cell_type
    USE input_constants,                 ONLY: do_gapw_log,&
-                                              ri_rs_small_cell_full_kp
+                                              ri_rs_kp
    USE kinds,                           ONLY: default_string_length,&
                                               dp,&
                                               int_8
@@ -72,7 +72,7 @@ CONTAINS
 !> α_initial = max(30, 2 RS_AO_RATIO). The factor two provides candidates that can be discarded by
 !> the atomic Voronoi filter. The requested initial RI-RS grid of atom A contains
 !>
-!> (4)  N_R^A = ceil(α * N_AO^A)
+!> (4)  N_R^A = ceil(α N_AO^A)
 !>
 !> points, with α = RS_AO_RATIO of the atomic kind (rs_ao_ratio_of_kind). Around every atom A, a
 !> cluster is defined as
@@ -86,7 +86,7 @@ CONTAINS
 !>
 !> For cluster C_A, Cholesky selection is performed on
 !>
-!> (7)  D_ll' = [Σ_(μ in C_A) ϕ_μ(r_l) ϕ_μ(r_l')]^2.
+!> (7)  D_ll' = [Σ_(μ in C_A) ϕ_μ(r_l) ϕ_μ(r_l')]².
 !>
 !> The first grid point is the point with the largest diagonal element,
 !>
@@ -96,7 +96,7 @@ CONTAINS
 !>
 !> (9)  L_lk = [D_lq_k - Σ_(j<k) L_lj L_q_kj]/sqrt(d_q_k^(k-1)),
 !>
-!> (10) d_l^(k) = max(0, d_l^(k-1) - L_lk^2),
+!> (10) d_l^(k) = max(0, d_l^(k-1) - L_lk²),
 !>
 !> and the next point q_(k+1) is the point with the largest d_l^(k). Points outside V_A take part
 !> in Eqs. (7)-(10), but only selected points inside V_A are placed into the RI-RS grid of atom A.
@@ -429,7 +429,7 @@ CONTAINS
       CPASSERT(SIZE(cluster_points, 2) == npoints)
       ALLOCATE (diagonal(npoints), initial_diagonal(npoints), selection_matrix_column(npoints))
 
-      ! d_l^(0) = D_ll = [Σ_μ ϕ_μ(r_l)^2]^2.
+      ! d_l^(0) = D_ll = [Σ_μ ϕ_μ(r_l)²]².
       diagonal(:) = 0.0_dp
       DO iblock = 1, SIZE(ao_blocks)
          ASSOCIATE (block => ao_blocks(iblock))
@@ -442,20 +442,22 @@ CONTAINS
       diagonal(:) = diagonal**2
       IF (reproducible_ties) THEN
          ! Rank cut per point against d_l^(0) and tie tolerance against the initial maximum: the
-         ! round-off of the residual d_l^(k) stays at about eps * max_l d_l^(0) as d_l^(k) shrinks.
+         ! round-off of the residual d_l^(k) stays at about eps max_l d_l^(0) as d_l^(k) shrinks
+         ! (eps: machine epsilon).
          initial_diagonal(:) = diagonal
          initial_max = MAXVAL(initial_diagonal)
          tie_tol = tie_tolerance_reproducible*initial_max
       ELSE
-         ! Residuals below N*eps*max(D_ll) are rounding noise (rank tolerance of LAPACK DPSTRF);
+         ! Residuals below N eps max(D_ll) are rounding noise (rank tolerance of LAPACK DPSTRF);
          ! accepting them would let the compiler's rounding decide the grid.
          rank_tolerance = REAL(npoints, dp)*EPSILON(1.0_dp)*MAXVAL(diagonal)
       END IF
 
-      capacity = MIN(32, npoints)
-      ALLOCATE (factor(npoints, capacity), selected_factor_values(npoints))
       selected_indices(:) = 0
       CALL get_local_l_range(npoints, atom_env%num_pe, atom_env%mepos, first_local, last_local)
+      ! Every rank stores only its rows l of the Cholesky factor L_lk.
+      capacity = MIN(32, npoints)
+      ALLOCATE (factor(first_local:last_local, capacity), selected_factor_values(npoints))
       ntiles = (last_local - first_local + row_block_size)/row_block_size
       ALLOCATE (tile_offsets(ntiles + 1, SIZE(ao_blocks)), pivot_rows(SIZE(ao_blocks)))
       ! Map the dense row tiles to contiguous slices of each atom's sorted active rows.
@@ -489,7 +491,7 @@ CONTAINS
 
          IF (nselected == capacity) THEN
             new_capacity = MIN(npoints, capacity + MAX(32, capacity/2))
-            ALLOCATE (grown(npoints, new_capacity))
+            ALLOCATE (grown(first_local:last_local, new_capacity))
             grown(:, :capacity) = factor(:, :capacity)
             CALL MOVE_ALLOC(grown, factor)
             capacity = new_capacity
@@ -502,7 +504,12 @@ CONTAINS
             IF (SIZE(ao_blocks(iblock)%point_indices) == 0) CYCLE
             pivot_rows(iblock) = locate(ao_blocks(iblock)%point_indices, selected_point)
          END DO
-         selected_factor_values(:nselected) = factor(selected_point, :nselected)
+         ! Row L_q_k,j of the selected point from the rank that stores it.
+         selected_factor_values(:nselected) = 0.0_dp
+         IF (selected_point >= first_local .AND. selected_point <= last_local) THEN
+            selected_factor_values(:nselected) = factor(selected_point, :nselected)
+         END IF
+         CALL atom_env%sum(selected_factor_values(:nselected))
          !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
          !$OMP SHARED(first_local, last_local, nselected, factor, selected_factor_values, selection_matrix_column, &
          !$OMP        ntiles, ao_blocks, pivot_rows, tile_offsets) &
@@ -532,8 +539,9 @@ CONTAINS
          !$OMP END PARALLEL DO
          CALL atom_env%sum(selection_matrix_column)
          nselected = nselected + 1
-         factor(:, nselected) = selection_matrix_column/SQRT(selected_diagonal)
-         diagonal(:) = MAX(0.0_dp, diagonal - factor(:, nselected)**2)
+         selection_matrix_column(:) = selection_matrix_column/SQRT(selected_diagonal)
+         factor(:, nselected) = selection_matrix_column(first_local:last_local)
+         diagonal(:) = MAX(0.0_dp, diagonal - selection_matrix_column**2)
          IF (reproducible_ties) THEN
             WHERE (diagonal <= rank_eps_factor*EPSILON(1.0_dp)*initial_diagonal) diagonal = 0.0_dp
          ELSE
@@ -649,7 +657,7 @@ CONTAINS
       ratio = bs_env%ri_rs%grid_opt%rs_ao_ratio
       IF (ratio > 0.0_dp) RETURN
       ratio = 7.0_dp
-      IF (bs_env%gw_implementation /= ri_rs_small_cell_full_kp) RETURN
+      IF (bs_env%gw_implementation /= ri_rs_kp) RETURN
       basis_name = bs_env%basis_set_AO(ikind)%gto_basis_set%name
       CALL uppercase(basis_name)
       ! the default does not depend on the valence electron number: remove -qN from the name
@@ -683,7 +691,7 @@ CONTAINS
 !>
 !> (T2) grid_rep(A) = min_{t in T} B(A,t),
 !>
-!> so grid_rep(A) <= A. A Gamma-only n1 x n2 x n3 supercell of a primitive cell has
+!> so grid_rep(A) <= A. A Γ-only n1 x n2 x n3 supercell of a primitive cell has
 !> |T| = n1 n2 n3 and the representatives are the primitive-cell atoms.
 !> \param bs_env ...
 ! **************************************************************************************************
@@ -723,8 +731,8 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Atom maps B(A,t) of the lattice translations t in T of Eq. (T1).
 !>
-!> Atoms are binned on an m^3 cell list in fractional coordinates (m ~ N^(1/3)), so each
-!> candidate t = s_B - s_1 is checked in O(N_atom) and the whole search costs O(N_atom^2).
+!> Atoms are binned on an m³ cell list in fractional coordinates (m ~ N^(1/3)), so each
+!> candidate t = s_B - s_1 is checked in O(N_atom) and the whole search costs O(N_atom²).
 !> \param bs_env ...
 !> \param images images(A, t) = B(A, t); column 1 is the identity t = 0
 ! **************************************************************************************************

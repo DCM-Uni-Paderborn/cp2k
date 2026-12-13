@@ -47,6 +47,7 @@ MODULE qs_property_symmetry
    USE message_passing,                 ONLY: mp_para_env_type
    USE particle_types,                  ONLY: particle_type
    USE qs_basis_rotation_methods,       ONLY: qs_basis_rotation
+   USE qs_environment_methods,          ONLY: qs_env_symmetry_grids
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_kpoint_operators,             ONLY: kpoint_operator_context_create,&
@@ -133,6 +134,7 @@ CONTAINS
       points%symmetry_reduction_method = use_k290_kpoint_symmetry
       IF (backend == use_spglib_kpoint_backend) points%symmetry_reduction_method = use_spglib_kpoint_symmetry
       points%eps_geo = tolerance
+      CALL qs_env_symmetry_grids(qs_env, points%integration_grids, points%angular_rotations)
       CALL kpoint_initialize(points, particles, cell, partial_property_orbits=.NOT. PRESENT(grid))
       CALL qs_basis_rotation(qs_env, points)
       ALLOCATE (representative(nk), operation(nk))
@@ -261,7 +263,7 @@ CONTAINS
                       matrix_ks_kp=hr, matrix_s_kp=sr, scf_env=scf, scf_control=control, &
                       sab_all=all_pairs, kpoints=scf_points)
       CPASSERT(ALL(TARGET%kp_range == [1, TARGET%nkp]))
-      CALL get_mo_set(TARGET%kp_env(1)%kpoint_env%mos(1), nao=nao, nmo=nmo)
+      CALL get_mo_set(TARGET%kp_env(1)%mos(1), nao=nao, nmo=nmo)
       points%use_real_wfn = .FALSE.
       CALL kpoint_env_initialize(points, para, blacs)
       CALL kpoint_initialize_mos(points, mos, added_mos + MERGE(1, 0, soc .AND. nmo < nao))
@@ -297,8 +299,8 @@ CONTAINS
                owners = 0
                IF (ir >= points%kp_range(1) .AND. ir <= points%kp_range(2)) THEN
                   ilocal = ir - points%kp_range(1) + 1
-                  CALL cp_cfm_get_submatrix(points%kp_env(ilocal)%kpoint_env%mos(spin)%cmo_coeff, source)
-                  CALL get_mo_set(points%kp_env(ilocal)%kpoint_env%mos(spin), &
+                  CALL cp_cfm_get_submatrix(points%kp_env(ilocal)%mos(spin)%cmo_coeff, source)
+                  CALL get_mo_set(points%kp_env(ilocal)%mos(spin), &
                                   eigenvalues=values, occupation_numbers=occupations)
                   energies(:) = values(:nmo)
                   occ(:) = occupations(:nmo)
@@ -335,8 +337,8 @@ CONTAINS
                   END IF
                   operation(ik) = op
                   worst = MAX(worst, errors)
-                  CALL cp_cfm_set_submatrix(TARGET%kp_env(ik)%kpoint_env%mos(spin)%cmo_coeff, frame)
-                  CALL get_mo_set(TARGET%kp_env(ik)%kpoint_env%mos(spin), &
+                  CALL cp_cfm_set_submatrix(TARGET%kp_env(ik)%mos(spin)%cmo_coeff, frame)
+                  CALL get_mo_set(TARGET%kp_env(ik)%mos(spin), &
                                   eigenvalues=values, occupation_numbers=occupations)
                   IF (ASSOCIATED(values)) values(:nmo) = energies
                   IF (ASSOCIATED(occupations)) occupations(:nmo) = occ
@@ -474,7 +476,7 @@ CONTAINS
       para => points%blacs_env_all%para_env
       inter => points%para_env_inter_kp
       mygroup = inter%mepos + 1
-      CALL get_mo_set(TARGET%kp_env(1)%kpoint_env%mos(1), nao=nao, nmo=nmo)
+      CALL get_mo_set(TARGET%kp_env(1)%mos(1), nao=nao, nmo=nmo)
       bytes = 16_int_8*(6_int_8*nao*nao + 8_int_8*nao*nmo + 3_int_8*nmo*nmo)
       IF (max_memory_mb < 1 .OR. bytes > INT(max_memory_mb, int_8)*1024*1024) THEN
          CPABORT('Property symmetry arrays exceed SYMMETRY_MAX_MEMORY_MB per rank.')
@@ -535,10 +537,10 @@ CONTAINS
                   ir = representative(ik)
                   ilocal = ir - points%kp_range(1) + 1
                   IF (ir /= last_ir) THEN
-                     CALL cp_cfm_get_submatrix(points%kp_env(ilocal)%kpoint_env%mos(spin)%cmo_coeff, source)
+                     CALL cp_cfm_get_submatrix(points%kp_env(ilocal)%mos(spin)%cmo_coeff, source)
                      last_ir = ir
                   END IF
-                  CALL get_mo_set(points%kp_env(ilocal)%kpoint_env%mos(spin), &
+                  CALL get_mo_set(points%kp_env(ilocal)%mos(spin), &
                                   eigenvalues=values, occupation_numbers=occupations)
                   energies(:) = values(:nmo)
                   occ(:) = occupations(:nmo)
@@ -591,8 +593,8 @@ CONTAINS
                   seen(ik) = seen(ik) + 1
                   from => empty
                   IF (mygroup == group) from => buffer
-                  CALL cp_cfm_copy_general(from, TARGET%kp_env(ik)%kpoint_env%mos(spin)%cmo_coeff, para)
-                  CALL get_mo_set(TARGET%kp_env(ik)%kpoint_env%mos(spin), &
+                  CALL cp_cfm_copy_general(from, TARGET%kp_env(ik)%mos(spin)%cmo_coeff, para)
+                  CALL get_mo_set(TARGET%kp_env(ik)%mos(spin), &
                                   eigenvalues=values, occupation_numbers=occupations)
                   IF (ASSOCIATED(values)) values(:nmo) = shared_energies
                   IF (ASSOCIATED(occupations)) occupations(:nmo) = shared_occ
