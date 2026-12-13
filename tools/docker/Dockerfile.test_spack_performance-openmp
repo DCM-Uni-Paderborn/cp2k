@@ -60,7 +60,9 @@ COPY ./tools/spack ./tools/spack
 COPY ./tools/docker ./tools/docker
 COPY ./make_cp2k.sh .
 COPY ./tools/make_cp2k ./tools/make_cp2k
-RUN ./make_cp2k.sh -bd_only -cv psmp -gpu none  -j${NUM_PROCS} -mpi mpich -np ${NUM_PACKAGES} -ue 
+# Keep downloaded source archives out of the dependency layer.
+RUN ./make_cp2k.sh -bd_only -cv psmp -gpu none  -j${NUM_PROCS} -mpi mpich -np ${NUM_PACKAGES} -ue  \
+    && ./spack/spack/bin/spack clean --downloads
 
 ###### Stage 2: Build CP2K ######
 
@@ -113,6 +115,7 @@ COPY ./benchmarks/QS_reference ./benchmarks/QS_reference
 COPY ./benchmarks/QS_kp ./benchmarks/QS_kp
 COPY ./benchmarks/QS_single_node ./benchmarks/QS_single_node
 COPY ./benchmarks/QMMM/MQAE ./benchmarks/QMMM/MQAE
+COPY ./tools/regtesting ./tools/regtesting
 RUN mkdir -p ./tools/docker/scripts
 COPY ./tools/docker/scripts/plot_performance.py ./tools/docker/scripts/
 

@@ -50,6 +50,7 @@ MODULE qs_collocate_density
                                               dbcsr_get_block_p,&
                                               dbcsr_p_type,&
                                               dbcsr_type
+   USE cp_dbcsr_contrib,                ONLY: dbcsr_block_diag_type
    USE cp_dbcsr_operations,             ONLY: dbcsr_deallocate_matrix_set
    USE cp_fm_types,                     ONLY: cp_fm_get_element,&
                                               cp_fm_get_info,&
@@ -77,6 +78,7 @@ MODULE qs_collocate_density
    USE pw_env_types,                    ONLY: pw_env_get,&
                                               pw_env_type
    USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy,&
                                               pw_integrate_function,&
                                               pw_transfer,&
                                               pw_zero
@@ -520,16 +522,15 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT)                         :: total_rho
       CHARACTER(LEN=*), INTENT(IN)                       :: basis_type
       LOGICAL, INTENT(IN)                                :: exact_1c_terms
-      TYPE(dbcsr_type), OPTIONAL                         :: pmat
+      TYPE(dbcsr_block_diag_type), INTENT(IN), OPTIONAL  :: pmat
       INTEGER, DIMENSION(:), OPTIONAL                    :: atomlist
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_lri_rho_elec'
 
       INTEGER :: atom_a, group_size, handle, iatom, igrid_level, ikind, ipgf, iset, jpgf, jset, &
-         m1, maxco, maxsgf_set, my_pos, na1, natom, nb1, ncoa, ncob, nseta, offset, sgfa, sgfb
+                 m1, maxco, maxsgf_set, my_pos, na1, natom, nb1, ncoa, ncob, nseta, offset, sgfa, sgfb
       INTEGER, DIMENSION(:), POINTER                     :: atom_list, la_max, la_min, npgfa, nsgfa
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa
-      LOGICAL                                            :: found
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: map_it
       LOGICAL, ALLOCATABLE, DIMENSION(:, :)              :: map_it2
       REAL(KIND=dp)                                      :: eps_rho_rspace, radius, zetp
@@ -686,7 +687,7 @@ CONTAINS
             DO iatom = 1, natom
                atom_a = atom_list(iatom)
                ra(:) = pbc(particle_set(atom_a)%r, cell)
-               CALL dbcsr_get_block_p(matrix=pmat, row=atom_a, col=atom_a, BLOCK=p_block, found=found)
+               p_block => pmat%blocks(atom_a)%block
                m1 = MAXVAL(npgfa(1:nseta))
                ALLOCATE (map_it2(m1, m1))
                DO iset = 1, nseta
@@ -790,7 +791,7 @@ CONTAINS
 !> \param ccore ...
 !> \param only_nopaw ...
 ! **************************************************************************************************
-      SUBROUTINE calculate_rho_core_${kind}$(rho_core, total_rho, qs_env, calpha, ccore, only_nopaw)
+      SUBROUTINE calculate_rho_core_${kind}$ (rho_core, total_rho, qs_env, calpha, ccore, only_nopaw)
 
          TYPE(pw_${kind}$_type), INTENT(INOUT)              :: rho_core
          REAL(KIND=dp), INTENT(OUT)                         :: total_rho
@@ -931,7 +932,11 @@ CONTAINS
 
          total_rho = pw_integrate_function(rhoc_r, isign=-1)
 
-         CALL pw_transfer(rhoc_r, rho_core)
+         #:if kind == "r3d_rs"
+            CALL pw_copy(rhoc_r, rho_core)
+         #:else
+            CALL pw_transfer(rhoc_r, rho_core)
+         #:endif
 
          CALL auxbas_pw_pool%give_back_pw(rhoc_r)
 
@@ -1376,7 +1381,7 @@ CONTAINS
 !>        01.2012 created
 !> \author Dorothea Golze
 ! **************************************************************************************************
-      SUBROUTINE calculate_rho_resp_all_${kind}$(rho_resp, coeff, natom, eta, qs_env)
+      SUBROUTINE calculate_rho_resp_all_${kind}$ (rho_resp, coeff, natom, eta, qs_env)
 
          TYPE(pw_${kind}$_type), INTENT(INOUT)              :: rho_resp
          REAL(KIND=dp), DIMENSION(:), POINTER               :: coeff
@@ -1665,9 +1670,9 @@ CONTAINS
 
       CHARACTER(LEN=default_string_length)               :: my_basis_type
       INTEGER :: bcol, brow, dabqadb_func, handle, iatom, iatom_old, idir, igrid_level, ikind, &
-         ikind_old, img, img_old, ipgf, iset, iset_old, itask, ithread, jatom, jatom_old, jkind, &
-         jkind_old, jpgf, jset, jset_old, maxco, maxsgf_set, na1, na2, natoms, nb1, nb2, ncoa, &
-         ncob, nimages, nseta, nsetb, ntasks, nthread, sgfa, sgfb
+                 ikind_old, img, img_old, ipgf, iset, iset_old, itask, ithread, jatom, jatom_old, jkind, &
+                 jkind_old, jpgf, jset, jset_old, maxco, maxsgf_set, na1, na2, natoms, nb1, nb2, ncoa, &
+                 ncob, nimages, nseta, nsetb, ntasks, nthread, sgfa, sgfb
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, lb_max, lb_min, npgfa, &
                                                             npgfb, nsgfa, nsgfb
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa, first_sgfb
@@ -2052,9 +2057,9 @@ CONTAINS
 
       CHARACTER(LEN=default_string_length)               :: my_basis_type
       INTEGER :: bcol, brow, dabqadb_func, handle, iatom, iatom_old, igrid_level, ikind, &
-         ikind_old, img, img_old, ipgf, iset, iset_old, itask, ithread, jatom, jatom_old, jkind, &
-         jkind_old, jpgf, jset, jset_old, maxco, maxsgf_set, na1, na2, natoms, nb1, nb2, ncoa, &
-         ncob, nimages, nseta, nsetb, ntasks, nthread, sgfa, sgfb
+                 ikind_old, img, img_old, ipgf, iset, iset_old, itask, ithread, jatom, jatom_old, jkind, &
+                 jkind_old, jpgf, jset, jset_old, maxco, maxsgf_set, na1, na2, natoms, nb1, nb2, ncoa, &
+                 ncob, nimages, nseta, nsetb, ntasks, nthread, sgfa, sgfb
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, lb_max, lb_min, npgfa, &
                                                             npgfb, nsgfa, nsgfb
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa, first_sgfb
@@ -2465,7 +2470,7 @@ CONTAINS
 
       CHARACTER(LEN=default_string_length)               :: my_basis_type
       INTEGER :: group_size, handle, i, iatom, igrid_level, ikind, ipgf, iset, maxco, maxsgf_set, &
-         my_index, my_pos, na1, na2, natom, ncoa, nseta, offset, sgfa
+                 my_index, my_pos, na1, na2, natom, ncoa, nseta, offset, sgfa
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: where_is_the_point
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, npgfa, nsgfa
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa
@@ -2709,7 +2714,7 @@ CONTAINS
 
       CHARACTER(LEN=default_string_length)               :: my_basis_type
       INTEGER :: group_size, handle, i, iatom, igrid_level, ikind, ipgf, iset, maxco, maxsgf_set, &
-         my_pos, na1, na2, natom, ncoa, nseta, offset, sgfa
+                 my_pos, na1, na2, natom, ncoa, nseta, offset, sgfa
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: where_is_the_point
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, npgfa, nsgfa
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa
