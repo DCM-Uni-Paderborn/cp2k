@@ -2091,6 +2091,7 @@ CONTAINS
             END IF
          END IF
       END IF
+      do_smear = dft_control%smear .OR. scf_control%smear%do_smear
 
       nkpoint = 1
       kp_range = 0
