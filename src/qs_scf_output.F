@@ -286,7 +286,7 @@ CONTAINS
                nmo_occ = 0
                IF ((ikp >= kp_range(1)) .AND. (ikp <= kp_range(2))) THEN
                   ikp_local = ikp - kp_range(1) + 1
-                  mo_set => kpoints%kp_env(ikp_local)%kpoint_env%mos(ispin)
+                  mo_set => kpoints%kp_env(ikp_local)%mos(ispin)
                   IF (print_occup_stats) THEN
                      nmo_occ = COUNT(mo_set%occupation_numbers > occup_stats_occ_threshold)
                   END IF
@@ -861,6 +861,10 @@ CONTAINS
             IF (energy%efield /= 0.0_dp) THEN
                WRITE (UNIT=output_unit, FMT="(T3,A,T56,F25.14)") &
                   "Electric field interaction energy:          ", energy%efield
+            END IF
+            IF (energy%soc /= 0.0_dp) THEN
+               WRITE (UNIT=output_unit, FMT="(T3,A,T56,F25.14)") &
+                  "Spin-orbit coupling energy:                    ", energy%soc
             END IF
             IF (gapw) THEN
                WRITE (UNIT=output_unit, FMT="(/,(T3,A,T56,F25.14))") &

@@ -106,17 +106,41 @@ COPY ./CMakeLists.txt .
 COPY ./CMakePresets.json .
 
 # Compile CP2K.
-COPY ./tools/docker/scripts/build_cp2k.sh ./tools/docker/scripts/cmake_cp2k.sh ./
-RUN ./build_cp2k.sh ubuntu ssmp
+COPY ./tools/make_cp2k/common.sh ./tools/make_cp2k/build_cp2k.sh ./tools/make_cp2k/
+COPY ./tools/spack/lsan.supp ./tools/spack/
+RUN ./tools/make_cp2k/build_cp2k.sh \
+    --setup /opt/cp2k-toolchain/install/setup \
+    --preset native-gnu-x86_64 \
+    --install_prefix /opt/cp2k/install \
+    --ci_report --fail_on_warnings \
+    --cmake_args ' \
+      -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+      -DCP2K_USE_EVERYTHING=ON \
+      -DCP2K_USE_ACE=OFF \
+      -DCP2K_USE_DEEPMD=OFF \
+      -DCP2K_USE_DFTD4=OFF \
+      -DCP2K_USE_TBLITE=OFF \
+      -DCP2K_USE_GREENX=OFF \
+      -DCP2K_USE_LIBTORCH=OFF \
+      -DCP2K_USE_LIBXC=OFF \
+      -DCP2K_USE_MPI=OFF \
+      -DCP2K_USE_PEXSI=OFF \
+      -DCP2K_USE_SPGLIB=OFF \
+      -DCP2K_USE_VORI=OFF \
+      -DCP2K_USE_TREXIO=OFF \
+      -DCP2K_USE_LIBFCI=OFF \
+      -DCP2K_USE_GAUXC=OFF \
+      -DCP2K_USE_SKALA_FTORCH=OFF \
+      -DCP2K_USE_OPENPMD=OFF'
 
 # Run regression tests.
+# The TESTOPTS are passed in addition to the test options of the run_tests script.
+# COSMA_DIM_THRESHOLD=0 improves the code coverage of COSMA.
 ARG TESTOPTS=""
 COPY ./tests ./tests
-COPY ./tools/docker/scripts/test_regtest.sh ./
-RUN /bin/bash -o pipefail -c " \
-    TESTOPTS='${TESTOPTS}' \
-    ./test_regtest.sh ubuntu ssmp |& tee report.log && \
-    rm -rf regtesting"
+RUN COSMA_DIM_THRESHOLD=0 /opt/cp2k/install/bin/launch run_tests ${TESTOPTS} 2>&1 | tee report.log; \
+    grep -q '^Status:' report.log || printf "\nSummary: Regression test run failed\nStatus: FAILED\n" | tee -a report.log; \
+    rm -rf /opt/cp2k/install/regtesting
 
 # Output the report if the image is old and was therefore pulled from the build cache.
 CMD cat $(find ./report.log -mmin +10) | sed '/^Summary:/ s/$/ (cached)/'

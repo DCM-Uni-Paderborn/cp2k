@@ -108,18 +108,21 @@ endif()
 if(CP2K_USE_CUDA)
   add_library(cp2k_cuda_libs INTERFACE)
   if(CP2K_USE_NVHPC)
+    set(cusolver_target NVHPC::CUSOLVER)
     target_link_libraries(cp2k_cuda_libs INTERFACE NVHPC::MATH NVHPC::CUDA)
   else()
+    set(cusolver_target CUDA::cusolver)
     target_link_libraries(
-      cp2k_cuda_libs
-      INTERFACE
-        $<$<BOOL:${CP2K_USE_CUSOLVER_MP}>:cp2k::CUSOLVER_MP::cusolver_mp>
-        $<$<BOOL:${CP2K_USE_CUSOLVER_MP}>:CUDA::cusolver>
-        CUDA::cufft
-        CUDA::cufftw
-        CUDA::cublas
-        CUDA::cudart
-        CUDA::cuda_driver)
+      cp2k_cuda_libs INTERFACE CUDA::cufft CUDA::cufftw CUDA::cublas
+                               CUDA::cudart CUDA::cuda_driver)
+  endif()
+  if(CP2K_USE_CUSOLVER_MP)
+    target_link_libraries(cp2k_cuda_libs
+                          INTERFACE cp2k::CUSOLVER_MP::cusolver_mp)
+  endif()
+  if(TARGET ${cusolver_target} OR CP2K_USE_CUSOLVER_MP)
+    target_link_libraries(cp2k_cuda_libs INTERFACE ${cusolver_target})
+    target_compile_definitions(cp2k_cuda_libs INTERFACE __CUSOLVER)
   endif()
   if(CP2K_WITH_GPU_PROFILING)
     target_link_libraries(cp2k_cuda_libs INTERFACE CUDA::nvtx3)
@@ -190,8 +193,6 @@ if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
       ${CMAKE_CURRENT_BINARY_DIR}/aobasis/paw_basis_types.F
       ${CMAKE_CURRENT_BINARY_DIR}/mp2_optimize_ri_basis.F
       PROPERTIES COMPILE_FLAGS "${COMPILE_FLAGS} -O1")
-    set_source_files_properties(grid/dgemm/grid_dgemm_prepare_pab.c
-                                PROPERTIES COMPILE_FLAGS "${COMPILE_FLAGS} -O2")
   endif()
 endif()
 
@@ -401,7 +402,7 @@ target_compile_definitions(
     $<$<STREQUAL:"${CP2K_BLAS_VENDOR}","MKL">:__MKL>
     $<$<STREQUAL:"${CP2K_BLAS_VENDOR}","Apple">:__ACCELERATE>
     $<$<BOOL:${CP2K_USE_CUSOLVER_MP}>:__CUSOLVERMP>
-    $<$<BOOL:${CP2K_CUSOLVERMP_USE_NCCL}>:__CUSOLVERMP_NCCL>
+    $<$<AND:$<BOOL:${CP2K_USE_CUSOLVER_MP}>,$<BOOL:${CP2K_CUSOLVERMP_USE_NCCL}>>:__CUSOLVERMP_NCCL>
     $<$<AND:$<STREQUAL:"${CP2K_BLAS_VENDOR}","OpenBLAS">,$<STREQUAL:"${CP2K_BLAS_INTERFACE}","32bits">>:__OPENBLAS>
     $<$<BOOL:${CP2K_USE_CRAY_PM_ENERGY}>:__CRAY_PM_ENERGY>
     $<$<BOOL:${CP2K_USE_CRAY_PM_ACCEL_ENERGY}>:__CRAY_PM_ACCEL_ENERGY>
@@ -464,15 +465,12 @@ list(
   "kpoint_lattice_fft_unittest"
   "fft_api_unittest"
   "kpoint_smearing_unittest"
-  "topology_wilson_unittest"
+  "qs_wf_topology_unittest"
   "kubo_unittest"
   "spectral_localizer_unittest"
   "quadratic_pseudospectrum_unittest"
   "pw_unittest"
-  "topology_symmetry_unittest"
-  "topology_curvature_unittest"
-  "topology_snapshot_unittest"
-  "topology_phasons"
+  "qs_wf_topology_phasons"
   "kpsym_unittest"
   "qs_ot_minimizer_unittest"
   "optbas_frontier_orbitals_utils_unittest"
@@ -520,16 +518,13 @@ add_executable(gapw_unittest gapw_unittest.F)
 add_executable(kpoint_lattice_fft_unittest kpoint_lattice_fft_unittest.F)
 add_executable(fft_api_unittest fft/fft_api_unittest.F)
 add_executable(kpoint_smearing_unittest kpoint_smearing_unittest.F)
-add_executable(topology_wilson_unittest topology_wilson_unittest.F)
+add_executable(qs_wf_topology_unittest qs_wf_topology_unittest.F)
 add_executable(kubo_unittest kubo_unittest.F)
 add_executable(spectral_localizer_unittest spectral_localizer_unittest.F)
 add_executable(quadratic_pseudospectrum_unittest
                quadratic_pseudospectrum_unittest.F)
 add_executable(pw_unittest pw/pw_unittest.F)
-add_executable(topology_symmetry_unittest topology_symmetry_unittest.F)
-add_executable(topology_curvature_unittest topology_curvature_unittest.F)
-add_executable(topology_snapshot_unittest topology_snapshot_unittest.F)
-add_executable(topology_phasons topology_phasons.F)
+add_executable(qs_wf_topology_phasons qs_wf_topology_phasons.F)
 add_executable(kpsym_unittest kpsym_unittest.F)
 add_executable(qs_ot_minimizer_unittest qs_ot_minimizer_unittest.F)
 add_executable(optbas_frontier_orbitals_utils_unittest

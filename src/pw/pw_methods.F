@@ -116,6 +116,11 @@ MODULE pw_methods
       #:endfor
    END INTERFACE
 
+   INTERFACE pw_derive
+      MODULE PROCEDURE pw_derive_inplace
+      MODULE PROCEDURE pw_derive_out
+   END INTERFACE
+
    INTERFACE pw_copy
       #:for space in pw_spaces
          #:for kind, kind2 in pw_kinds2_sameD
@@ -128,6 +133,7 @@ MODULE pw_methods
       #:for space in pw_spaces
          #:for kind, kind2 in pw_kinds2_sameD
             MODULE PROCEDURE pw_axpy_${kind}$_${kind2}$_${space}$
+            MODULE PROCEDURE pw_axpy_out_${kind}$_${kind2}$_${space}$
          #:endfor
       #:endfor
    END INTERFACE
@@ -277,7 +283,7 @@ CONTAINS
 !>      none
 !> \author apsi
 ! **************************************************************************************************
-         SUBROUTINE pw_zero_${kind}$_${space}$(pw)
+         SUBROUTINE pw_zero_${kind}$_${space}$ (pw)
 
             TYPE(pw_${kind}$_${space}$_type), INTENT(INOUT)    :: pw
 
@@ -306,7 +312,7 @@ CONTAINS
 !> \par History
 !>      11.2004 created [Joost VandeVondele]
 ! **************************************************************************************************
-         SUBROUTINE pw_scale_${kind}$_${space}$(pw, a)
+         SUBROUTINE pw_scale_${kind}$_${space}$ (pw, a)
 
             TYPE(pw_${kind}$_${space}$_type), INTENT(INOUT)    :: pw
             REAL(KIND=dp), INTENT(IN)                          :: a
@@ -335,7 +341,7 @@ CONTAINS
 !>      08.2002 created [fawzi]
 !> \author Fawzi Mohamed
 ! **************************************************************************************************
-         SUBROUTINE pw_write_${kind}$_${space}$(pw, unit_nr)
+         SUBROUTINE pw_write_${kind}$_${space}$ (pw, unit_nr)
 
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw
             INTEGER, INTENT(IN)                                :: unit_nr
@@ -367,7 +373,7 @@ CONTAINS
 !> \param oprt ...
 !> \return ...
 ! **************************************************************************************************
-         FUNCTION pw_integrate_function_${kind}$_${space}$(fun, isign, oprt) RESULT(total_fun)
+         FUNCTION pw_integrate_function_${kind}$_${space}$ (fun, isign, oprt) RESULT(total_fun)
 
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: fun
             INTEGER, INTENT(IN), OPTIONAL                      :: isign
@@ -423,7 +429,7 @@ CONTAINS
 !> \param pw ...
 !> \param value ...
 ! **************************************************************************************************
-         SUBROUTINE pw_set_value_${kind}$_${space}$(pw, value)
+         SUBROUTINE pw_set_value_${kind}$_${space}$ (pw, value)
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw
             REAL(KIND=dp), INTENT(IN)                          :: value
 
@@ -449,7 +455,7 @@ CONTAINS
 !> \param c ...
 !> \param scale ...
 ! **************************************************************************************************
-         SUBROUTINE pw_gather_p_${kind}$(pw, c, scale)
+         SUBROUTINE pw_gather_p_${kind}$ (pw, c, scale)
 
             TYPE(pw_${kind}$_gs_type), INTENT(INOUT)           :: pw
             COMPLEX(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
@@ -502,7 +508,7 @@ CONTAINS
 !> \param c ...
 !> \param scale ...
 ! **************************************************************************************************
-         SUBROUTINE pw_scatter_p_${kind}$(pw, c, scale)
+         SUBROUTINE pw_scatter_p_${kind}$ (pw, c, scale)
             TYPE(pw_${kind}$_gs_type), INTENT(IN)              :: pw
             COMPLEX(KIND=dp), DIMENSION(:, :), CONTIGUOUS, INTENT(INOUT), TARGET :: c
             REAL(KIND=dp), INTENT(IN), OPTIONAL                :: scale
@@ -586,7 +592,7 @@ CONTAINS
 !>      Currently only copying of respective types allowed,
 !>      in order to avoid errors
 ! **************************************************************************************************
-         SUBROUTINE pw_copy_${kind}$_${kind2}$_${space}$(pw1, pw2)
+         SUBROUTINE pw_copy_${kind}$_${kind2}$_${space}$ (pw1, pw2)
 
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
             TYPE(pw_${kind2}$_${space}$_type), INTENT(INOUT)   :: pw2
@@ -702,7 +708,7 @@ CONTAINS
 !> \param pw ...
 !> \param array ...
 ! **************************************************************************************************
-         SUBROUTINE pw_copy_to_array_${kind}$_${kind2}$_${space}$(pw, array)
+         SUBROUTINE pw_copy_to_array_${kind}$_${kind2}$_${space}$ (pw, array)
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw
             ${type2}$, INTENT(INOUT)                           :: array
 
@@ -730,7 +736,7 @@ CONTAINS
 !> \param pw ...
 !> \param array ...
 ! **************************************************************************************************
-         SUBROUTINE pw_copy_from_array_${kind}$_${kind2}$_${space}$(pw, array)
+         SUBROUTINE pw_copy_from_array_${kind}$_${kind2}$_${space}$ (pw, array)
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw
             ${type2}$, INTENT(IN)                              :: array
 
@@ -763,7 +769,7 @@ CONTAINS
 !>      Currently only summing up of respective types allowed,
 !>      in order to avoid errors
 ! **************************************************************************************************
-         SUBROUTINE pw_axpy_${kind}$_${kind2}$_${space}$(pw1, pw2, alpha, beta, allow_noncompatible_grids)
+         SUBROUTINE pw_axpy_${kind}$_${kind2}$_${space}$ (pw1, pw2, alpha, beta, allow_noncompatible_grids)
 
             TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
             TYPE(pw_${kind2}$_${space}$_type), INTENT(INOUT)   :: pw2
@@ -943,6 +949,70 @@ CONTAINS
                   END SUBROUTINE pw_axpy_${kind}$_${kind2}$_${space}$
 
 ! **************************************************************************************************
+!> \brief pw_out = beta*pw1 + alpha*pw2
+!>      alpha and beta default to 1
+!> \param pw_out ...
+!> \param pw1 ...
+!> \param pw2 ...
+!> \param alpha ...
+!> \param beta ...
+!> \param allow_noncompatible_grids ...
+! **************************************************************************************************
+                  SUBROUTINE pw_axpy_out_${kind}$_${kind2}$_${space}$ (pw_out, pw1, pw2, alpha, beta, allow_noncompatible_grids)
+
+                     TYPE(pw_${kind}$_${space}$_type), INTENT(INOUT)    :: pw_out
+                     TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
+                     TYPE(pw_${kind2}$_${space}$_type), INTENT(IN)      :: pw2
+                     REAL(KIND=dp), INTENT(IN), OPTIONAL                :: alpha, beta
+                     LOGICAL, INTENT(IN), OPTIONAL                      :: allow_noncompatible_grids
+
+                     CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_axpy'
+
+                     INTEGER                                            :: handle
+                     LOGICAL                                            :: my_allow_noncompatible_grids
+                     REAL(KIND=dp)                                      :: my_alpha, my_beta
+
+                     CALL timeset(routineN, handle)
+
+                     my_alpha = 1.0_dp
+                     IF (PRESENT(alpha)) my_alpha = alpha
+
+                     my_beta = 1.0_dp
+                     IF (PRESENT(beta)) my_beta = beta
+
+                     my_allow_noncompatible_grids = .FALSE.
+                     IF (PRESENT(allow_noncompatible_grids)) my_allow_noncompatible_grids = allow_noncompatible_grids
+
+                     IF (ASSOCIATED(pw_out%pw_grid, pw1%pw_grid) .AND. &
+                         ASSOCIATED(pw_out%pw_grid, pw2%pw_grid)) THEN
+
+                        IF (my_beta == 0.0_dp) THEN
+!$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(pw_out, pw2, my_alpha)
+                           pw_out%array = my_alpha*${type2type("pw2%array", kind2, kind)}$
+!$OMP END PARALLEL WORKSHARE
+                        ELSE IF (my_alpha == 0.0_dp) THEN
+!$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(pw_out, pw1, my_beta)
+                           pw_out%array = my_beta*pw1%array
+!$OMP END PARALLEL WORKSHARE
+                        ELSE
+!$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(pw_out, pw1, pw2, my_alpha, my_beta)
+                           pw_out%array = my_beta*pw1%array + &
+                                          my_alpha*${type2type("pw2%array", kind2, kind)}$
+!$OMP END PARALLEL WORKSHARE
+                        END IF
+
+                     ELSE
+
+                        CALL pw_copy(pw1, pw_out)
+                        CALL pw_axpy(pw2, pw_out, my_alpha, my_beta, my_allow_noncompatible_grids)
+
+                     END IF
+
+                     CALL timestop(handle)
+
+                  END SUBROUTINE pw_axpy_out_${kind}$_${kind2}$_${space}$
+
+! **************************************************************************************************
 !> \brief pw_out = pw_out + alpha * pw1 * pw2
 !>      alpha defaults to 1
 !> \param pw_out ...
@@ -951,7 +1021,7 @@ CONTAINS
 !> \param alpha ...
 !> \author JGH
 ! **************************************************************************************************
-                  SUBROUTINE pw_multiply_${kind}$_${kind2}$_${space}$(pw_out, pw1, pw2, alpha)
+                  SUBROUTINE pw_multiply_${kind}$_${kind2}$_${space}$ (pw_out, pw1, pw2, alpha)
 
                      TYPE(pw_${kind}$_${space}$_type), INTENT(INOUT)    :: pw_out
                      TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
@@ -998,7 +1068,7 @@ CONTAINS
 !> \param pw1 ...
 !> \param pw2 ...
 ! **************************************************************************************************
-                  SUBROUTINE pw_multiply_with_${kind}$_${kind2}$_${space}$(pw1, pw2)
+                  SUBROUTINE pw_multiply_with_${kind}$_${kind2}$_${space}$ (pw1, pw2)
                      TYPE(pw_${kind}$_${space}$_type), INTENT(INOUT)    :: pw1
                      TYPE(pw_${kind2}$_${space}$_type), INTENT(IN)      :: pw2
 
@@ -1033,17 +1103,17 @@ CONTAINS
 !>      JGH (14-Mar-2001) : Parallel sum and some tests, HALFSPACE case
 !> \author apsi
 ! **************************************************************************************************
-                FUNCTION pw_integral_ab_${kind}$_${kind2}$_${space}$(pw1, pw2, sumtype, just_sum, local_only) RESULT(integral_value)
+               FUNCTION pw_integral_ab_${kind}$_${kind2}$_${space}$ (pw1, pw2, sumtype, just_sum, local_only) RESULT(integral_value)
 
-                   TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
-                   TYPE(pw_${kind2}$_${space}$_type), INTENT(IN)      :: pw2
-                   INTEGER, INTENT(IN), OPTIONAL                      :: sumtype
-                   LOGICAL, INTENT(IN), OPTIONAL                      :: just_sum, local_only
-                   REAL(KIND=dp)                                      :: integral_value
+                     TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
+                     TYPE(pw_${kind2}$_${space}$_type), INTENT(IN)      :: pw2
+                     INTEGER, INTENT(IN), OPTIONAL                      :: sumtype
+                     LOGICAL, INTENT(IN), OPTIONAL                      :: just_sum, local_only
+                     REAL(KIND=dp)                                      :: integral_value
 
-                   CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_integral_ab_${kind}$_${kind2}$_${space}$'
+                     CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_integral_ab_${kind}$_${kind2}$_${space}$'
 
-                   INTEGER                                            :: handle, loc_sumtype
+                     INTEGER                                            :: handle, loc_sumtype
                      LOGICAL                                            :: my_just_sum, &
                                                                            my_local_only
 
@@ -1136,7 +1206,7 @@ CONTAINS
 !> \param pw2 ...
 !> \return ...
 ! **************************************************************************************************
-                        FUNCTION pw_integral_a2b_${kind}$_${kind2}$(pw1, pw2) RESULT(integral_value)
+                        FUNCTION pw_integral_a2b_${kind}$_${kind2}$ (pw1, pw2) RESULT(integral_value)
 
                            TYPE(pw_${kind}$_gs_type), INTENT(IN)              :: pw1
                            TYPE(pw_${kind2}$_gs_type), INTENT(IN)             :: pw2
@@ -1195,7 +1265,7 @@ CONTAINS
 !> \note
 !>       fft_wrap_pw1pw2
 ! **************************************************************************************************
-                              SUBROUTINE fft_wrap_pw1pw2_${kind}$_${kind2}$_${space}$_${space2}$(pw1, pw2, debug)
+                              SUBROUTINE fft_wrap_pw1pw2_${kind}$_${kind2}$_${space}$_${space2}$ (pw1, pw2, debug)
 
                                  TYPE(pw_${kind}$_${space}$_type), INTENT(IN)       :: pw1
                                  TYPE(pw_${kind2}$_${space2}$_type), INTENT(INOUT)  :: pw2
@@ -1369,7 +1439,7 @@ CONTAINS
                                           !..prepare output
                                           IF (test .AND. out_unit > 0) &
                                              WRITE (out_unit, '(A)') "  PW_GATHER : 2d -> 1d "
-                                          CALL pw_gather_p_${kind2}$(pw2, grays)
+                                          CALL pw_gather_p_${kind2}$ (pw2, grays)
                                        #:elif kind=="r3d" and kind2=="c1d"
 #if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_FFT)
                                           ! (no ray dist. is not efficient in CUDA)
@@ -1395,7 +1465,7 @@ CONTAINS
                                              !..prepare output
                                              IF (test .AND. out_unit > 0) &
                                                 WRITE (out_unit, '(A)') "  PW_GATHER : 2d -> 1d "
-                                             CALL pw_gather_p_${kind2}$(pw2, grays)
+                                             CALL pw_gather_p_${kind2}$ (pw2, grays)
                                              DEALLOCATE (c_in)
 
 #if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_FFT)
@@ -1408,7 +1478,7 @@ CONTAINS
                                           IF (test .AND. out_unit > 0) &
                                              WRITE (out_unit, '(A)') "  PW_SCATTER : 2d -> 1d "
                                           grays = z_zero
-                                          CALL pw_scatter_p_${kind}$(pw1, grays)
+                                          CALL pw_scatter_p_${kind}$ (pw1, grays)
                                           c_in => pw2%array
                                           !..transform
                                           IF (pw1%pw_grid%para%ray_distribution) THEN
@@ -1432,7 +1502,7 @@ CONTAINS
                                              IF (test .AND. out_unit > 0) &
                                                 WRITE (out_unit, '(A)') "  PW_SCATTER : 2d -> 1d "
                                              grays = z_zero
-                                             CALL pw_scatter_p_${kind}$(pw1, grays)
+                                             CALL pw_scatter_p_${kind}$ (pw1, grays)
                                              nloc = pw2%pw_grid%npts_local
                                              ALLOCATE (c_in(nloc(1), nloc(2), nloc(3)))
                                              !..transform
@@ -1485,7 +1555,7 @@ CONTAINS
                            TYPE(pw_${kind}$_gs_type), INTENT(INOUT)           :: pw2
                            REAL(KIND=dp), INTENT(IN), OPTIONAL                :: scale
 
-                           CALL pw_gather_s_${kind}$_${kind2}$(pw2, pw1%array, scale)
+                           CALL pw_gather_s_${kind}$_${kind2}$ (pw2, pw1%array, scale)
 
                         END SUBROUTINE pw_gather_s_${kind}$_${kind2}$_2
 
@@ -1498,7 +1568,7 @@ CONTAINS
 !>      none
 !> \author JGH
 ! **************************************************************************************************
-                        SUBROUTINE pw_gather_s_${kind}$_${kind2}$(pw, c, scale)
+                        SUBROUTINE pw_gather_s_${kind}$_${kind2}$ (pw, c, scale)
 
                            TYPE(pw_${kind}$_gs_type), INTENT(INOUT)           :: pw
                            ${type2}$, CONTIGUOUS, INTENT(IN), TARGET          :: c
@@ -1554,7 +1624,7 @@ CONTAINS
                            TYPE(pw_${kind2}$_gs_type), INTENT(INOUT)          :: pw2
                            REAL(KIND=dp), INTENT(IN), OPTIONAL                :: scale
 
-                           CALL pw_scatter_s_${kind}$_${kind2}$(pw1, pw2%array, scale)
+                           CALL pw_scatter_s_${kind}$_${kind2}$ (pw1, pw2%array, scale)
 
                         END SUBROUTINE pw_scatter_s_${kind}$_${kind2}$_2
 
@@ -1567,7 +1637,7 @@ CONTAINS
 !>      none
 !> \author JGH
 ! **************************************************************************************************
-                        SUBROUTINE pw_scatter_s_${kind}$_${kind2}$(pw, c, scale)
+                        SUBROUTINE pw_scatter_s_${kind}$_${kind2}$ (pw, c, scale)
 
                            TYPE(pw_${kind}$_gs_type), INTENT(IN)              :: pw
                            ${type2}$, CONTIGUOUS, INTENT(INOUT), TARGET       :: c
@@ -1961,7 +2031,7 @@ CONTAINS
 !> \note
 !>      Calculate the derivative dx^n(1) dy^n(2) dz^n(3) PW
 ! **************************************************************************************************
-                  SUBROUTINE pw_derive(pw, n)
+                  SUBROUTINE pw_derive_inplace(pw, n)
 
                      TYPE(pw_c1d_gs_type), INTENT(INOUT)                :: pw
                      INTEGER, DIMENSION(3), INTENT(IN)                  :: n
@@ -2005,7 +2075,71 @@ CONTAINS
 
                      CALL timestop(handle)
 
-                  END SUBROUTINE pw_derive
+                  END SUBROUTINE pw_derive_inplace
+
+! **************************************************************************************************
+!> \brief Calculate the derivative of a plane wave vector into a separate output
+!> \param pw_out ...
+!> \param pw_in ...
+!> \param n ...
+! **************************************************************************************************
+                  SUBROUTINE pw_derive_out(pw_out, pw_in, n)
+
+                     TYPE(pw_c1d_gs_type), INTENT(INOUT)                :: pw_out
+                     TYPE(pw_c1d_gs_type), INTENT(IN)                   :: pw_in
+                     INTEGER, DIMENSION(3), INTENT(IN)                  :: n
+
+                     CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_derive'
+
+                     COMPLEX(KIND=dp)                                   :: im
+                     INTEGER                                            :: handle, idir, idx, m
+
+                     CALL timeset(routineN, handle)
+
+                     IF (ANY(n < 0)) &
+                        CPABORT("Nonnegative exponents are not supported!")
+
+                     IF (.NOT. ASSOCIATED(pw_out%pw_grid, pw_in%pw_grid)) THEN
+                        CALL pw_copy(pw_in, pw_out)
+                        CALL pw_derive_inplace(pw_out, n)
+                        CALL timestop(handle)
+                        RETURN
+                     END IF
+
+                     m = SUM(n)
+                     im = gaussi**m
+
+                     DO idir = 1, 3
+                        IF (n(idir) == 1) THEN
+!$OMP PARALLEL DO DEFAULT(NONE) SHARED(pw_out,pw_in,idir) PRIVATE(idx)
+                           DO idx = 1, SIZE(pw_out%array)
+                              pw_out%array(idx) = pw_in%array(idx)*pw_out%pw_grid%g(idir, idx)
+                           END DO
+!$OMP END PARALLEL DO
+                        ELSE IF (n(idir) > 1) THEN
+!$OMP PARALLEL DO DEFAULT(NONE) SHARED(n, pw_out,pw_in,idir) PRIVATE(idx)
+                           DO idx = 1, SIZE(pw_out%array)
+                              pw_out%array(idx) = pw_in%array(idx)*pw_out%pw_grid%g(idir, idx)**n(idir)
+                           END DO
+!$OMP END PARALLEL DO
+                        ELSE IF (idir == 1) THEN
+!$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(pw_out, pw_in)
+                           pw_out%array(:) = pw_in%array(:)
+!$OMP END PARALLEL WORKSHARE
+                        END IF
+                     END DO
+
+                     ! im can take the values 1, -1, i, -i
+                     ! skip this if im == 1
+                     IF (ABS(REAL(im, KIND=dp) - 1.0_dp) > 1.0E-10_dp) THEN
+!$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(im, pw_out)
+                        pw_out%array(:) = im*pw_out%array(:)
+!$OMP END PARALLEL WORKSHARE
+                     END IF
+
+                     CALL timestop(handle)
+
+                  END SUBROUTINE pw_derive_out
 
 ! **************************************************************************************************
 !> \brief Calculate the Laplacian of a plane wave vector

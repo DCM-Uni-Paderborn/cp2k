@@ -14,6 +14,7 @@
 MODULE qs_energy_types
 
    USE kinds,                           ONLY: dp
+   USE mathlib,                         ONLY: abnormal_value
    USE qs_mo_types,                     ONLY: mo_set_type
 #include "./base/base_uses.f90"
 
@@ -38,6 +39,7 @@ MODULE qs_energy_types
                        el_stat = 0.0_dp, &
                        ex = 0.0_dp, &
                        exc = 0.0_dp, &
+                       soc = 0.0_dp, & ! spin-orbit coupling energy of DFT%SOC
                        exc_aux_fit = 0.0_dp, &
                        exc1 = 0.0_dp, &
                        paw_hartree = 0.0_dp, &
@@ -174,6 +176,7 @@ CONTAINS
          qs_energy%qmmm_nu = 0.0_dp
          qs_energy%ex = 0.0_dp
          qs_energy%exc = 0.0_dp
+         qs_energy%soc = 0.0_dp
          qs_energy%exc_aux_fit = 0.0_dp
          qs_energy%exc1 = 0.0_dp
          qs_energy%paw_hartree = 0.0_dp
@@ -241,6 +244,7 @@ CONTAINS
          energy%efermi = energy%efermi + mos(ispin)%mu
       END DO
       energy%efermi = energy%efermi/REAL(nspin, KIND=dp)
+      IF (abnormal_value(energy%kTS)) CPABORT("The electronic entropic energy is NaN or Inf.")
 
    END SUBROUTINE sum_kTS_and_efermi_over_spins
 

@@ -75,6 +75,7 @@ MODULE f77_interface
                                               globenv_release
    USE grid_api,                        ONLY: grid_library_finalize,&
                                               grid_library_init
+   USE hfx_ace_methods,                 ONLY: hfx_ace_release
    USE input_constants,                 ONLY: &
         do_eip, do_embed, do_fist, do_ipi, do_mixed, do_nnp, do_qmmm, do_qmmmx, do_qs, do_sirius
    USE input_cp2k_check,                ONLY: check_cp2k_input
@@ -142,7 +143,6 @@ MODULE f77_interface
    USE sirius_interface,                ONLY: cp_sirius_finalize,&
                                               cp_sirius_init,&
                                               cp_sirius_is_initialized
-   USE skala_gpw_functional,            ONLY: skala_gpw_release_caches
    USE string_table,                    ONLY: string_table_allocate,&
                                               string_table_deallocate
    USE timings,                         ONLY: add_timer_env,&
@@ -383,7 +383,7 @@ CONTAINS
          ! Release the cached LibXC workers, because their device buffers are
          ! owned by the offload memory pool which is cleared below
          CALL libxc_release_workers()
-         CALL skala_gpw_release_caches()
+         CALL hfx_ace_release()
 
          ! Finalize libraries (Offload)
          CALL dbt_library_finalize()
@@ -429,6 +429,7 @@ CONTAINS
       INTEGER                                            :: ierr
 
       CPASSERT(ASSOCIATED(f_env))
+      CALL hfx_ace_release()
       CALL force_env_release(f_env%force_env)
       CALL cp_logger_release(f_env%logger)
       CALL timer_env_release(f_env%timer_env)

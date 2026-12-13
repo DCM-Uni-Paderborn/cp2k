@@ -42,6 +42,7 @@ MODULE qs_dispersion_nonloc
    USE pw_grid_types,                   ONLY: HALFSPACE,&
                                               pw_grid_type
    USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy,&
                                               pw_derive,&
                                               pw_scale,&
                                               pw_transfer,&
@@ -205,7 +206,7 @@ CONTAINS
 
       CALL pw_pool%create_pw(tmp_g)
       CALL pw_pool%create_pw(tmp_r)
-      np = pw_pool%pw_grid%ngpts_local
+      np = SIZE(tmp_r%array)
       tmp_1d(1:np) => tmp_r%array
 
       !! ---------------------------------------------------------------------------------
@@ -478,7 +479,7 @@ CONTAINS
          CALL pw_zero(fxc_rho(ispin))
       END DO
 
-      np = vdw_pw_pool%pw_grid%ngpts_local
+      np = PRODUCT(vdw_pw_pool%pw_grid%npts_local)
       ALLOCATE (rho(np), drho(np, 3))
       CALL prepare_nlvdw_density(rho0_r, rho, drho, vdw_pw_pool, pw_pool)
       ALLOCATE (rho1(np), drho1(np, 3))
@@ -559,7 +560,7 @@ CONTAINS
       CALL pw_zero(rho_tot_g)
       DO ispin = 1, nspins
          CALL pw_transfer(rho_r(ispin), rho_g)
-         CALL pw_transfer(rho_g, tmp_g)
+         CALL pw_copy(rho_g, tmp_g)
          CALL pw_axpy(tmp_g, rho_tot_g, 1._dp)
       END DO
       CALL pw_transfer(rho_tot_g, tmp_r)
@@ -585,8 +586,7 @@ CONTAINS
       END DO
 !$OMP END PARALLEL DO
       DO idir = 1, 3
-         CALL pw_transfer(rho_tot_g, tmp_g)
-         CALL pw_derive(tmp_g, nd(:, idir))
+         CALL pw_derive(tmp_g, rho_tot_g, nd(:, idir))
          CALL pw_transfer(tmp_g, tmp_r)
 !$OMP PARALLEL DO DEFAULT(NONE) &
 !$OMP             SHARED(idir, n, lo, drho, tmp_r) PRIVATE(s) COLLAPSE(3)
@@ -697,7 +697,7 @@ CONTAINS
       CALL pw_pool%create_pw(tmp_g)
       CALL pw_transfer(vxc_r, tmp_g)
       CALL xc_pw_pool%create_pw(vxc_g)
-      CALL pw_transfer(tmp_g, vxc_g)
+      CALL pw_copy(tmp_g, vxc_g)
       CALL xc_pw_pool%create_pw(tmp_r)
       CALL pw_transfer(vxc_g, tmp_r)
       DO ispin = 1, nspins
