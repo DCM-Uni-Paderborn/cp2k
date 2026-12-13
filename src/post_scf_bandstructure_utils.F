@@ -45,7 +45,8 @@ MODULE post_scf_bandstructure_utils
    USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
                                               copy_fm_to_dbcsr,&
                                               dbcsr_allocate_matrix_set,&
-                                              dbcsr_deallocate_matrix_set
+                                              dbcsr_deallocate_matrix_set,&
+                                              dbcsr_fm_copy_plan_type
    USE cp_files,                        ONLY: close_file,&
                                               open_file
    USE cp_fm_diag,                      ONLY: cp_fm_geeig_canon,&
@@ -66,12 +67,12 @@ MODULE post_scf_bandstructure_utils
    USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit,&
                                               cp_to_string
    USE cp_parser_methods,               ONLY: read_float_object
-   USE dft_plus_u,                      ONLY: lowdin_kp_apply,&
-                                              lowdin_kp_prepare
+   USE dft_plus_u,                      ONLY: plus_u_kp_apply,&
+                                              plus_u_kp_prepare
    USE input_constants,                 ONLY: &
-        G0W0, bse_fulldiag, cohsex_off, evGW0, int_ldos_z, ri_rs_large_cell_Gamma, &
-        ri_rs_non_periodic, ri_rs_small_cell_full_kp, smear_fermi_dirac, smear_gaussian, smear_mp, &
-        smear_mv, tensor_large_cell_Gamma, tensor_small_cell_full_kp, tensor_static_cohsex
+        G0W0, bse_fulldiag, cohsex_off, evGW0, int_ldos_z, ri_rs_Gamma, ri_rs_Gamma_static_cohsex, &
+        ri_rs_kp, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex, smear_fermi_dirac, &
+        tensor_Gamma, tensor_Gamma_static_cohsex, tensor_kp
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
@@ -131,9 +132,9 @@ MODULE post_scf_bandstructure_utils
                                               get_atom_index_from_basis_function_index
    USE scf_control_types,               ONLY: scf_control_type
    USE smearing_utils,                  ONLY: Smearkp,&
-                                              Smearkp2
+                                              fermi_dirac_occupation
    USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential,&
-                                              remove_soc_outside_energy_window_mo
+                                              remove_soc_from_high_empty_levels
    USE soc_pseudopotential_utils,       ONLY: add_cfm_submat,&
                                               add_dbcsr_submat,&
                                               cfm_add_on_diag,&
@@ -150,7 +151,9 @@ MODULE post_scf_bandstructure_utils
              eval_bandstructure_properties, cfm_ikp_from_fm_Gamma, &
              MIC_contribution_from_ikp, compute_xkp, kpoint_init_cell_index_simple, &
              rsmat_to_kp, create_operator_kpoints, soc, get_VBM_CBM_bandgaps, &
-             get_all_VBM_CBM_bandgaps, diagonalize_ks_matrix, gw_flavour_label, write_band_edges
+             get_all_VBM_CBM_bandgaps, diagonalize_ks_matrix, gw_flavour_label, write_band_edges, &
+             orbital_occupation, occupied_and_empty_band_range, states_below_chemical_potential, &
+             green_function_half_exponent
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'post_scf_bandstructure_utils'
 
@@ -184,12 +187,13 @@ CONTAINS
 
       CALL get_parameters_from_qs_env(qs_env, bs_env)
 
-      CALL set_heuristic_parameters(bs_env)
+      CALL set_heuristic_parameters(bs_env, PRESENT(rpa_sec))
 
       SELECT CASE (bs_env%gw_implementation)
-      CASE (tensor_large_cell_Gamma, ri_rs_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
+      CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
+            ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
 
-         CALL setup_kpoints_DOS_large_cell_Gamma(qs_env, bs_env, bs_env%kpoints_DOS)
+         CALL setup_kpoints_DOS_Gamma(qs_env, bs_env, bs_env%kpoints_DOS)
 
          CALL allocate_and_fill_fm_ks_fm_s(qs_env, bs_env)
 
@@ -197,11 +201,11 @@ CONTAINS
 
          CALL check_positive_definite_overlap_mat(bs_env, qs_env)
 
-      CASE (tensor_small_cell_full_kp, ri_rs_small_cell_full_kp)
+      CASE (tensor_kp, ri_rs_kp)
 
          CALL setup_kpoints_scf_desymm(qs_env, bs_env, bs_env%kpoints_scf_desymm, .TRUE.)
 
-         CALL setup_kpoints_DOS_small_cell_full_kp(bs_env, bs_env%kpoints_DOS)
+         CALL setup_kpoints_DOS_kp(bs_env, bs_env%kpoints_DOS)
 
          CALL allocate_and_fill_fm_ks_fm_s(qs_env, bs_env)
 
@@ -301,7 +305,6 @@ CONTAINS
       gw_sec => section_vals_get_subs_vals(bs_sec, "GW")
       CALL section_vals_get(gw_sec, explicit=bs_env%do_gw)
       CALL section_vals_val_get(gw_sec, "COHSEX%_SECTION_PARAMETERS_", i_val=bs_env%cohsex_flavor)
-      bs_env%do_static_cohsex = (bs_env%cohsex_flavor /= cohsex_off)
       CALL section_vals_val_get(gw_sec, "RI_RS%_SECTION_PARAMETERS_", l_val=bs_env%do_gw_ri_rs)
       CALL section_vals_val_get(gw_sec, "EVGW0%_SECTION_PARAMETERS_", l_val=do_evgw0)
       IF (do_evgw0) bs_env%gw_flavour = evGW0
@@ -448,19 +451,21 @@ CONTAINS
 !> \param bs_env ...
 !> \param kpoints ...
 ! **************************************************************************************************
-   SUBROUTINE setup_kpoints_DOS_large_cell_Gamma(qs_env, bs_env, kpoints)
+   SUBROUTINE setup_kpoints_DOS_Gamma(qs_env, bs_env, kpoints)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(kpoint_type), POINTER                         :: kpoints
 
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_DOS_large_cell_Gamma'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_DOS_Gamma'
+      REAL(KIND=dp), PARAMETER                           :: eps_kp_is_gamma = 1.0E-8_dp
 
       INTEGER                                            :: handle, i_dim, i_kp_in_line, &
                                                             i_special_kp, ikk, n_kp_in_line, &
                                                             n_special_kp, nkp, nkp_only_bs, &
                                                             nkp_only_DOS, u
       INTEGER, DIMENSION(3)                              :: nkp_grid, periodic
+      LOGICAL                                            :: static_cohsex
 
       CALL timeset(routineN, handle)
 
@@ -475,12 +480,32 @@ CONTAINS
 
       periodic(1:3) = bs_env%periodic(1:3)
 
+      ! static COHSEX: H^QP is evaluated at the Γ-point only
+      SELECT CASE (bs_env%gw_implementation)
+      CASE (tensor_Gamma_static_cohsex, ri_rs_Gamma_static_cohsex, &
+            ri_rs_non_periodic_static_cohsex)
+         static_cohsex = .TRUE.
+         IF (ANY(bs_env%nkp_grid_DOS_input > 1)) THEN
+            CALL cp_abort(__LOCATION__, "Static COHSEX (GW%COHSEX) is only implemented at the "// &
+                          "Gamma-point: please remove DOS%KPOINTS or set it to 1 1 1.")
+         END IF
+         IF (n_special_kp > 0) THEN
+            IF (ANY(ABS(bs_env%xkp_special(1:3, :)) > eps_kp_is_gamma)) THEN
+               CALL cp_abort(__LOCATION__, "Static COHSEX (GW%COHSEX) is only implemented at "// &
+                             "the Gamma-point: please remove BANDSTRUCTURE_PATH.")
+            END IF
+         END IF
+      CASE DEFAULT
+         static_cohsex = .FALSE.
+      END SELECT
+
       DO i_dim = 1, 3
 
          CPASSERT(periodic(i_dim) == 0 .OR. periodic(i_dim) == 1)
 
          IF (bs_env%nkp_grid_DOS_input(i_dim) < 0) THEN
             IF (periodic(i_dim) == 1) nkp_grid(i_dim) = 2
+            IF (periodic(i_dim) == 1 .AND. static_cohsex) nkp_grid(i_dim) = 1
             IF (periodic(i_dim) == 0) nkp_grid(i_dim) = 1
          ELSE
             nkp_grid(i_dim) = bs_env%nkp_grid_DOS_input(i_dim)
@@ -556,7 +581,7 @@ CONTAINS
 
       CALL timestop(handle)
 
-   END SUBROUTINE setup_kpoints_DOS_large_cell_Gamma
+   END SUBROUTINE setup_kpoints_DOS_Gamma
 
 ! **************************************************************************************************
 !> \brief ...
@@ -592,7 +617,7 @@ CONTAINS
 
       DO i_dim = 1, 3
          IF (bs_env%periodic(i_dim) == 1) THEN
-            IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+            IF (bs_env%gw_implementation == ri_rs_kp) THEN
                CPASSERT(nkp_grid(i_dim) >= 1)
             ELSE
                CPASSERT(nkp_grid(i_dim) >= 4)
@@ -607,7 +632,7 @@ CONTAINS
 
       ALLOCATE (kpoints%xkp(1:3, nkp))
       CALL compute_xkp(kpoints%xkp, 1, nkp, nkp_grid)
-      IF (bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+      IF (bs_env%gw_implementation == ri_rs_kp) THEN
          ! Preserve the actual SCF mesh, including MacDonald shifts on odd grids.
          kpoints%kp_shift = kpoints_scf%kp_shift
          DO i_dim = 1, 3
@@ -664,12 +689,12 @@ CONTAINS
 !> \param bs_env ...
 !> \param kpoints ...
 ! **************************************************************************************************
-   SUBROUTINE setup_kpoints_DOS_small_cell_full_kp(bs_env, kpoints)
+   SUBROUTINE setup_kpoints_DOS_kp(bs_env, kpoints)
 
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(kpoint_type), POINTER                         :: kpoints
 
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_DOS_small_cell_full_kp'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_DOS_kp'
 
       INTEGER                                            :: handle, i_kp_in_line, i_special_kp, ikk, &
                                                             n_kp_in_line, n_special_kp, nkp, &
@@ -737,7 +762,7 @@ CONTAINS
 
       CALL timestop(handle)
 
-   END SUBROUTINE setup_kpoints_DOS_small_cell_full_kp
+   END SUBROUTINE setup_kpoints_DOS_kp
 
 ! **************************************************************************************************
 !> \brief ...
@@ -761,7 +786,7 @@ CONTAINS
       TYPE(cp_cfm_type), ALLOCATABLE                     :: cfm_ks_local(:), cfm_mos_local(:)
       TYPE(cp_fm_struct_type), POINTER                   :: struct_local
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks, matrix_s
-      TYPE(kpoint_env_type), POINTER                     :: lowdin_kp
+      TYPE(kpoint_env_type), POINTER                     :: hubbard_kp
       TYPE(kpoint_operator_context_type)                 :: operators
       TYPE(kpoint_type), POINTER                         :: kpoints_bs, kpoints_scf
       TYPE(mp_para_env_type), POINTER                    :: para_env, para_env_local
@@ -774,9 +799,9 @@ CONTAINS
                       matrix_s_kp=matrix_s, &
                       kpoints=kpoints_scf)
 
-      NULLIFY (lowdin_kp)
-      IF (ALLOCATED(kpoints_scf%lowdin_v)) THEN
-         IF (ANY(kpoints_scf%lowdin_v /= 0.0_dp)) ALLOCATE (lowdin_kp)
+      NULLIFY (hubbard_kp)
+      IF (ALLOCATED(kpoints_scf%hubbard_v)) THEN
+         IF (ANY(kpoints_scf%hubbard_v /= 0.0_dp)) ALLOCATE (hubbard_kp)
       END IF
 
       CALL create_operator_kpoints(qs_env, bs_env, kpoints_bs, cfm_kp_group)
@@ -830,16 +855,16 @@ CONTAINS
             CALL cp_cfm_copy_general(cfm_kp_group, cfm_s, para_env)
             CALL cp_cfm_to_cfm(cfm_s, bs_env%cfm_s_kp(ikp))
             CALL copy_to_k_owner(cfm_s, cfm_s_local, ikp == my_ikp, para_env)
-            IF (ASSOCIATED(lowdin_kp)) THEN
-               CALL lowdin_kp_prepare(lowdin_kp, kpoints_scf%lowdin_orbitals, .FALSE., cfm_s)
+            IF (ASSOCIATED(hubbard_kp)) THEN
+               CALL plus_u_kp_prepare(hubbard_kp, kpoints_scf, .FALSE., cfm_s)
             END IF
             DO ispin = 1, bs_env%n_spin
                ! h^KS^R -> h^KS(k)
                CALL kpoint_operator_get(operators, ikp, ispin, matrix_ks, cmat=cfm_kp_group, &
                                         matrix_row=ispin, slot=kpoint_slot_ks)
                CALL cp_cfm_copy_general(cfm_kp_group, cfm_ks, para_env)
-               IF (ASSOCIATED(lowdin_kp)) THEN
-                  CALL lowdin_kp_apply(lowdin_kp, kpoints_scf%lowdin_v(:, ispin), cmat=cfm_ks)
+               IF (ASSOCIATED(hubbard_kp)) THEN
+                  CALL plus_u_kp_apply(hubbard_kp, kpoints_scf%hubbard_v(:, ispin), cmat=cfm_ks)
                END IF
                CALL cp_cfm_to_cfm(cfm_ks, bs_env%cfm_ks_kp(ikp, ispin))
                CALL copy_to_k_owner(cfm_ks, cfm_ks_local(ispin), ikp == my_ikp, para_env)
@@ -900,11 +925,11 @@ CONTAINS
       CALL kpoint_release(kpoints_bs)
       CALL cp_cfm_release(cfm_ks)
       CALL cp_cfm_release(cfm_s)
-      IF (ASSOCIATED(lowdin_kp)) THEN
-         CALL cp_cfm_release(lowdin_kp%lowdin_cb)
-         CALL cp_cfm_release(lowdin_kp%lowdin_cwork)
-         CALL lowdin_kp%lowdin_gemm%destroy()
-         DEALLOCATE (lowdin_kp)
+      IF (ASSOCIATED(hubbard_kp)) THEN
+         CALL cp_cfm_release(hubbard_kp%hubbard_cb)
+         CALL cp_cfm_release(hubbard_kp%hubbard_cwork)
+         CALL hubbard_kp%hubbard_gemm%destroy()
+         DEALLOCATE (hubbard_kp)
       END IF
 
       CALL timestop(handle)
@@ -969,17 +994,21 @@ CONTAINS
    END SUBROUTINE create_operator_kpoints
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param mat_rs ...
-!> \param ispin ...
-!> \param xkp ...
-!> \param cell_to_index_scf ...
-!> \param sab_nl ...
-!> \param bs_env ...
-!> \param cfm_kp ...
-!> \param imag_rs_mat ...
+!> \brief Bloch sum M_μν(k) of the real-space image matrices M_μν(R) at one k point
+!>        (rskp_transform), as a complex full matrix
+!> \param mat_rs image matrices M_μν(R), indexed (spin, image)
+!> \param ispin spin of M
+!> \param xkp k point in reciprocal fractional coordinates
+!> \param cell_to_index_scf image index of every cell R
+!> \param sab_nl neighbour list of the sparsity pattern of M
+!> \param bs_env band-structure environment (work matrices fm_work_mo)
+!> \param cfm_kp M_μν(k)
+!> \param imag_rs_mat M_μν(R) is the imaginary part of a Hermitian matrix (default .FALSE.)
+!> \param copy_plans DBCSR -> fm routing of the real and imaginary part, reused by a caller that
+!>        loops over k points
 ! **************************************************************************************************
-   SUBROUTINE rsmat_to_kp(mat_rs, ispin, xkp, cell_to_index_scf, sab_nl, bs_env, cfm_kp, imag_rs_mat)
+   SUBROUTINE rsmat_to_kp(mat_rs, ispin, xkp, cell_to_index_scf, sab_nl, bs_env, cfm_kp, &
+                          imag_rs_mat, copy_plans)
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: mat_rs
       INTEGER                                            :: ispin
       REAL(KIND=dp), DIMENSION(3)                        :: xkp
@@ -989,6 +1018,8 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(cp_cfm_type)                                  :: cfm_kp
       LOGICAL, OPTIONAL                                  :: imag_rs_mat
+      TYPE(dbcsr_fm_copy_plan_type), INTENT(INOUT), &
+         OPTIONAL                                        :: copy_plans(2)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rsmat_to_kp'
 
@@ -1018,8 +1049,13 @@ CONTAINS
       CALL rskp_transform(rmatrix=rmat, cmatrix=cmat, rsmat=mat_rs, ispin=ispin, &
                           xkp=xkp, cell_to_index=cell_to_index_scf, sab_nl=sab_nl)
 
-      CALL copy_dbcsr_to_fm(rmat, bs_env%fm_work_mo(1))
-      CALL copy_dbcsr_to_fm(cmat, bs_env%fm_work_mo(2))
+      IF (PRESENT(copy_plans)) THEN
+         CALL copy_dbcsr_to_fm(rmat, bs_env%fm_work_mo(1), copy_plans(1), check_plan=.TRUE.)
+         CALL copy_dbcsr_to_fm(cmat, bs_env%fm_work_mo(2), copy_plans(2), check_plan=.TRUE.)
+      ELSE
+         CALL copy_dbcsr_to_fm(rmat, bs_env%fm_work_mo(1))
+         CALL copy_dbcsr_to_fm(cmat, bs_env%fm_work_mo(2))
+      END IF
       CALL cp_fm_to_cfm(bs_env%fm_work_mo(1), bs_env%fm_work_mo(2), cfm_kp)
 
       CALL dbcsr_deallocate_matrix(rmat)
@@ -1148,6 +1184,7 @@ CONTAINS
       INTEGER                                            :: color_sub, handle, n_ao, n_atom, &
                                                             nelectron, u
       INTEGER, DIMENSION(3)                              :: periodic
+      LOGICAL                                            :: static_cohsex
       REAL(KIND=dp)                                      :: maxocc
       REAL(KIND=dp), DIMENSION(3, 3)                     :: hmat
       TYPE(cell_type), POINTER                           :: cell
@@ -1183,33 +1220,14 @@ CONTAINS
          bs_env%n_occ(2) = NINT(nelectron/maxocc)
          bs_env%n_electron(2) = nelectron
       END IF
+      IF (bs_env%n_spin == 2) CALL n_electron_per_spin_from_scf(qs_env, bs_env)
       bs_env%n_vir(1:2) = n_ao - bs_env%n_occ(1:2)
-      bs_env%eps_eigval_mat_s = scf_control%eps_eigval
-      ! reuse the ground-state SCF's &SMEAR settings (if any) for the metal-capable Fermi
-      ! level search (get_fermi_level_1c/2c); SMEAR_ENERGY_WINDOW and SMEAR_LIST are not
-      ! supported by Smearkp/Smearkp2, so fall back to the T=0 bisection for those
-      bs_env%do_smear = .FALSE.
-      bs_env%smear_method = smear_fermi_dirac
-      bs_env%smear_width = 0.0_dp
-      IF (scf_control%smear%do_smear) THEN
-         SELECT CASE (scf_control%smear%method)
-         CASE (smear_fermi_dirac)
-            bs_env%do_smear = .TRUE.
-            bs_env%smear_method = smear_fermi_dirac
-            bs_env%smear_width = scf_control%smear%electronic_temperature
-         CASE (smear_gaussian, smear_mp, smear_mv)
-            bs_env%do_smear = .TRUE.
-            bs_env%smear_method = scf_control%smear%method
-            bs_env%smear_width = scf_control%smear%smearing_width
-         CASE DEFAULT
-            IF (bs_env%unit_nr > 0) THEN
-               WRITE (bs_env%unit_nr, '(T2,A)') &
-                  'SMEAR method not supported for the post-SCF Fermi level search, '// &
-                  'falling back to a T=0 bisection.'
-            END IF
-         END SELECT
+      IF (bs_env%do_gw .AND. ANY(bs_env%n_occ(1:bs_env%n_spin) == 0)) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "GW needs occupied levels in each spin channel; one spin channel of this system "// &
+                       "has no electrons (e.g. the H atom).")
       END IF
-      CPASSERT(scf_control%smear%fixed_mag_mom <= 0.0_dp)
+      bs_env%eps_eigval_mat_s = scf_control%eps_eigval
       ! get para_env from qs_env (bs_env%para_env is identical to para_env in qs_env)
       CALL get_qs_env(qs_env, para_env=para_env)
       color_sub = 0
@@ -1227,28 +1245,60 @@ CONTAINS
       bs_env%do_periodic = ANY(bs_env%periodic /= 0)
       bs_env%hmat(1:3, 1:3) = hmat
       bs_env%nimages_scf = dft_control%nimages
+      ! static COHSEX (GW%COHSEX): its own implementation, tensor-based or RI-RS (&RI_RS), Γ-only
+      static_cohsex = bs_env%cohsex_flavor /= cohsex_off
       IF (dft_control%nimages == 1) THEN
-         IF (bs_env%do_gw_ri_rs) THEN
-            IF (bs_env%do_periodic) THEN
-               bs_env%gw_implementation = ri_rs_large_cell_Gamma
-            ELSE
-               bs_env%gw_implementation = ri_rs_non_periodic
-            END IF
-         ELSE IF (bs_env%do_static_cohsex) THEN
-            bs_env%gw_implementation = tensor_static_cohsex
+         IF (bs_env%do_gw_ri_rs .AND. bs_env%do_periodic) THEN
+            bs_env%gw_implementation = MERGE(ri_rs_Gamma_static_cohsex, &
+                                             ri_rs_Gamma, static_cohsex)
+         ELSE IF (bs_env%do_gw_ri_rs) THEN
+            bs_env%gw_implementation = MERGE(ri_rs_non_periodic_static_cohsex, &
+                                             ri_rs_non_periodic, static_cohsex)
          ELSE
-            bs_env%gw_implementation = tensor_large_cell_Gamma
+            bs_env%gw_implementation = MERGE(tensor_Gamma_static_cohsex, &
+                                             tensor_Gamma, static_cohsex)
          END IF
       ELSE IF (dft_control%nimages > 1) THEN
-         IF (bs_env%do_gw_ri_rs) THEN
-            bs_env%gw_implementation = ri_rs_small_cell_full_kp
-         ELSE IF (bs_env%do_static_cohsex) THEN
+         ! add_to_LDOS_2d collocates a single-cell density matrix with the task list of the SCF, which has
+         ! the cell images of the k-point calculation
+         IF (bs_env%do_ldos) THEN
+            CALL cp_abort(__LOCATION__, &
+                          "LDOS is not implemented for k-point calculations; use a Gamma-only supercell or "// &
+                          "remove the section LDOS.")
+         END IF
+         IF (bs_env%do_gw_ri_rs .AND. static_cohsex) THEN
+            CALL cp_abort(__LOCATION__, "Static COHSEX (GW%COHSEX) with GW%RI_RS is "// &
+                          "implemented for molecules and for Gamma-only periodic cells "// &
+                          "(no k-points in the SCF)")
+         ELSE IF (bs_env%do_gw_ri_rs) THEN
+            bs_env%gw_implementation = ri_rs_kp
+         ELSE IF (static_cohsex) THEN
             CPABORT("COHSEX Not Implemented for K-point Calculations")
          ELSE
-            bs_env%gw_implementation = tensor_small_cell_full_kp
+            bs_env%gw_implementation = tensor_kp
          END IF
       ELSE
          CPABORT("Wrong number of cells from DFT calculation.")
+      END IF
+
+      ! electronic temperature k_B T of the Fermi-Dirac smearing of the SCF: Fermi level of the
+      ! band structure (get_fermi_level) and the occupations of RI-RS GW and RPA with k-points;
+      ! T = 0 without smearing, with another smearing method and for the other GW implementations
+      bs_env%temperature = 0.0_dp
+      IF (scf_control%smear%do_smear .AND. scf_control%smear%method == smear_fermi_dirac) THEN
+         bs_env%temperature = scf_control%smear%electronic_temperature
+      END IF
+      IF (bs_env%temperature < 0.0_dp) THEN
+         CALL cp_abort(__LOCATION__, "Negative ELECTRONIC_TEMPERATURE in SCF%SMEAR")
+      END IF
+      IF (bs_env%gw_implementation == ri_rs_kp .AND. scf_control%smear%do_smear .AND. &
+          bs_env%temperature == 0.0_dp) THEN
+         CALL cp_abort(__LOCATION__, "RI_RS_RPA and periodic RI-RS GW with SMEAR need "// &
+                       "METHOD FERMI_DIRAC (the RPA grand potential and the GW self-energy "// &
+                       "at the electronic temperature)")
+      END IF
+      IF ((bs_env%do_gw .OR. bs_env%do_gw_ri_rs) .AND. bs_env%gw_implementation /= ri_rs_kp) THEN
+         bs_env%temperature = 0.0_dp
       END IF
 
       u = bs_env%unit_nr
@@ -1258,13 +1308,18 @@ CONTAINS
       CALL section_vals_val_get(input, "DFT%REAL_TIME_PROPAGATION%RTBSE%_SECTION_PARAMETERS_", i_val=bs_env%rtp_method)
 
       IF (u > 0) THEN
-         WRITE (u, FMT="(T2,2A,T73,I8)") "Number of occupied molecular orbitals (MOs) ", &
-            "= Number of occupied bands", bs_env%n_occ(bs_env%n_spin)
-         WRITE (u, FMT="(T2,2A,T73,I8)") "Number of unoccupied (= virtual) MOs ", &
-            "= Number of unoccupied bands", bs_env%n_vir(bs_env%n_spin)
+         IF (bs_env%n_spin == 1) THEN
+            WRITE (u, FMT="(T2,2A,T73,I8)") "Number of occupied molecular orbitals (MOs) ", &
+               "= Number of occupied bands", bs_env%n_occ(1)
+            WRITE (u, FMT="(T2,2A,T73,I8)") "Number of unoccupied (= virtual) MOs ", &
+               "= Number of unoccupied bands", bs_env%n_vir(1)
+         ELSE
+            WRITE (u, FMT="(T2,A,T65,2I8)") "Number of occupied bands, alpha and beta", bs_env%n_occ(1:2)
+            WRITE (u, FMT="(T2,A,T65,2I8)") "Number of unoccupied bands, alpha and beta", bs_env%n_vir(1:2)
+         END IF
          WRITE (u, FMT="(T2,A,T73,I8)") "Number of Gaussian basis functions for MOs", n_ao
-         IF (bs_env%gw_implementation == tensor_small_cell_full_kp .OR. &
-             bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+         IF (bs_env%gw_implementation == tensor_kp .OR. &
+             bs_env%gw_implementation == ri_rs_kp) THEN
             WRITE (u, FMT="(T2,2A,T73,I8)") "Number of cells considered in the DFT ", &
                "calculation", bs_env%nimages_scf
          END IF
@@ -1275,11 +1330,67 @@ CONTAINS
    END SUBROUTINE get_parameters_from_qs_env
 
 ! **************************************************************************************************
-!> \brief ...
+!> \brief Electrons and occupied levels of each spin channel from the occupations of the converged
+!>        SCF. With SMEAR and a free magnetic moment, the SCF moves electrons between the two spin
+!>        channels, so the numbers set by MULTIPLICITY are not the ones of the SCF. A magnetic metal
+!>        with a non-integer moment keeps the numbers of MULTIPLICITY.
+!> \param qs_env ...
 !> \param bs_env ...
 ! **************************************************************************************************
-   SUBROUTINE set_heuristic_parameters(bs_env)
+   SUBROUTINE n_electron_per_spin_from_scf(qs_env, bs_env)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'n_electron_per_spin_from_scf'
+
+      INTEGER                                            :: handle, ikp, ispin
+      INTEGER, DIMENSION(2)                              :: kp_range
+      REAL(KIND=dp), DIMENSION(2)                        :: n_electron_scf
+      REAL(KIND=dp), DIMENSION(:), POINTER               :: occupation, wkp
+      TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos
+      TYPE(mp_para_env_type), POINTER                    :: para_env_inter_kp
+
+      CALL timeset(routineN, handle)
+
+      CALL get_qs_env(qs_env, dft_control=dft_control, mos=mos, kpoints=kpoints)
+
+      IF (dft_control%nimages == 1) THEN
+         DO ispin = 1, 2
+            CALL get_mo_set(mo_set=mos(ispin), n_el_f=n_electron_scf(ispin))
+         END DO
+      ELSE
+         ! sum of the occupations over the k-points, weighted with the k-point weights
+         CALL get_kpoint_info(kpoints, kp_range=kp_range, wkp=wkp, para_env_inter_kp=para_env_inter_kp)
+         n_electron_scf(:) = 0.0_dp
+         DO ikp = kp_range(1), kp_range(2)
+            DO ispin = 1, 2
+               CALL get_mo_set(mo_set=kpoints%kp_env(ikp - kp_range(1) + 1)%mos(ispin), &
+                               occupation_numbers=occupation)
+               n_electron_scf(ispin) = n_electron_scf(ispin) + wkp(ikp)*SUM(occupation)
+            END DO
+         END DO
+         CALL para_env_inter_kp%sum(n_electron_scf)
+      END IF
+
+      IF (ALL(ABS(n_electron_scf(:) - NINT(n_electron_scf(:))) < 1.0E-2_dp)) THEN
+         bs_env%n_electron(1:2) = NINT(n_electron_scf(:))
+         bs_env%n_occ(1:2) = bs_env%n_electron(1:2)
+      END IF
+
+      CALL timestop(handle)
+
+   END SUBROUTINE n_electron_per_spin_from_scf
+
+! **************************************************************************************************
+!> \brief Sets numerical parameters of the band-structure environment that are not in the input
+!> \param bs_env band-structure environment
+!> \param do_ri_rs_rpa the setup is for RI-RS RPA
+! **************************************************************************************************
+   SUBROUTINE set_heuristic_parameters(bs_env, do_ri_rs_rpa)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      LOGICAL, INTENT(IN)                                :: do_ri_rs_rpa
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'set_heuristic_parameters'
 
@@ -1288,6 +1399,15 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       bs_env%n_bins_max_for_printing = 5000
+
+      ! RPA sums over all virtual MOs: an AO combination removed by the SCF threshold EPS_EIGVAL
+      ! (e.g. 1E-7) appears or vanishes when an overlap eigenvalue crosses the threshold as the
+      ! cell changes, which makes E_c jump; 1E-12 removes only numerically singular combinations
+      IF (do_ri_rs_rpa) bs_env%eps_eigval_mat_s = 1.0E-12_dp
+
+      ! RPA: with the AO radius of EPS_FILTER, grid points that cross it when the cell changes give
+      ! steps of 1E-7 Ha in E_c (Si cc-pVTZ: stress 100 bar off the finite difference, 5 bar now)
+      IF (do_ri_rs_rpa) bs_env%ri_rs%ao_radius_factor = 1.0E-2_dp
 
       CALL timestop(handle)
 
@@ -1373,10 +1493,10 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:) :: DOS_G0W0_SOC, DOS_GW, DOS_GW_SOC, DOS_scf, &
          DOS_scf_SOC, eigenval, eigenval_spinor, eigenval_spinor_G0W0, eigenval_spinor_GW, &
          eigenval_spinor_no_SOC
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :) :: eigenval_spinor_all_G0W0, &
-         eigenval_spinor_all_gw, eigenval_spinor_all_scf, PDOS_G0W0_SOC, PDOS_GW, PDOS_GW_SOC, &
-         PDOS_scf, PDOS_scf_SOC, proj_mo_on_kind
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: LDOS_GW_2d, LDOS_scf_2d, LDOS_scf_2d_SOC
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: PDOS_G0W0_SOC, PDOS_GW, PDOS_GW_SOC, &
+                                                            PDOS_scf, PDOS_scf_SOC, proj_mo_on_kind
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :) :: eigenval_spinor_all_G0W0, &
+         eigenval_spinor_all_gw, eigenval_spinor_all_scf, LDOS_GW_2d, LDOS_scf_2d, LDOS_scf_2d_SOC
       TYPE(band_edges_type) :: band_edges_G0W0, band_edges_G0W0_SOC, band_edges_GW, &
          band_edges_GW_SOC, band_edges_scf, band_edges_scf_guess, band_edges_scf_SOC
       TYPE(cp_cfm_type) :: cfm_ks_ikp, cfm_ks_ikp_spinor, cfm_mos_ikp_spinor, cfm_s_ikp, &
@@ -1399,8 +1519,8 @@ CONTAINS
 
       ! if we have done GW or a full kpoint SCF, we already have the band edges
       IF (bs_env%do_gw .OR. &
-          bs_env%gw_implementation == tensor_small_cell_full_kp .OR. &
-          bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+          bs_env%gw_implementation == tensor_kp .OR. &
+          bs_env%gw_implementation == ri_rs_kp) THEN
          band_edges_scf = bs_env%band_edges_scf
          band_edges_scf_guess = band_edges_scf
       ELSE
@@ -1423,6 +1543,9 @@ CONTAINS
          band_edges_scf%CBM = 1000.0_dp
          band_edges_scf%DBG = 1000.0_dp
       END IF
+
+      ! centre of the SOC energy window: mid-gap of the alpha and beta levels together
+      bs_env%e_mid_gap_alpha_beta = 0.5_dp*(band_edges_scf_guess%VBM + band_edges_scf_guess%CBM)
 
       E_min = band_edges_scf_guess%VBM - 0.5_dp*energy_window_DOS
       E_max = band_edges_scf_guess%CBM + 0.5_dp*energy_window_DOS
@@ -1458,14 +1581,14 @@ CONTAINS
       END IF
 
       ! collect the SOC spinor eigenvalues of every DOS k-point (band-structure-path
-      ! k-points are included but carry wkp=0, see get_fermi_level_1c) to later obtain
-      ! the SCF+SOC (and, if requested, GW+SOC) Fermi level from get_fermi_level_1c
+      ! k-points are included but carry wkp=0, see get_fermi_level) to later obtain
+      ! the SCF+SOC (and, if requested, GW+SOC) Fermi level from get_fermi_level
       IF (bs_env%do_soc) THEN
-         ALLOCATE (eigenval_spinor_all_scf(2*n_ao, bs_env%nkp_bs_and_DOS))
+         ALLOCATE (eigenval_spinor_all_scf(2*n_ao, bs_env%nkp_bs_and_DOS, 1))
          IF (bs_env%do_gw) THEN
-            ALLOCATE (eigenval_spinor_all_gw(2*n_ao, bs_env%nkp_bs_and_DOS))
+            ALLOCATE (eigenval_spinor_all_gw(2*n_ao, bs_env%nkp_bs_and_DOS, 1))
             IF (bs_env%gw_flavour == evGW0) THEN
-               ALLOCATE (eigenval_spinor_all_G0W0(2*n_ao, bs_env%nkp_bs_and_DOS))
+               ALLOCATE (eigenval_spinor_all_G0W0(2*n_ao, bs_env%nkp_bs_and_DOS, 1))
             END IF
          END IF
       END IF
@@ -1602,8 +1725,8 @@ CONTAINS
          CPASSERT(bs_env%int_ldos_xyz == int_ldos_z)
       END IF
 
-      IF (bs_env%gw_implementation == tensor_small_cell_full_kp .OR. &
-          bs_env%gw_implementation == ri_rs_small_cell_full_kp) THEN
+      IF (bs_env%gw_implementation == tensor_kp .OR. &
+          bs_env%gw_implementation == ri_rs_kp) THEN
          CALL cp_cfm_create(cfm_ks_ikp, bs_env%cfm_ks_kp(1, 1)%matrix_struct)
          CALL cp_cfm_create(cfm_s_ikp, bs_env%cfm_ks_kp(1, 1)%matrix_struct)
       END IF
@@ -1618,7 +1741,8 @@ CONTAINS
          DO ispin = 1, bs_env%n_spin
 
             SELECT CASE (bs_env%gw_implementation)
-            CASE (tensor_large_cell_Gamma, ri_rs_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
+            CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
+                  ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
 
                ! 1. get H^KS_µν(k_i) from H^KS_µν(k=0)
                CALL cfm_ikp_from_fm_Gamma(cfm_ks_ikp, bs_env%fm_ks_Gamma(ispin), &
@@ -1635,7 +1759,7 @@ CONTAINS
 
                bs_env%eigenval_scf(:, ikp, ispin) = eigenval(:)
 
-            CASE (tensor_small_cell_full_kp, ri_rs_small_cell_full_kp)
+            CASE (tensor_kp, ri_rs_kp)
 
                ! 1. get H^KS_µν(k_i)
                CALL cp_cfm_to_cfm(bs_env%cfm_ks_kp(ikp, ispin), cfm_ks_ikp)
@@ -1672,7 +1796,7 @@ CONTAINS
 
                IF (bs_env%do_gw) THEN
                   CALL add_to_LDOS_2d(LDOS_GW_2d, qs_env, ikp, bs_env, cfm_mos_ikp(ispin), &
-                                      bs_env%eigenval_GW(:, ikp, 1), band_edges_GW)
+                                      bs_env%eigenval_GW(:, ikp, ispin), band_edges_GW)
                END IF
 
             END IF
@@ -1710,7 +1834,7 @@ CONTAINS
             CALL SOC_ev(bs_env, qs_env, ikp, bs_env%eigenval_scf, &
                         E_min, cfm_mos_ikp, DOS_scf_SOC, PDOS_scf_SOC, &
                         band_edges_scf_SOC, eigenval_spinor, cfm_spinor_wf_ikp)
-            eigenval_spinor_all_scf(:, ikp) = eigenval_spinor
+            eigenval_spinor_all_scf(:, ikp, 1) = eigenval_spinor
             IF (.NOT. bs_env%do_gw .AND. print_ikp) THEN
                CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env)
             ELSE IF (bs_env%do_gw .AND. print_ikp) THEN
@@ -1735,7 +1859,7 @@ CONTAINS
                   CALL SOC_ev(bs_env, qs_env, ikp, bs_env%eigenval_G0W0, &
                               E_min, cfm_mos_ikp, DOS_G0W0_SOC, PDOS_G0W0_SOC, &
                               band_edges_G0W0_SOC, eigenval_spinor_G0W0, cfm_spinor_wf_ikp)
-                  eigenval_spinor_all_G0W0(:, ikp) = eigenval_spinor_G0W0
+                  eigenval_spinor_all_G0W0(:, ikp, 1) = eigenval_spinor_G0W0
                   IF (print_ikp) THEN
                      CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env, &
                                                 eigenval_spinor_G0W0, &
@@ -1747,7 +1871,7 @@ CONTAINS
                CALL SOC_ev(bs_env, qs_env, ikp, bs_env%eigenval_GW, &
                            E_min, cfm_mos_ikp, DOS_GW_SOC, PDOS_GW_SOC, &
                            band_edges_GW_SOC, eigenval_spinor_GW, cfm_spinor_wf_ikp)
-               eigenval_spinor_all_gw(:, ikp) = eigenval_spinor_GW
+               eigenval_spinor_all_gw(:, ikp, 1) = eigenval_spinor_GW
                IF (print_ikp) THEN
                   ! Write SCF+SOC and final GW+SOC eigenvalues.
                   CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env, &
@@ -1770,37 +1894,32 @@ CONTAINS
 
       band_edges_scf%IDBG = band_edges_scf%CBM - band_edges_scf%VBM
 
-      SELECT CASE (bs_env%n_spin)
-      CASE (1)
-         CALL get_fermi_level_1c(bs_env, bs_env%eigenval_scf(:, :, 1), &
-                                 REAL(bs_env%n_electron(1), KIND=dp), &
-                                 bs_env%spin_degeneracy, band_edges_scf%VBM, &
-                                 band_edges_scf%CBM, band_edges_scf%E_fermi)
-      CASE (2)
-         CALL get_fermi_level_2c(bs_env, bs_env%eigenval_scf(:, :, 1:2), &
-                                 REAL(bs_env%n_electron(1) + bs_env%n_electron(2), KIND=dp), &
-                                 band_edges_scf%VBM, band_edges_scf%CBM, band_edges_scf%E_fermi)
-      END SELECT
+      CALL get_fermi_level(bs_env, bs_env%eigenval_scf(:, :, 1:bs_env%n_spin), &
+                           REAL(SUM(bs_env%n_electron(1:bs_env%n_spin)), KIND=dp), &
+                           bs_env%spin_degeneracy, band_edges_scf%VBM, &
+                           band_edges_scf%CBM, band_edges_scf%E_fermi)
 
       IF (bs_env%do_soc) THEN
          band_edges_scf_SOC%IDBG = band_edges_scf_SOC%CBM - band_edges_scf_SOC%VBM
          ! SOC merges both spins into 2*n_ao spinor states, each holding at most one
          ! electron (maxocc=1); homo_spinor = n_occ(1)+n_occ(n_spin) is the total spinor
          ! electron count, same quantity SOC_ev uses to locate the occupied/unoccupied edge
-         CALL get_fermi_level_1c(bs_env, eigenval_spinor_all_scf, &
-                                 n_el_spinor, 1.0_dp, &
-                                 band_edges_scf_SOC%VBM, band_edges_scf_SOC%CBM, band_edges_scf_SOC%E_fermi)
+         CALL get_fermi_level(bs_env, eigenval_spinor_all_scf, &
+                              n_el_spinor, 1.0_dp, &
+                              band_edges_scf_SOC%VBM, band_edges_scf_SOC%CBM, &
+                              band_edges_scf_SOC%E_fermi)
 
          IF (bs_env%do_gw) THEN
             band_edges_GW_SOC%IDBG = band_edges_GW_SOC%CBM - band_edges_GW_SOC%VBM
-            CALL get_fermi_level_1c(bs_env, eigenval_spinor_all_gw, &
-                                    n_el_spinor, 1.0_dp, &
-                                    band_edges_GW_SOC%VBM, band_edges_GW_SOC%CBM, band_edges_GW_SOC%E_fermi)
+            CALL get_fermi_level(bs_env, eigenval_spinor_all_gw, &
+                                 n_el_spinor, 1.0_dp, &
+                                 band_edges_GW_SOC%VBM, band_edges_GW_SOC%CBM, &
+                                 band_edges_GW_SOC%E_fermi)
             IF (bs_env%gw_flavour == evGW0) THEN
                band_edges_G0W0_SOC%IDBG = band_edges_G0W0_SOC%CBM - band_edges_G0W0_SOC%VBM
-               CALL get_fermi_level_1c(bs_env, eigenval_spinor_all_G0W0, &
-                                       n_el_spinor, 1.0_dp, band_edges_G0W0_SOC%VBM, &
-                                       band_edges_G0W0_SOC%CBM, band_edges_G0W0_SOC%E_fermi)
+               CALL get_fermi_level(bs_env, eigenval_spinor_all_G0W0, &
+                                    n_el_spinor, 1.0_dp, band_edges_G0W0_SOC%VBM, &
+                                    band_edges_G0W0_SOC%CBM, band_edges_G0W0_SOC%E_fermi)
             END IF
 
          END IF
@@ -2215,7 +2334,8 @@ CONTAINS
 
       ! 1. get V^SOC_µν,σσ'(k_i)
       SELECT CASE (bs_env%gw_implementation)
-      CASE (tensor_large_cell_Gamma, ri_rs_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
+      CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
+            ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
 
          ! 1. get V^SOC_µν,σσ'(k_i) from V^SOC_µν,σσ'(k=0)
          CALL cfm_ikp_from_cfm_spinor_Gamma(cfm_SOC_ikp_spinor, &
@@ -2223,7 +2343,7 @@ CONTAINS
                                             bs_env%fm_s_Gamma%matrix_struct, &
                                             ikp, qs_env, bs_env%kpoints_DOS, "ORB")
 
-      CASE (tensor_small_cell_full_kp, ri_rs_small_cell_full_kp)
+      CASE (tensor_kp, ri_rs_kp)
 
          ! 1. V^SOC_µν,σσ'(k_i) already there
          CALL cp_cfm_to_cfm(bs_env%cfm_SOC_spinor_ao(ikp), cfm_SOC_ikp_spinor)
@@ -2248,17 +2368,17 @@ CONTAINS
                          cfm_work_ikp_spinor, cfm_mos_ikp_spinor, &
                          z_zero, cfm_ks_ikp_spinor)
 
-      ! 3. remove SOC outside of energy window (otherwise, numerical problems arise
-      !    because energetically low semicore states and energetically very high
-      !    unbound states couple to the states around the Fermi level)
+      ! 3. remove SOC from empty levels high above the Fermi level (otherwise, numerical
+      !    problems arise because energetically very high unbound states couple to the
+      !    states around the Fermi level)
       eigenval_spinor_no_SOC(1:n_ao) = eigenval_no_SOC(1:n_ao, ikp, 1)
       eigenval_spinor_no_SOC(n_ao + 1:) = eigenval_no_SOC(1:n_ao, ikp, bs_env%n_spin)
       IF (bs_env%soc_window_occ > 0.0_dp .OR. bs_env%soc_window_virt > 0.0_dp) THEN
-         CALL remove_soc_outside_energy_window_mo(cfm_ks_ikp_spinor, &
-                                                  bs_env%soc_window_virt, &
-                                                  bs_env%soc_window_smearing, &
-                                                  eigenval_spinor_no_SOC, &
-                                                  bs_env%e_fermi(1))
+         CALL remove_soc_from_high_empty_levels(cfm_ks_ikp_spinor, &
+                                                bs_env%soc_window_virt, &
+                                                bs_env%soc_window_smearing, &
+                                                eigenval_spinor_no_SOC, &
+                                                bs_env%e_mid_gap_alpha_beta)
 
       END IF
 
@@ -2406,7 +2526,8 @@ CONTAINS
 
       ! 1. get V^SOC_µν,σσ'(k_i)
       SELECT CASE (bs_env%gw_implementation)
-      CASE (tensor_large_cell_Gamma, ri_rs_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
+      CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
+            ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
 
          ! 1. get V^SOC_µν,σσ'(k_i) from V^SOC_µν,σσ'(k=0)
          CALL cfm_ikp_from_cfm_spinor_Gamma(cfm_SOC_ikp_spinor, &
@@ -2414,7 +2535,7 @@ CONTAINS
                                             bs_env%fm_s_Gamma%matrix_struct, &
                                             ikp, qs_env, bs_env%kpoints_DOS, "ORB")
 
-      CASE (tensor_small_cell_full_kp, ri_rs_small_cell_full_kp)
+      CASE (tensor_kp, ri_rs_kp)
 
          ! 1. V^SOC_µν,σσ'(k_i) already there
          CALL cp_cfm_to_cfm(bs_env%cfm_SOC_spinor_ao(ikp), cfm_SOC_ikp_spinor)
@@ -2788,7 +2909,8 @@ CONTAINS
       ! for integration, we need the dz and the conversion from H -> eV and a_Bohr -> Å
       bs_env%unit_ldos_int_z_inv_Ang2_eV = bs_env%hmat(3, 3)/REAL(n_z, KIND=dp)/evolt/angstrom**2
 
-      IF (ikp == 1) THEN
+      ! one LDOS summed over all k points and both spin channels
+      IF (.NOT. ALLOCATED(LDOS_2d)) THEN
          ALLOCATE (LDOS_2d(i_x_start:i_x_end, i_y_start:i_y_end, n_E))
          LDOS_2d(:, :, :) = 0.0_dp
       END IF
@@ -2850,20 +2972,20 @@ CONTAINS
                ! contribution from up,up to fm_non_spinor
                CALL get_cfm_submat(cfm_non_spinor, cfm_weighted_dm_ikp, 1, 1)
                CALL cp_fm_set_all(fm_non_spinor, 0.0_dp)
-               CALL MIC_contribution_from_ikp(bs_env, qs_env, fm_non_spinor, &
+               CALL MIC_contribution_from_ikp(qs_env, fm_non_spinor, &
                                               cfm_non_spinor, ikp, bs_env%kpoints_DOS, &
                                               "ORB", bs_env%kpoints_DOS%wkp(ikp))
 
                ! add contribution from down,down to fm_non_spinor
                CALL get_cfm_submat(cfm_non_spinor, cfm_weighted_dm_ikp, n_mo/2, n_mo/2)
-               CALL MIC_contribution_from_ikp(bs_env, qs_env, fm_non_spinor, &
+               CALL MIC_contribution_from_ikp(qs_env, fm_non_spinor, &
                                               cfm_non_spinor, ikp, bs_env%kpoints_DOS, &
                                               "ORB", bs_env%kpoints_DOS%wkp(ikp))
                CALL copy_fm_to_dbcsr(fm_non_spinor, weighted_dm_MIC(1)%matrix, &
                                      keep_sparsity=.FALSE.)
             ELSE
                CALL cp_fm_set_all(fm_weighted_dm_MIC, 0.0_dp)
-               CALL MIC_contribution_from_ikp(bs_env, qs_env, fm_weighted_dm_MIC, &
+               CALL MIC_contribution_from_ikp(qs_env, fm_weighted_dm_MIC, &
                                               cfm_weighted_dm_ikp, ikp, bs_env%kpoints_DOS, &
                                               "ORB", bs_env%kpoints_DOS%wkp(ikp))
                CALL copy_fm_to_dbcsr(fm_weighted_dm_MIC, weighted_dm_MIC(1)%matrix, &
@@ -3079,8 +3201,10 @@ CONTAINS
       CHARACTER(LEN=18), DIMENSION(3), PARAMETER :: &
          channel_name = ["Alpha channel     ", "Beta channel      ", "Both spin channels"]
 
-      INTEGER                                            :: handle, homo, i_channel, n_channel, &
-                                                            n_electron, n_mo, u
+      INTEGER                                            :: handle, homo, i_channel, i_mo, i_spin, &
+                                                            n_channel, n_electron, n_mo, u
+      LOGICAL                                            :: is_metal
+      REAL(KIND=dp)                                      :: metallic_band_minimum
       TYPE(band_edges_type)                              :: edges
 
       CALL timeset(routineN, handle)
@@ -3115,13 +3239,37 @@ CONTAINS
             edges = band_edges
          END IF
 
+         ! at the electronic temperature of SMEAR, a band whose SCF energies lie on both sides of
+         ! the chemical potential μ makes the system a metal: it has no band edges and no band gap;
+         ! printed instead is the lowest energy of the bands that cross μ (Γ point of the lowest
+         ! band for the alkali metals)
+         is_metal = .FALSE.
+         metallic_band_minimum = HUGE(1.0_dp)
+         IF (bs_env%temperature > 0.0_dp) THEN
+            DO i_spin = 1, bs_env%n_spin
+               IF (i_channel <= n_channel .AND. i_spin /= i_channel) CYCLE
+               DO i_mo = 1, n_mo
+                  IF (MINVAL(bs_env%eigenval_scf(i_mo, :, i_spin)) < bs_env%e_fermi(i_spin) .AND. &
+                      MAXVAL(bs_env%eigenval_scf(i_mo, :, i_spin)) > bs_env%e_fermi(i_spin)) THEN
+                     is_metal = .TRUE.
+                     IF (PRESENT(eigenval_no_soc)) metallic_band_minimum = &
+                        MIN(metallic_band_minimum, MINVAL(eigenval_no_soc(i_mo, :, i_spin)))
+                  END IF
+               END DO
+            END DO
+         END IF
+
          IF (u > 0) THEN
             WRITE (u, '(T2,A)') ''
             IF (n_channel == 2) THEN
                WRITE (u, '(T2,2A,I0,3A)') TRIM(channel_name(i_channel)), ' (', &
                   n_electron, ' electrons', TRIM(per_unit_cell), '):'
             END IF
-            IF (bs_env%do_periodic) THEN
+            IF (is_metal) THEN
+               ! the calls with SOC pass no band energies: no line for a metal
+               IF (PRESENT(eigenval_no_soc)) WRITE (u, print_format) scf_gw_soc, TRIM(spin), &
+                  ' metallic band minimum (eV):', metallic_band_minimum*evolt
+            ELSE IF (bs_env%do_periodic) THEN
                WRITE (u, print_format) scf_gw_soc, TRIM(spin), ' valence band maximum (eV):', edges%VBM*evolt
                WRITE (u, print_format) scf_gw_soc, TRIM(spin), ' conduction band minimum (eV):', edges%CBM*evolt
                WRITE (u, print_format) scf_gw_soc, TRIM(spin), ' indirect band gap (eV):', edges%IDBG*evolt
@@ -3428,26 +3576,25 @@ CONTAINS
    END SUBROUTINE cfm_ikp_from_fm_Gamma
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param bs_env ...
+!> \brief Minimum-image contribution of one k point to a real-space matrix,
+!>          A^MIC_µν += w_k Σ_R^MIC Re[e^(ik·R) A_µν(k)]
 !> \param qs_env ...
-!> \param fm_W_MIC_freq_j ...
-!> \param cfm_W_ikp_freq_j ...
-!> \param ikp ...
+!> \param fm_W_MIC_freq_j A^MIC, accumulated
+!> \param cfm_W_ikp_freq_j A(k)
+!> \param ikp index of k in kpoints
 !> \param kpoints ...
 !> \param basis_type ...
-!> \param wkp_ext ...
+!> \param wkp_ext k-point weight w_k
 ! **************************************************************************************************
-   SUBROUTINE MIC_contribution_from_ikp(bs_env, qs_env, fm_W_MIC_freq_j, &
+   SUBROUTINE MIC_contribution_from_ikp(qs_env, fm_W_MIC_freq_j, &
                                         cfm_W_ikp_freq_j, ikp, kpoints, basis_type, wkp_ext)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_type)                                   :: fm_W_MIC_freq_j
       TYPE(cp_cfm_type)                                  :: cfm_W_ikp_freq_j
       INTEGER, INTENT(IN)                                :: ikp
       TYPE(kpoint_type), POINTER                         :: kpoints
       CHARACTER(LEN=*)                                   :: basis_type
-      REAL(KIND=dp), OPTIONAL                            :: wkp_ext
+      REAL(KIND=dp), INTENT(IN)                          :: wkp_ext
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'MIC_contribution_from_ikp'
 
@@ -3457,10 +3604,8 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_from_bf_index
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
       INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell
-      REAL(KIND=dp)                                      :: contribution, phase_im, phase_re, &
-                                                            wkp_of_ikp
+      REAL(KIND=dp)                                      :: contribution, phase_im, phase_re
       REAL(KIND=dp), DIMENSION(3, 3)                     :: hmat
-      REAL(KIND=dp), DIMENSION(:), POINTER               :: wkp
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: xkp
       TYPE(cell_type), POINTER                           :: cell
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
@@ -3489,7 +3634,7 @@ CONTAINS
                            row_indices=row_indices, &
                            col_indices=col_indices)
 
-      CALL get_kpoint_info(kpoints, xkp=xkp, wkp=wkp)
+      CALL get_kpoint_info(kpoints, xkp=xkp)
       index_to_cell => kpoints%index_to_cell
       num_cells = SIZE(index_to_cell, 2)
 
@@ -3505,26 +3650,9 @@ CONTAINS
             iatom = atom_from_bf_index(i_bf)
             jatom = atom_from_bf_index(j_bf)
 
-            IF (PRESENT(wkp_ext)) THEN
-               wkp_of_ikp = wkp_ext
-            ELSE
-               SELECT CASE (bs_env%l_RI(i_bf) + bs_env%l_RI(j_bf))
-               CASE (0)
-                  ! both RI functions are s-functions, k-extrapolation for 2D and 3D
-                  wkp_of_ikp = wkp(ikp)
-               CASE (1)
-                  ! one function is an s-function, the other a p-function, k-extrapolation for 3D
-                  wkp_of_ikp = bs_env%wkp_s_p(ikp)
-               CASE DEFAULT
-                  ! for any other matrix element of W, there is no need for extrapolation
-                  wkp_of_ikp = bs_env%wkp_no_extra(ikp)
-               END SELECT
-            END IF
-
             ! Minimum-image phase of the atom pair for unit weight, cached per atom pair:
-            !   phase_re + i phase_im = (1/n) sum_{R equidistant} exp(2 pi i k.R) .
-            ! The k-point weight depends on l_P + l_Q, so it is applied per matrix element:
-            !   W^MIC_PQ += w_k(l_P + l_Q) * [phase_re Re W_PQ(k) + phase_im Im W_PQ(k)] .
+            !   phase_re + i phase_im = (1/n) sum_{R equidistant} exp(2 pi i k.R) ,
+            !   A^MIC_µν += w_k * [phase_re Re A_µν(k) + phase_im Im A_µν(k)] .
             IF (iatom /= iatom_old .OR. jatom /= jatom_old) THEN
 
                CALL compute_weight_re_im(phase_re, phase_im, &
@@ -3536,8 +3664,8 @@ CONTAINS
 
             END IF
 
-            contribution = wkp_of_ikp*(phase_re*REAL(cfm_W_ikp_freq_j%local_data(irow, jcol)) + &
-                                       phase_im*AIMAG(cfm_W_ikp_freq_j%local_data(irow, jcol)))
+            contribution = wkp_ext*(phase_re*REAL(cfm_W_ikp_freq_j%local_data(irow, jcol)) + &
+                                    phase_im*AIMAG(cfm_W_ikp_freq_j%local_data(irow, jcol)))
 
             fm_W_MIC_freq_j%local_data(irow, jcol) = fm_W_MIC_freq_j%local_data(irow, jcol) &
                                                      + contribution
@@ -3637,12 +3765,13 @@ CONTAINS
       ! Calculate H^SOC_µν,σσ'(k) = sum_α V^SOC_µν^(α)(k)*Pauli-matrix^(α)_σσ'
       ! see Hartwigsen, Goedecker, Hutter, Eq.(18) (doi.org/10.1103/PhysRevB.58.3641)
       SELECT CASE (bs_env%gw_implementation)
-      CASE (tensor_large_cell_Gamma, ri_rs_large_cell_Gamma, ri_rs_non_periodic, tensor_static_cohsex)
+      CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
+            ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
 
          ! H^SOC_µν,σσ' = sum_α V^SOC_µν^(α)*Pauli-matrix^(α)_σσ'
          CALL H_KS_spinor_Gamma(bs_env)
 
-      CASE (tensor_small_cell_full_kp, ri_rs_small_cell_full_kp)
+      CASE (tensor_kp, ri_rs_kp)
 
          ! V^SOC_µν^(α),R -> V^SOC_µν^(α)(k); then calculate spinor H^SOC_µν,σσ'(k) (see above)
          CALL H_KS_spinor_kp(qs_env, bs_env)
@@ -4033,100 +4162,60 @@ CONTAINS
          band_edges%DBG = MIN(band_edges%DBG, E_CBM_at_ikp - E_VBM_at_ikp)
 
       END DO
-      SELECT CASE (bs_env%n_spin)
-      CASE (1)
-         CALL get_fermi_level_1c(bs_env, ev(:, :, 1), &
-                                 REAL(bs_env%n_electron(1), KIND=dp), &
-                                 bs_env%spin_degeneracy, band_edges%VBM, band_edges%CBM, band_edges%E_fermi)
-      CASE (2)
-         CALL get_fermi_level_2c(bs_env, ev(:, :, 1:2), &
-                                 REAL(bs_env%n_electron(1) + bs_env%n_electron(2), KIND=dp), &
-                                 band_edges%VBM, band_edges%CBM, band_edges%E_fermi)
-      END SELECT
+      CALL get_fermi_level(bs_env, ev(:, :, 1:bs_env%n_spin), &
+                           REAL(SUM(bs_env%n_electron(1:bs_env%n_spin)), KIND=dp), &
+                           bs_env%spin_degeneracy, band_edges%VBM, band_edges%CBM, &
+                           band_edges%E_fermi)
 
       CALL timestop(handle)
 
    END SUBROUTINE get_VBM_CBM_bandgaps
 
 ! **************************************************************************************************
-!> \brief Fermi level (chemical potential) for one set of band energies on the (weighted)
-!>        DOS k-point mesh bs_env%kpoints_DOS (band-structure-path k-points carry wkp=0 and
-!>        therefore do not contribute). Used both for a single spin-degenerate channel
-!>        (n_spin=1, maxocc=bs_env%spin_degeneracy=2) and for the spin-orbit-coupled spinor
-!>        space, where the two spins are already merged into one set of 2*n_ao states, each
-!>        holding at most one electron (maxocc=1).
+!> \brief Fermi level (chemical potential) for band energies on the (weighted) DOS k-point mesh
+!>        bs_env%kpoints_DOS (band-structure-path k-points carry wkp=0 and therefore do not
+!>        contribute), with one chemical potential for all spin channels in eigenval: one
+!>        spin-degenerate channel (n_spin=1, maxocc=bs_env%spin_degeneracy=2), two spin
+!>        channels (n_spin=2, maxocc=1) or the spin-orbit-coupled spinor space, where the two
+!>        spins are already merged into one set of 2*n_ao states, each holding at most one
+!>        electron (maxocc=1).
 !>        IMPORTANT: Smearkp's T=0 bisection does *not* converge to the gap midpoint for a
 !>        real (flat) gap: N(mu) is exactly n_el for every mu in [VBM,CBM), so the bisection
 !>        exits on its very first probe, wherever that lands inside the gap, not at the
-!>        midpoint. Therefore Smearkp is only invoked when bs_env%do_smear is active (a
-!>        genuine metal, smeared with the ground-state SCF's &SMEAR settings); otherwise
+!>        midpoint. Therefore Smearkp is only invoked at a finite electronic temperature (a
+!>        genuine metal, smeared with the Fermi-Dirac &SMEAR settings of the SCF); otherwise
 !>        E_fermi = VBM (highest occupied eigenvalue), matching the convention ABINIT uses
 !>        for its fixed-occupation-number case (occopt<3), rather than the gap midpoint.
 !> \param bs_env ...
-!> \param eigenval band energies (n_states, n_kpoints)
-!> \param n_el target (weighted) number of occupied states
+!> \param eigenval band energies (n_states, n_kpoints, n_spin_channels)
+!> \param n_el target (weighted) number of occupied states, summed over the spin channels
 !> \param maxocc maximum occupation per state
-!> \param VBM valence band maximum, used as E_fermi when bs_env%do_smear = .FALSE.
+!> \param VBM valence band maximum, used as E_fermi at T = 0
 !> \param CBM conduction band minimum, used only to detect a wide gap
 !> \param e_fermi ...
 ! **************************************************************************************************
-   SUBROUTINE get_fermi_level_1c(bs_env, eigenval, n_el, maxocc, VBM, CBM, e_fermi)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      REAL(KIND=dp), DIMENSION(:, :)                     :: eigenval
-      REAL(KIND=dp)                                      :: n_el, maxocc, VBM, CBM, e_fermi
-
-      REAL(KIND=dp), PARAMETER                           :: gap_smear_ratio = 20.0_dp
-
-      REAL(KIND=dp)                                      :: kTS
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: f_occ
-
-      IF (bs_env%do_smear .AND. .NOT. (CBM > VBM .AND. &
-                                       CBM - VBM > gap_smear_ratio*bs_env%smear_width)) THEN
-         ALLOCATE (f_occ(SIZE(eigenval, 1), SIZE(eigenval, 2)))
-         CALL Smearkp(f_occ, e_fermi, kTS, eigenval, n_el, &
-                      bs_env%kpoints_DOS%wkp(1:SIZE(eigenval, 2)), &
-                      bs_env%smear_width, maxocc, bs_env%smear_method)
-         DEALLOCATE (f_occ)
-      ELSE
-         e_fermi = VBM
-      END IF
-
-   END SUBROUTINE get_fermi_level_1c
-
-! **************************************************************************************************
-!> \brief Fermi level (chemical potential) shared across two spin channels with independent
-!>        band energies but the same chemical potential (standard spin-polarized DFT); see
-!>        get_fermi_level_1c for the k-point weighting and for why Smearkp2 is only used
-!>        when bs_env%do_smear is active (E_fermi = VBM otherwise).
-!> \param bs_env ...
-!> \param eigenval band energies (n_states, n_kpoints, 2)
-!> \param n_el target (weighted) total number of occupied states, summed over both spins
-!> \param VBM valence band maximum, used as E_fermi when bs_env%do_smear = .FALSE.
-!> \param CBM conduction band minimum, used only to detect a wide gap
-!> \param e_fermi ...
-! **************************************************************************************************
-   SUBROUTINE get_fermi_level_2c(bs_env, eigenval, n_el, VBM, CBM, e_fermi)
+   SUBROUTINE get_fermi_level(bs_env, eigenval, n_el, maxocc, VBM, CBM, e_fermi)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       REAL(KIND=dp), DIMENSION(:, :, :)                  :: eigenval
-      REAL(KIND=dp)                                      :: n_el, VBM, CBM, e_fermi
+      REAL(KIND=dp)                                      :: n_el, maxocc, VBM, CBM, e_fermi
 
       REAL(KIND=dp), PARAMETER                           :: gap_smear_ratio = 20.0_dp
 
       REAL(KIND=dp)                                      :: kTS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: f_occ
 
-      IF (bs_env%do_smear .AND. .NOT. (CBM > VBM .AND. &
-                                       CBM - VBM > gap_smear_ratio*bs_env%smear_width)) THEN
-         ALLOCATE (f_occ(SIZE(eigenval, 1), SIZE(eigenval, 2), 2))
-         CALL Smearkp2(f_occ, e_fermi, kTS, eigenval, n_el, &
-                       bs_env%kpoints_DOS%wkp(1:SIZE(eigenval, 2)), &
-                       bs_env%smear_width, bs_env%smear_method)
+      IF (bs_env%temperature > 0.0_dp .AND. &
+          .NOT. (CBM > VBM .AND. CBM - VBM > gap_smear_ratio*bs_env%temperature)) THEN
+         ALLOCATE (f_occ(SIZE(eigenval, 1), SIZE(eigenval, 2), SIZE(eigenval, 3)))
+         CALL Smearkp(f_occ, e_fermi, kTS, eigenval, n_el, &
+                      bs_env%kpoints_DOS%wkp(1:SIZE(eigenval, 2)), &
+                      bs_env%temperature, maxocc, smear_fermi_dirac)
          DEALLOCATE (f_occ)
       ELSE
          e_fermi = VBM
       END IF
 
-   END SUBROUTINE get_fermi_level_2c
+   END SUBROUTINE get_fermi_level
 
 ! **************************************************************************************************
 !> \brief Name of the GW flavour that was requested, for printing
@@ -4143,7 +4232,11 @@ CONTAINS
       CASE DEFAULT
          label = "G0W0"
       END SELECT
-      IF (bs_env%do_static_cohsex) label = "static COHSEX"
+      SELECT CASE (bs_env%gw_implementation)
+      CASE (tensor_Gamma_static_cohsex, ri_rs_Gamma_static_cohsex, &
+            ri_rs_non_periodic_static_cohsex)
+         label = "static COHSEX"
+      END SELECT
 
    END FUNCTION gw_flavour_label
 
@@ -4388,5 +4481,120 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE compute_and_write_spin_texture
+
+! **************************************************************************************************
+!> \brief Occupation f of a state with energy ε - μ: at T = 0 f = 1 below and f = 0 above the Fermi level,
+!>        at the electronic temperature k_B T the Fermi-Dirac occupation f = 1/(e^{(ε-μ)/k_BT} + 1).
+!>        The empty part is 1 - f(ε-μ) = f(μ-ε).
+!> \param energy ε - μ
+!> \param kT k_B T, 0 for T = 0
+!> \return f
+! **************************************************************************************************
+   ELEMENTAL FUNCTION orbital_occupation(energy, kT) RESULT(occupation)
+      REAL(KIND=dp), INTENT(IN)                          :: energy, kT
+      REAL(KIND=dp)                                      :: occupation
+
+      REAL(KIND=dp)                                      :: entropy_term
+
+      IF (kT == 0.0_dp) THEN
+         occupation = MERGE(1.0_dp, 0.0_dp, energy < 0.0_dp)
+      ELSE
+         CALL fermi_dirac_occupation(energy, kT, occupation, entropy_term)
+      END IF
+
+   END FUNCTION orbital_occupation
+
+! **************************************************************************************************
+!> \brief Bands of G: G(-iτ) is a sum over the bands 1, ..., last_occupied and G(+iτ) over
+!>        first_empty, ..., n_ao. At T = 0: last_occupied = n_occ, first_empty = n_occ + 1. At the
+!>        electronic temperature, last_occupied is the last band whose weight f e^{τ(ε-μ)} in
+!>        G(-iτ) is above e^{-2 stabilize_exp} at any k point and time point (below this weight a
+!>        band is left out of G), first_empty the first band with such a weight
+!>        (1-f) e^{-τ(ε-μ)} in G(+iτ). The weights are monotonic in τ and are checked at the
+!>        smallest and the largest time point.
+!> \param bs_env ...
+!> \param eigenvalues ε_nk of spin ispin
+!> \param ispin ...
+!> \param last_occupied ...
+!> \param first_empty ...
+! **************************************************************************************************
+   SUBROUTINE occupied_and_empty_band_range(bs_env, eigenvalues, ispin, last_occupied, first_empty)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      REAL(KIND=dp), INTENT(IN)                          :: eigenvalues(:, :)
+      INTEGER, INTENT(IN)                                :: ispin
+      INTEGER, INTENT(OUT)                               :: last_occupied, first_empty
+
+      INTEGER                                            :: i_tau, n
+      REAL(KIND=dp)                                      :: tau(2), xi(SIZE(eigenvalues, 2))
+
+      IF (bs_env%temperature == 0.0_dp) THEN
+         last_occupied = bs_env%n_occ(ispin)
+         first_empty = bs_env%n_occ(ispin) + 1
+      ELSE
+         tau(:) = [MINVAL(bs_env%time_frequency_grid%imaginary_time), &
+                   MAXVAL(bs_env%time_frequency_grid%imaginary_time)]
+         last_occupied = 0
+         first_empty = bs_env%n_ao + 1
+         DO n = 1, bs_env%n_ao
+            xi(:) = eigenvalues(n, :) - bs_env%e_fermi(ispin)
+            DO i_tau = 1, 2
+               IF (ANY(green_function_half_exponent(bs_env, xi, tau(i_tau)) < &
+                       bs_env%stabilize_exp)) last_occupied = n
+               IF (ANY(green_function_half_exponent(bs_env, -xi, tau(i_tau)) < &
+                       bs_env%stabilize_exp)) first_empty = MIN(first_empty, n)
+            END DO
+         END DO
+      END IF
+
+   END SUBROUTINE occupied_and_empty_band_range
+
+! **************************************************************************************************
+!> \brief Number of states below the chemical potential at one k point: n_occ at T = 0, the number
+!>        of ε_nk < μ at the electronic temperature k_B T. These states are continued analytically
+!>        from the lower, the others from the upper half of the complex frequency plane.
+!> \param bs_env ...
+!> \param eigenvalues ε_nk of one k point and spin, in ascending order
+!> \param ispin ...
+!> \return ...
+! **************************************************************************************************
+   FUNCTION states_below_chemical_potential(bs_env, eigenvalues, ispin) RESULT(n_below)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      REAL(KIND=dp), INTENT(IN)                          :: eigenvalues(:)
+      INTEGER, INTENT(IN)                                :: ispin
+      INTEGER                                            :: n_below
+
+      IF (bs_env%temperature == 0.0_dp) THEN
+         n_below = bs_env%n_occ(ispin)
+      ELSE
+         n_below = COUNT(eigenvalues < bs_env%e_fermi(ispin))
+      END IF
+
+   END FUNCTION states_below_chemical_potential
+
+! **************************************************************************************************
+!> \brief Half exponent h of the weight of a band in G at the electronic temperature of bs_env:
+!>        e^{-2h} = f(y) e^{τy} with y = ε - μ for G(-iτ) (occupied part) and y = μ - ε for G(+iτ)
+!>        (empty part, 1 - f(ε-μ) = f(μ-ε)); at T = 0 h = |τ(ε-μ)|/2 for the states with y < 0.
+!>        Written as -[τy + ln f(y)]/2 without overflow, and HUGE/4 for f = 0.
+!> \param bs_env ...
+!> \param energy y
+!> \param tau ...
+!> \return h
+! **************************************************************************************************
+   ELEMENTAL FUNCTION green_function_half_exponent(bs_env, energy, tau) RESULT(half_exponent)
+      TYPE(post_scf_bandstructure_type), INTENT(IN)      :: bs_env
+      REAL(KIND=dp), INTENT(IN)                          :: energy, tau
+      REAL(KIND=dp)                                      :: half_exponent
+
+      REAL(KIND=dp)                                      :: occupation
+
+      occupation = orbital_occupation(energy, bs_env%temperature)
+      IF (occupation > 0.0_dp) THEN
+         half_exponent = -0.5_dp*(tau*energy + LOG(occupation))
+      ELSE
+         half_exponent = 0.25_dp*HUGE(1.0_dp)
+      END IF
+
+   END FUNCTION green_function_half_exponent
 
 END MODULE post_scf_bandstructure_utils

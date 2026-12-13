@@ -93,9 +93,18 @@ if __name__ == "__main__":
         help="Exercise noncollinear precision promotion",
     )
     args = parser.parse_args()
-    features = ["density", "grad", "kin", "atomic_grid_weights", "atomic_grid_sizes"]
-    if args.geometry:
-        features += ["grid_coords", "coarse_0_atomic_coords"]
+    # Export the complete protocol in the order checked by skala_feature_keys.
+    features = [
+        "density",
+        "kin",
+        "grad",
+        "grid_coords",
+        "grid_weights",
+        "atomic_grid_weights",
+        "atomic_grid_sizes",
+        "coarse_0_atomic_coords",
+        "atomic_grid_size_bound_shape",
+    ]
     if args.max_rows < 0:
         parser.error("--max-rows must be nonnegative")
     model = torch.jit.script(

@@ -11,7 +11,8 @@ PROGRAM skala_grid_unittest
    USE cell_types,                      ONLY: cell_release,&
                                               cell_type
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
-   USE input_constants,                 ONLY: do_gpu_device, do_gpu_host
+   USE input_constants,                 ONLY: do_gpu_device,&
+                                              do_gpu_host
    USE input_cp2k_xc,                   ONLY: create_xc_section
    USE input_section_types,             ONLY: section_release,&
                                               section_type,&
@@ -27,20 +28,25 @@ PROGRAM skala_grid_unittest
    USE message_passing,                 ONLY: mp_comm_type,&
                                               mp_comm_world
    USE particle_types,                  ONLY: particle_type
-   USE skala_gpw_features,              ONLY: skala_grid_layout_type
-   USE skala_gpw_functional,            ONLY: skala_grid_eval,&
+   USE pw_grid_types,                   ONLY: pw_grid_type
+   USE skala_env_types,                 ONLY: skala_env_create,&
+                                              skala_env_finalize,&
+                                              skala_gpw_state_type
+   USE skala_gpw_functional,            ONLY: skala_gpw_release_caches,&
+                                              skala_grid_eval,&
                                               skala_point_eval
 
    IMPLICIT NONE
 
    TYPE(mp_comm_type), TARGET :: comm
-   TYPE(skala_grid_layout_type) :: grid
+   TYPE(pw_grid_type) :: grid
+   TYPE(skala_gpw_state_type), POINTER :: evaluator => NULL()
    TYPE(cell_type), POINTER :: cell => NULL()
    TYPE(particle_type), POINTER :: atoms(:) => NULL()
    TYPE(section_type), POINTER :: definition => NULL()
    TYPE(section_vals_type), POINTER :: xc => NULL()
-   CHARACTER(len=default_path_length) :: model
-   CHARACTER(len=32) :: model_mode, device_arg
+   CHARACTER(LEN=default_path_length) :: model
+   CHARACTER(LEN=32) :: model_mode, device_arg
    LOGICAL :: cuda_points, spinor_test, spinor_precision_test, point_fp64, chunk_limit_test
    INTEGER :: ns, partition, i, s, first_z, last_z, first_point, nr, component, step, mode, device, caller_threads
    REAL(dp) :: hmat(3, 3), energy, reference, ep, em, derivative, h, error, maximum_error, &
@@ -81,18 +87,20 @@ PROGRAM skala_grid_unittest
       ERROR STOP "Unknown model mode (expected geometry, skala-float32 or no mode for the analytic fixture)"
    END SELECT
    CALL cp2k_init()
+   CALL skala_env_create(evaluator)
    caller_threads = omp_get_max_threads()
    comm = mp_comm_world
    CALL comm%init()
    CALL create_xc_section(definition)
    CALL section_vals_create(xc, definition)
+   CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%_SECTION_PARAMETERS_", l_val=.TRUE.)
    CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%MODEL", c_val=TRIM(model))
    hmat = RESHAPE([6.0_dp, 0.0_dp, 0.0_dp, 0.4_dp, 5.0_dp, 0.0_dp, 0.2_dp, 0.3_dp, 7.0_dp], [3, 3])
    CALL cell_create(cell, hmat=hmat, periodic=[1, 1, 1])
    ALLOCATE (atoms(2))
    atoms(1)%r = [0.8_dp, 0.6_dp, 1.1_dp]
    atoms(2)%r = [3.5_dp, 3.0_dp, 4.2_dp]
-   grid%group => comm
+   grid%para%group%mp_comm_type = comm
    grid%npts = [4, 4, 3]
    IF (model_mode == "skala-float32") grid%npts = [8, 8, 7]
    IF (chunk_limit_test) grid%npts = [80, 80, 64]
@@ -196,6 +204,8 @@ PROGRAM skala_grid_unittest
                   END IF
                END DO
             END DO
+            ! Full-grid and atom-chunk layouts require separate cache lifetimes.
+            CALL skala_gpw_release_caches(evaluator)
          END DO
       END DO
       DEALLOCATE (rho, grad, tau, drho, dgrad, dtau, vrho, vgrad, vtau, ref_vrho, ref_vgrad, ref_vtau)
@@ -214,6 +224,8 @@ PROGRAM skala_grid_unittest
    CALL cell_release(cell)
    CALL section_vals_release(xc)
    CALL section_release(definition)
+   CALL skala_gpw_release_caches(evaluator)
+   CALL skala_env_finalize(evaluator)
    CALL cp2k_finalize()
 CONTAINS
 ! **************************************************************************************************
@@ -335,7 +347,8 @@ CONTAINS
          ALLOCATE (field_grad(nrow, 3, 4))
          CALL skala_point_eval(comm, TRANSPOSE(y(:, 21:23)), y(:, 24), y(:, 25), sizes, centres, &
                                y(:, 1:4), RESHAPE(y(:, 5:16), SHAPE(field_grad)), y(:, 17:20), xc, &
-                               other, plus_v(:, 1:4), field_grad, plus_v(:, 17:20), spin_angular_points=angular)
+                               other, plus_v(:, 1:4), field_grad, plus_v(:, 17:20), spin_angular_points=angular, &
+                               skala_state=evaluator)
          plus_v(:, 5:16) = RESHAPE(field_grad, [nrow, 12])
          err = MAX(ABS(e - other), MAXVAL(ABS(plus_v(:, 1:20) - v(:, 1:20))))
          CALL comm%max(err)
@@ -423,7 +436,8 @@ CONTAINS
          END DO
          CALL skala_point_eval(comm, TRANSPOSE(y(:, 21:23)), y(:, 24), y(:, 25), sizes, centres, &
                                col_r, col_g, col_t, xc, expected, col_vr, col_vg, col_vt, &
-                               model_fp64=.TRUE.)
+                               model_fp64=.TRUE., &
+                               skala_state=evaluator)
          CALL spinor_evaluate(rotated, centres, sizes, angular, other, plus_v, plus_c)
          reference_v = 0.0_dp
          reference_v(:, 1) = 0.5_dp*SUM(col_vr, DIM=2)
@@ -498,12 +512,14 @@ CONTAINS
                                e, covectors(:, 1:4), grad_out, covectors(:, 17:20), point_out, centre_covectors, &
                                covectors(:, 24), covectors(:, 25), direction(:, 1:4), &
                                RESHAPE(direction(:, 5:16), SHAPE(grad_out)), direction(:, 17:20), &
-                               TRANSPOSE(direction(:, 21:23)), centre_direction, direction(:, 24), direction(:, 25), angular)
+                               TRANSPOSE(direction(:, 21:23)), centre_direction, direction(:, 24), direction(:, 25), angular, &
+                               skala_state=evaluator)
       ELSE
          CALL skala_point_eval(comm, TRANSPOSE(values(:, 21:23)), values(:, 24), values(:, 25), sizes, centres, &
                                values(:, 1:4), RESHAPE(values(:, 5:16), SHAPE(grad_out)), values(:, 17:20), xc, &
                                e, covectors(:, 1:4), grad_out, covectors(:, 17:20), point_out, centre_covectors, &
-                               covectors(:, 24), covectors(:, 25), spin_angular_points=angular)
+                               covectors(:, 24), covectors(:, 25), spin_angular_points=angular, &
+                               skala_state=evaluator)
       END IF
       covectors(:, 5:16) = RESHAPE(grad_out, SHAPE(covectors(:, 5:16)))
       covectors(:, 21:23) = TRANSPOSE(point_out)
@@ -627,12 +643,14 @@ CONTAINS
                                          i_val=do_gpu_host)
                CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                      r, g, t, xc, plus, plus_r, plus_g, plus_t, plus_x, plus_c, plus_e, plus_d, &
-                                     model_fp64=point_fp64)
+                                     model_fp64=point_fp64, &
+                                     skala_state=evaluator)
                CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%USE_GPU", &
                                          i_val=do_gpu_device)
             END IF
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                  r, g, t, xc, e, pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64)
+                                  r, g, t, xc, e, pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             IF (cuda_points) THEN
                err = ABS(e - plus)
                IF (nr_local > 0) err = MAX(err, MAXVAL(ABS(pr - plus_r)), MAXVAL(ABS(pg - plus_g)), &
@@ -745,15 +763,18 @@ CONTAINS
             CALL comm%sum(ad)
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                   r, g, t, xc, e, hr, hg, ht, hx, hc, he, hd, &
-                                  response_density=dr, response_gradient=dg, response_kinetic=dt, model_fp64=point_fp64)
+                                  response_density=dr, response_gradient=dg, response_kinetic=dt, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             DO ih = 1, 2
                step_h = response_step_size/REAL(ih, dp)
                CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                      r + step_h*dr, g + step_h*dg, t + step_h*dt, xc, plus, &
-                                     plus_r, plus_g, plus_t, plus_x, plus_c, plus_e, plus_d, model_fp64=point_fp64)
+                                     plus_r, plus_g, plus_t, plus_x, plus_c, plus_e, plus_d, model_fp64=point_fp64, &
+                                     skala_state=evaluator)
                CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                      r - step_h*dr, g - step_h*dg, t - step_h*dt, xc, minus, &
-                                     pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64)
+                                     pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64, &
+                                     skala_state=evaluator)
                err = 0.0_dp
                IF (nr_local > 0) err = MAX(MAXVAL(ABS(hr - (plus_r - pr)/(2.0_dp*step_h))), &
                                            MAXVAL(ABS(hg - (plus_g - pg)/(2.0_dp*step_h))), &
@@ -781,7 +802,8 @@ CONTAINS
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                   r, g, t, xc, e, hr, hg, ht, hx, hc, he, hd, &
                                   response_density=0.0_dp*dr, response_gradient=0.0_dp*dg, response_kinetic=0.0_dp*dt, &
-                                  model_fp64=point_fp64)
+                                  model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             err = 0.0_dp
             IF (nr_local > 0) err = MAX(MAXVAL(ABS(hr)), MAXVAL(ABS(hg)), MAXVAL(ABS(ht)), &
                                         MAXVAL(ABS(hx)), MAXVAL(ABS(hc)), MAXVAL(ABS(he)), MAXVAL(ABS(hd)))
@@ -792,13 +814,15 @@ CONTAINS
                                          i_val=do_gpu_host)
                CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                      r, g, t, xc, plus, plus_r, plus_g, plus_t, plus_x, plus_c, plus_e, plus_d, &
-                                     dr, dg, dt, dx, dc, de, dd, model_fp64=point_fp64)
+                                     dr, dg, dt, dx, dc, de, dd, model_fp64=point_fp64, &
+                                     skala_state=evaluator)
                CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%USE_GPU", &
                                          i_val=do_gpu_device)
             END IF
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                   r, g, t, xc, e, hr, hg, ht, hx, hc, he, hd, &
-                                  dr, dg, dt, dx, dc, de, dd, model_fp64=point_fp64)
+                                  dr, dg, dt, dx, dc, de, dd, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             IF (cuda_points) THEN
                err = 0.0_dp
                IF (nr_local > 0) err = MAX(MAXVAL(ABS(hr - plus_r)), MAXVAL(ABS(hg - plus_g)), &
@@ -813,11 +837,13 @@ CONTAINS
                CALL skala_point_eval(comm, points + step_h*dx, energy_weights + step_h*de, &
                                      descriptor_weights + step_h*dd, sizes, centres + step_h*dc, &
                                      r + step_h*dr, g + step_h*dg, t + step_h*dt, xc, plus, &
-                                     plus_r, plus_g, plus_t, plus_x, plus_c, plus_e, plus_d, model_fp64=point_fp64)
+                                     plus_r, plus_g, plus_t, plus_x, plus_c, plus_e, plus_d, model_fp64=point_fp64, &
+                                     skala_state=evaluator)
                CALL skala_point_eval(comm, points - step_h*dx, energy_weights - step_h*de, &
                                      descriptor_weights - step_h*dd, sizes, centres - step_h*dc, &
                                      r - step_h*dr, g - step_h*dg, t - step_h*dt, xc, minus, &
-                                     pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64)
+                                     pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64, &
+                                     skala_state=evaluator)
                err = 0.0_dp
                IF (nr_local > 0) err = MAX(MAXVAL(ABS(hr - (plus_r - pr)/(2.0_dp*step_h))), &
                                            MAXVAL(ABS(hg - (plus_g - pg)/(2.0_dp*step_h))), &
@@ -835,13 +861,15 @@ CONTAINS
             ! Check the two mixed blocks independently, including the scalar-spin chain rule.
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                   r, g, t, xc, e, hr, hg, ht, hx, hc, he, hd, &
-                                  response_density=dr, response_gradient=dg, response_kinetic=dt, model_fp64=point_fp64)
+                                  response_density=dr, response_gradient=dg, response_kinetic=dt, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             expected = SUM(hx*dx) + SUM(hc*dc) + SUM(he*de) + SUM(hd*dd)
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                   r, g, t, xc, e, hr, hg, ht, &
                                   response_density=0.0_dp*dr, response_gradient=0.0_dp*dg, response_kinetic=0.0_dp*dt, &
                                   response_points=dx, response_atom_coords=dc, response_energy_weights=de, &
-                                  response_descriptor_weights=dd, model_fp64=point_fp64)
+                                  response_descriptor_weights=dd, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             err = SUM(hr*dr) + SUM(hg*dg) + SUM(ht*dt) - expected
             CALL comm%sum(err)
             IF (ABS(err) > derivative_tolerance) ERROR STOP "Mixed field/geometry Hessian is not symmetric"
@@ -851,39 +879,53 @@ CONTAINS
                   SELECT CASE (c)
                   CASE (1)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                           r + step_h*dr, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r + step_h*dr, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                           r - step_h*dr, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r - step_h*dr, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   CASE (2)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                           r, g + step_h*dg, t, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g + step_h*dg, t, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                           r, g - step_h*dg, t, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g - step_h*dg, t, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   CASE (3)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                           r, g, t + step_h*dt, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t + step_h*dt, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                           r, g, t - step_h*dt, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t - step_h*dt, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   CASE (4)
                      CALL skala_point_eval(comm, points + step_h*dx, energy_weights, descriptor_weights, sizes, centres, &
-                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points - step_h*dx, energy_weights, descriptor_weights, sizes, centres, &
-                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   CASE (5)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres + step_h*dc, &
-                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres - step_h*dc, &
-                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   CASE (6)
                      CALL skala_point_eval(comm, points, energy_weights + step_h*de, descriptor_weights, sizes, centres, &
-                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points, energy_weights - step_h*de, descriptor_weights, sizes, centres, &
-                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   CASE (7)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights + step_h*dd, sizes, centres, &
-                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, plus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                      CALL skala_point_eval(comm, points, energy_weights, descriptor_weights - step_h*dd, sizes, centres, &
-                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64)
+                                           r, g, t, xc, minus, pr, pg, pt, model_fp64=point_fp64, &
+                                           skala_state=evaluator)
                   END SELECT
                   err = ABS((plus - minus)/(2.0_dp*step_h) - ad(c))
                   maximum_error = MAX(maximum_error, err)
@@ -896,7 +938,8 @@ CONTAINS
             END DO
             energy_weights = 0.0_dp
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
-                                  r, g, t, xc, e, pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64)
+                                  r, g, t, xc, e, pr, pg, pt, px, pc, pe, pd, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             err = ABS(e)
             ! The energy-weight derivative itself need not vanish at zero weights.
             IF (nr_local > 0) err = MAX(err, MAXVAL(ABS(pr)), MAXVAL(ABS(pg)), MAXVAL(ABS(pt)), &
@@ -905,7 +948,8 @@ CONTAINS
             IF (err > 1.0e-12_dp) ERROR STOP "Zero energy weights must give zero energy, field and geometry covectors"
             CALL skala_point_eval(comm, points, energy_weights, descriptor_weights, sizes, centres, &
                                   r, g, t, xc, e, hr, hg, ht, &
-                                  response_density=dr, response_gradient=dg, response_kinetic=dt, model_fp64=point_fp64)
+                                  response_density=dr, response_gradient=dg, response_kinetic=dt, model_fp64=point_fp64, &
+                                  skala_state=evaluator)
             err = 0.0_dp
             IF (nr_local > 0) err = MAX(MAXVAL(ABS(hr)), MAXVAL(ABS(hg)), MAXVAL(ABS(ht)))
             CALL comm%max(err)
@@ -978,7 +1022,8 @@ CONTAINS
       REAL(dp), INTENT(IN)                               :: r(:, :), g(:, :, :), t(:, :)
       REAL(dp), INTENT(OUT)                              :: e
 
-      CALL skala_grid_eval(grid, r, g, t, xc, atoms, cell, e, vrho, vgrad, vtau)
+      CALL skala_grid_eval(grid, r, g, t, xc, atoms, cell, e, vrho, vgrad, vtau, &
+                           skala_state=evaluator)
       IF (.NOT. ieee_is_finite(e) .OR. .NOT. ALL(ieee_is_finite(vrho)) .OR. &
           .NOT. ALL(ieee_is_finite(vgrad)) .OR. .NOT. ALL(ieee_is_finite(vtau))) THEN
          ERROR STOP "Nonfinite model energy or primitive derivative"

@@ -97,7 +97,7 @@ MODULE mp2
                                               eigensolver_symm
    USE qs_scf_types,                    ONLY: qs_scf_env_type
    USE rpa_gw_sigma_x,                  ONLY: compute_vec_Sigma_x_minus_vxc_gw
-   USE rpa_ri_rs,                       ONLY: run_ri_rs_rpa
+   USE rpa_ri_rs_kp,                    ONLY: run_ri_rs_rpa
    USE scf_control_types,               ONLY: scf_control_type
    USE virial_types,                    ONLY: virial_type
 
@@ -273,7 +273,8 @@ CONTAINS
          CALL cite_reference(Stein2024)
          !Gradients available for RI-MP2, and low-scaling Laplace MP2/RPA
          IF (.NOT. (mp2_env%method == ri_mp2_method_gpw .OR. &
-                    mp2_env%method == ri_rpa_method_gpw .OR. mp2_env%method == ri_mp2_laplace)) THEN
+                    mp2_env%method == ri_rpa_method_gpw .OR. mp2_env%method == ri_mp2_laplace .OR. &
+                    mp2_env%method == ri_rs_rpa_method)) THEN
             CPABORT("No forces/gradients for the selected method.")
          END IF
       END IF
@@ -578,6 +579,7 @@ CONTAINS
          DO irep = 1, n_rep_hf
             DO i_thread = 0, n_threads - 1
                actual_x_data => qs_env%x_data(irep, i_thread + 1)
+               IF (.NOT. ALLOCATED(actual_x_data%store_ints)) CYCLE
 
                do_dynamic_load_balancing = .TRUE.
                IF (n_threads == 1 .OR. actual_x_data%memory_parameter%do_disk_storage) do_dynamic_load_balancing = .FALSE.
@@ -749,7 +751,7 @@ CONTAINS
 
       CASE (ri_rs_rpa_method)
          ! RPA correlation energy and exact exchange with RI-RS and k-point sampling
-         CALL run_ri_rs_rpa(qs_env, Emp2)
+         CALL run_ri_rs_rpa(qs_env, Emp2, calc_forces)
 
       CASE DEFAULT
          CPABORT("Unknown MP2 method")
@@ -839,6 +841,7 @@ CONTAINS
          DO irep = 1, n_rep_hf
             DO i_thread = 0, n_threads - 1
                actual_x_data => qs_env%x_data(irep, i_thread + 1)
+               IF (.NOT. ALLOCATED(actual_x_data%store_ints)) CYCLE
 
                do_dynamic_load_balancing = .TRUE.
                IF (n_threads == 1 .OR. actual_x_data%memory_parameter%do_disk_storage) do_dynamic_load_balancing = .FALSE.
@@ -953,7 +956,7 @@ CONTAINS
 
       matrix_ks(1:nspins) => matrix_ks_transl(1:nspins, 1)
       matrix_s(1:1) => matrix_s_kp(1:1, 1)
-      mos(1:nspins) => kpoints%kp_env(1)%kpoint_env%mos(1:nspins)
+      mos(1:nspins) => kpoints%kp_env(1)%mos(1:nspins)
 
    END SUBROUTINE get_gamma
 

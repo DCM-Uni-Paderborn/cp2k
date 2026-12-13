@@ -78,8 +78,8 @@ MODULE sirius_interface
         sirius_option_set, sirius_set_atom_position, sirius_set_atom_type_dion, &
         sirius_set_atom_type_hubbard, sirius_set_atom_type_radial_grid, &
         sirius_set_lattice_vectors, sirius_set_mpi_grid_dims, sirius_update_ground_state
-   USE skala_gpw_functional,            ONLY: ensure_native_skala_grid_scope,&
-                                              xc_section_uses_native_skala_grid
+   USE skala_gpw_functional,            ONLY: ensure_native_skala_grid_scope
+   USE skala_model_selection,           ONLY: xc_section_uses_native_skala_grid
    USE skala_sirius,                    ONLY: skala_sirius_register,&
                                               skala_sirius_register_atom_grid,&
                                               skala_sirius_update
@@ -154,7 +154,8 @@ CONTAINS
       INTEGER, DIMENSION(:), POINTER                     :: mpi_grid_dims
       INTEGER(KIND=C_INT), DIMENSION(3)                  :: k_grid, k_shift
       INTEGER, DIMENSION(:), POINTER                     :: kk
-      LOGICAL                                            :: up, use_ref_cell, native_skala, atom_quadrature, full_potential
+      LOGICAL                                            :: up, use_ref_cell, native_skala, &
+                                                            atom_quadrature, full_potential
       LOGICAL(4)                                         :: use_so, use_symmetry, dft_plus_u_atom
       REAL(KIND=C_DOUBLE), ALLOCATABLE, DIMENSION(:)     :: fun
       REAL(KIND=C_DOUBLE), ALLOCATABLE, DIMENSION(:, :)  :: dion

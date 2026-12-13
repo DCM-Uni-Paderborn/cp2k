@@ -11,7 +11,8 @@ PROGRAM skala_sirius_unittest
    USE cell_types,                      ONLY: cell_release,&
                                               cell_type
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
-   USE input_constants,                 ONLY: do_gpu_device, do_gpu_host
+   USE input_constants,                 ONLY: do_gpu_device,&
+                                              do_gpu_host
    USE input_cp2k_pwdft,                ONLY: create_pwdft_section
    USE input_cp2k_xc,                   ONLY: create_xc_section
    USE input_section_types,             ONLY: section_release,&
@@ -66,10 +67,10 @@ PROGRAM skala_sirius_unittest
    TYPE(sirius_context_handler) :: ctx
    TYPE(sirius_kpoint_set_handler) :: ks
    TYPE(sirius_ground_state_handler) :: gs
-   CHARACTER(len=default_path_length) :: model, paw_setup, lapw_setup
-   CHARACTER(len=32) :: side_arg, step_arg, grid_arg, model_mode, device_arg, model_device_arg, response_arg, bands_arg
-   CHARACTER(len=32) :: relativity_arg, core_relativity_arg, radial_arg, charge_arg
-   CHARACTER(len=3) :: processing_unit = "CPU"
+   CHARACTER(LEN=default_path_length) :: model, paw_setup, lapw_setup
+   CHARACTER(LEN=32) :: side_arg, step_arg, grid_arg, model_mode, device_arg, model_device_arg, response_arg, bands_arg
+   CHARACTER(LEN=32) :: relativity_arg, core_relativity_arg, radial_arg, charge_arg
+   CHARACTER(LEN=3) :: processing_unit = "CPU"
    INTEGER :: i, j, l, mode, mag, nr, nb, x, y, z, ierr, side, first_mode, last_mode, geometry, natoms
    INTEGER :: updated_basis, fresh_basis, max_scf_iterations, num_bands, radial_points
    REAL(dp) :: lattice(3, 3), r(nrad), v(nrad), rho(nrad), orbital(nrad), dion(1, 1), &
@@ -263,6 +264,7 @@ PROGRAM skala_sirius_unittest
    END IF
    CALL create_xc_section(definition)
    CALL section_vals_create(xc, definition)
+   CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%_SECTION_PARAMETERS_", l_val=.TRUE.)
    CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%MODEL", c_val=TRIM(model))
    CALL section_vals_val_set(xc, "XC_FUNCTIONAL%SKALA_NATIVE%USE_GPU", &
                              i_val=MERGE(do_gpu_device, do_gpu_host, TRIM(model_device_arg) == "gpu"))

@@ -154,7 +154,7 @@ CONTAINS
 !> \param pw_out if present, save the Laplacian of pw here
 !> \param tmp_g scratch grid in reciprocal space, used instead of the internal grid if given explicitly to save memory
 ! **************************************************************************************************
-      SUBROUTINE xc_pw_laplace_${kind}$(pw, pw_pool, deriv_method_id, pw_out, tmp_g)
+      SUBROUTINE xc_pw_laplace_${kind}$ (pw, pw_pool, deriv_method_id, pw_out, tmp_g)
          TYPE(pw_${kind}$_type), INTENT(INOUT)              :: pw
          TYPE(pw_pool_type), INTENT(IN), POINTER            :: pw_pool
          INTEGER, INTENT(IN)                                :: deriv_method_id
@@ -180,14 +180,22 @@ CONTAINS
                owns_tmp_g = .TRUE.
             END IF
             CALL pw_zero(my_tmp_g)
-            CALL pw_transfer(pw, my_tmp_g)
+            #:if kind == "c1d_gs"
+               CALL pw_copy(pw, my_tmp_g)
+            #:else
+               CALL pw_transfer(pw, my_tmp_g)
+            #:endif
 
             CALL pw_laplace(my_tmp_g)
 
             IF (PRESENT(pw_out)) THEN
                CALL pw_transfer(my_tmp_g, pw_out)
             ELSE
-               CALL pw_transfer(my_tmp_g, pw)
+               #:if kind == "c1d_gs"
+                  CALL pw_copy(my_tmp_g, pw)
+               #:else
+                  CALL pw_transfer(my_tmp_g, pw)
+               #:endif
             END IF
             IF (owns_tmp_g) THEN
                CALL pw_pool%give_back_pw(my_tmp_g)
@@ -263,7 +271,7 @@ CONTAINS
 !> \param copy_to_vxcr ...
 !> \param pw_g ...
 ! **************************************************************************************************
-      SUBROUTINE xc_pw_derive_${kind}$(pw, tmp_g, vxc_r, idir, xc_deriv_method_id, copy_to_vxcr, pw_g)
+      SUBROUTINE xc_pw_derive_${kind}$ (pw, tmp_g, vxc_r, idir, xc_deriv_method_id, copy_to_vxcr, pw_g)
          TYPE(pw_${kind}$_type), INTENT(IN)                 :: pw
          TYPE(pw_c1d_gs_type), INTENT(INOUT)                :: tmp_g
          TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: vxc_r
@@ -291,10 +299,18 @@ CONTAINS
                IF (ASSOCIATED(pw_g%pw_grid)) THEN
                   CALL pw_copy(pw_g, tmp_g)
                ELSE
-                  CALL pw_transfer(pw, tmp_g)
+                  #:if kind == "c1d_gs"
+                     CALL pw_copy(pw, tmp_g)
+                  #:else
+                     CALL pw_transfer(pw, tmp_g)
+                  #:endif
                END IF
             ELSE
-               CALL pw_transfer(pw, tmp_g)
+               #:if kind == "c1d_gs"
+                  CALL pw_copy(pw, tmp_g)
+               #:else
+                  CALL pw_transfer(pw, tmp_g)
+               #:endif
             END IF
 
             SELECT CASE (xc_deriv_method_id)

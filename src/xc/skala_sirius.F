@@ -18,8 +18,9 @@ MODULE skala_sirius
    USE message_passing, ONLY: mp_comm_type
    USE particle_types, ONLY: particle_type
    USE skala_atom_grid, ONLY: skala_atom_grid_build, skala_atom_grid_pullback, skala_atom_grid_direction
-   USE skala_gpw_features, ONLY: skala_grid_layout_type
-   USE skala_gpw_functional, ONLY: skala_grid_eval, skala_point_eval
+   USE pw_grid_types, ONLY: pw_grid_type
+   USE skala_env_types, ONLY: skala_env_create, skala_env_finalize, skala_gpw_state_type
+   USE skala_gpw_functional, ONLY: skala_grid_eval, skala_point_eval, skala_gpw_release_caches
 #if defined(__SIRIUS)
    USE sirius, ONLY: sirius_context_handler
 #if defined(__LIBTORCH)
@@ -32,10 +33,11 @@ MODULE skala_sirius
 #include "../base/base_uses.f90"
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'skala_sirius'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'skala_sirius'
    PUBLIC :: skala_sirius_state_type, skala_sirius_release
 #if defined(__SIRIUS)
-   PUBLIC :: skala_sirius_register, skala_sirius_register_points, skala_sirius_register_atom_grid, skala_sirius_update
+   PUBLIC :: skala_sirius_register, skala_sirius_register_points, skala_sirius_register_atom_grid, &
+             skala_sirius_update
 #endif
 
    TYPE, BIND(C) :: callback_token_type
@@ -45,6 +47,7 @@ MODULE skala_sirius
    TYPE skala_sirius_state_type
       PRIVATE
       TYPE(callback_token_type) :: token
+      TYPE(skala_gpw_state_type), POINTER :: evaluator => NULL()
       TYPE(cell_type), POINTER :: cell => NULL()
       TYPE(particle_type), POINTER :: particles(:) => NULL()
       TYPE(section_vals_type), POINTER :: xc_section => NULL()
@@ -154,13 +157,13 @@ CONTAINS
 !> \param state Callback state, released after destroying the SIRIUS context.
 ! **************************************************************************************************
    SUBROUTINE skala_sirius_register(context, xc_section, particles, cell, state)
-      TYPE(sirius_context_handler), INTENT(IN) :: context
-      TYPE(section_vals_type), POINTER :: xc_section
-      TYPE(particle_type), POINTER :: particles(:)
-      TYPE(cell_type), POINTER :: cell
-      TYPE(skala_sirius_state_type), POINTER :: state
+      TYPE(sirius_context_handler), INTENT(IN)           :: context
+      TYPE(section_vals_type), POINTER                   :: xc_section
+      TYPE(particle_type), POINTER                       :: particles(:)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(skala_sirius_state_type), POINTER             :: state
 #if defined(__SIRIUS) && defined(__LIBTORCH)
-      INTEGER :: error
+      INTEGER                                            :: error
 
       CALL create_state(xc_section, particles, cell, state)
       CALL sirius_set_xc_callback(context, C_FUNLOC(evaluate_skala_fields), C_LOC(state%token), error)
@@ -190,15 +193,17 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE skala_sirius_register_points(context, xc_section, particles, cell, points, energy_weights, &
                                            descriptor_weights, atom_sizes, atom_coords, state)
-      TYPE(sirius_context_handler), INTENT(IN) :: context
-      TYPE(section_vals_type), POINTER :: xc_section
-      TYPE(particle_type), POINTER :: particles(:)
-      TYPE(cell_type), POINTER :: cell
-      REAL(dp), INTENT(IN) :: points(:, :), energy_weights(:), descriptor_weights(:), atom_coords(:, :)
-      INTEGER, INTENT(IN) :: atom_sizes(:)
-      TYPE(skala_sirius_state_type), POINTER :: state
+      TYPE(sirius_context_handler), INTENT(IN)           :: context
+      TYPE(section_vals_type), POINTER                   :: xc_section
+      TYPE(particle_type), POINTER                       :: particles(:)
+      TYPE(cell_type), POINTER                           :: cell
+      REAL(dp), INTENT(IN)                               :: points(:, :), energy_weights(:), &
+                                                            descriptor_weights(:), &
+                                                            atom_coords(:, :)
+      INTEGER, INTENT(IN)                                :: atom_sizes(:)
+      TYPE(skala_sirius_state_type), POINTER             :: state
 #if defined(__SIRIUS) && defined(__LIBTORCH)
-      INTEGER :: nr, nb, error, mag
+      INTEGER                                            :: nr, nb, error, mag
 
       nr = SIZE(energy_weights)
       nb = SIZE(atom_sizes)
@@ -250,6 +255,7 @@ CONTAINS
       CPASSERT(.NOT. ASSOCIATED(state))
       CPASSERT(next_id < HUGE(next_id))
       ALLOCATE (state)
+      CALL skala_env_create(state%evaluator)
       next_id = next_id + 1
       state%token%id = next_id
       state%xc_section => xc_section
@@ -337,6 +343,8 @@ CONTAINS
       ELSE
          states => current%next
       END IF
+      CALL skala_gpw_release_caches(state%evaluator)
+      CALL skala_env_finalize(state%evaluator)
       DEALLOCATE (state)
       NULLIFY (state)
    END SUBROUTINE skala_sirius_release
@@ -378,7 +386,7 @@ CONTAINS
 
       INTEGER                                            :: i, invalid, nz
       TYPE(mp_comm_type), TARGET                         :: context_comm, fft_comm
-      TYPE(skala_grid_layout_type)                       :: grid
+      TYPE(pw_grid_type)                                 :: grid
       TYPE(skala_sirius_state_type), POINTER             :: state
 
       CALL fft_comm%set_handle(INT(fcomm_fft))
@@ -400,7 +408,7 @@ CONTAINS
       CALL context_comm%max(invalid)
       IF (invalid /= 0) RETURN
 
-      grid%group => fft_comm
+      grid%para%group%mp_comm_type = fft_comm
       grid%npts = dims
       grid%bounds(1, :) = 0
       grid%bounds(2, :) = dims - 1
@@ -412,7 +420,7 @@ CONTAINS
          grid%dh(:, i) = lattice(:, i)/REAL(dims(i), dp)
       END DO
       CALL skala_grid_eval(grid, rho, gradient, tau, state%xc_section, state%particles, state%cell, &
-                           energy, vrho, vgradient, vtau)
+                           energy, vrho, vgradient, vtau, state%evaluator)
       status = 0
    END SUBROUTINE evaluate_skala_fields
 #endif
@@ -497,7 +505,7 @@ CONTAINS
       IF (invalid /= 0) RETURN
       CALL skala_point_eval(comm, coordinates, energy_weights, descriptor_weights, atom_sizes, atom_coords, &
                             rho, gradient, tau, state%xc_section, energy, drho, dgradient, dtau, &
-                            spin_angular_points=state%nspin_angular, model_fp64=.TRUE.)
+                            spin_angular_points=state%nspin_angular, model_fp64=.TRUE., skala_state=state%evaluator)
       status = 0
    END SUBROUTINE evaluate_skala_points
 #endif
@@ -600,7 +608,7 @@ CONTAINS
                             rho, gradient, tau, state%xc_section, energy, drho, dgradient, dtau, &
                             dpoints, dcentres, denergy, ddescriptor, delta_rho, delta_gradient, delta_tau, &
                             delta_points, delta_centres, delta_energy, delta_descriptor, &
-                            spin_angular_points=state%nspin_angular, model_fp64=.TRUE.)
+                            spin_angular_points=state%nspin_angular, model_fp64=.TRUE., skala_state=state%evaluator)
       status = 0
    END SUBROUTINE evaluate_skala_point_hessian
 #endif
@@ -662,7 +670,7 @@ CONTAINS
       CALL skala_point_eval(comm, coordinates, energy_weights, descriptor_weights, atom_sizes, atom_coords, &
                             rho, gradient, tau, state%xc_section, energy, drho, dgradient, dtau, &
                             dpoints, dcentres, denergy, ddescriptor, &
-                            spin_angular_points=state%nspin_angular, model_fp64=.TRUE.)
+                            spin_angular_points=state%nspin_angular, model_fp64=.TRUE., skala_state=state%evaluator)
       status = 0
    END SUBROUTINE evaluate_skala_point_geometry
 
