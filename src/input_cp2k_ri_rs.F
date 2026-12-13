@@ -13,7 +13,8 @@
 MODULE input_cp2k_ri_rs
 !&<
    USE bibliography,                    ONLY: Duchemin2019,&
-                                              Duchemin2021
+                                              Duchemin2021,&
+                                              Kaltak2020
    USE cp_units,                        ONLY: cp_unit_to_cp2k
    USE input_constants,                 ONLY: ri_rs_d_lP_analytic,&
                                               ri_rs_d_lP_auto,&
@@ -115,9 +116,13 @@ CONTAINS
       NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, name="REGULARIZATION_RI", &
                           description="Regularization applied to the RI fitting matrix $M_{PQ}$ of RPA "// &
-                          "and GW. A negative value selects the context-dependent default: "// &
-                          "zero for molecules, 1.0E-4 for periodic RI-RS RPA and GW with k-points, "// &
-                          "1.0E-8 for periodic Gamma-only RI-RS GW and 1.0E-2 for other periodic "// &
+                          "and GW. RI-RS uses the smooth regularized inverse with the eigenvalues "// &
+                          "λ/(λ² + μ²) of M⁻¹, μ = this value times the mean eigenvalue λ of "// &
+                          "$M$. A negative value selects the context-dependent default: "// &
+                          "1.0E-8 for molecular RI-RS GW without AUTO_RI and for the periodic "// &
+                          "large-cell Gamma-point GW, RI-RS and tensor-based (which uses the same "// &
+                          "smooth inverse), zero for other molecules, 1.0E-6 for periodic RI-RS RPA, "// &
+                          "1.0E-4 for periodic RI-RS GW with k-points and 1.0E-2 for other periodic "// &
                           "systems.", &
                           usage="REGULARIZATION_RI 1.0E-4", &
                           default_r_val=-1.0_dp)
@@ -248,8 +253,8 @@ CONTAINS
                           "the inversion of the grid-overlap matrix "// &
                           "$D$ in the RI-RS method. "// &
                           "See Equation (9) in \[Duchemin2019\]. A negative value selects "// &
-                          "the context-dependent default: 1.0E-4 for periodic RI-RS RPA and GW with k-points "// &
-                          "and 1.0E-8 otherwise.", &
+                          "the context-dependent default: 1.0E-6 for periodic RI-RS RPA, 1.0E-4 for periodic "// &
+                          "RI-RS GW with k-points and 1.0E-8 otherwise.", &
                           usage="TIKHONOV 1.0E-8", &
                           default_r_val=-1.0_dp)
       CALL section_add_keyword(section, keyword)
@@ -366,7 +371,8 @@ CONTAINS
          "N_\mathrm{AO}^A$, where $\alpha$ is RS_AO_RATIO and $N_\mathrm{AO}^A$ is the number of "// &
          "AO basis functions of atom A. A negative value is the default and sets $\alpha=7$, except "// &
          "for periodic RPA and GW with k-points and the augmented MOLOPT basis sets, where "// &
-         "$\alpha$ ranges from 7 to 14: the smaller the basis set, the larger $\alpha$.", &
+         "$\alpha$ ranges from 7 to 14: the smaller the basis set, the larger $\alpha$. "// &
+         "For RI_RS_RPA forces and stress, the default is $\alpha=16$.", &
          usage="RS_AO_RATIO 7", default_r_val=-1.0_dp)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
@@ -417,9 +423,12 @@ CONTAINS
                           "(RI-RS): $E^\text{RPA} = E^\text{DFT} - E^\text{xc} + E^\text{EXX} "// &
                           "+ E_\text{c}^\text{RPA}$. The exact exchange energy $E^\text{EXX}$ "// &
                           "and the RPA correlation energy $E_\text{c}^\text{RPA}$ are evaluated "// &
-                          "with the SCF orbitals on the k-point mesh of DFT%KPOINTS.", &
-                          citations=[Duchemin2019, Duchemin2021], &
-                          n_keywords=7, n_subsections=2, repeats=.FALSE.)
+                          "with the SCF orbitals on the k-point mesh of DFT%KPOINTS. With "// &
+                          "SCF%SMEAR METHOD FERMI_DIRAC (metals), the RPA grand potential at the "// &
+                          "electronic temperature of the smearing is computed with the Fermi-Dirac "// &
+                          "occupations of all bands (energies only).", &
+                          citations=[Duchemin2019, Duchemin2021, Kaltak2020], &
+                          n_keywords=8, n_subsections=2, repeats=.FALSE.)
 
       NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, &
@@ -433,6 +442,23 @@ CONTAINS
       CALL add_minimax_keywords(section)
       CALL add_eps_filter_keyword(section)
       CALL add_ri_keywords(section)
+
+      CALL keyword_create(keyword, __LOCATION__, name="RESTART_FILE_NAME", &
+                          description="Every RI_RS_RPA run writes the file "// &
+                          "<PROJECT>-RI_RS_RPA.restart after its first geometry. It holds the "// &
+                          "RI-RS grid points relative to their atoms and as fractional "// &
+                          "coordinates, the evaluation of $d_{\ell P}$ and the AUTO_RI "// &
+                          "contraction of the RI basis. A run that reads it skips the grid "// &
+                          "optimization and the AUTO_RI selection and treats its first "// &
+                          "geometry as the later geometries of the run that wrote the file. "// &
+                          "A restarted geometry or cell optimization or molecular dynamics "// &
+                          "run and all points of an equation of state then lie on one energy "// &
+                          "surface, to which the forces and the stress belong. The file has "// &
+                          "to come from the same atoms in the same order with the same basis "// &
+                          "sets.", &
+                          usage="RESTART_FILE_NAME Si-RI_RS_RPA.restart", default_lc_val="")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
 
       NULLIFY (subsection)
       CALL create_ri_rs_section(subsection)

@@ -62,6 +62,8 @@ MODULE rt_bse
    USE input_constants,                 ONLY: do_bch,&
                                               do_exact,&
                                               rtp_bse_ham_gw,&
+                                              rtp_bse_ham_ks,&
+                                              rtp_bse_ham_ks_free,&
                                               use_mom_ref_zero,&
                                               use_rt_restart
    USE integral_library_types,          ONLY: coulomb_operator_type
@@ -183,6 +185,12 @@ CONTAINS
       rtbse_env%sim_time = REAL(rtbse_env%sim_start, dp)*rtbse_env%sim_dt
       ! Output 0 time moments and field
       IF (.NOT. rtbse_env%restart_extracted) THEN
+         ! the trace's first row precedes the time loop's first make_field; print_ft tests and subtracts it
+         IF (rtbse_env%dft_control%apply_efield_field) THEN
+            CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_start, rtbse_env%sim_time)
+         ELSE
+            rtbse_env%field(:) = 0.0_dp
+         END IF
          CALL output_field(rtbse_env, append_opt=.FALSE.)
          CALL output_moments(rtbse_env, rtbse_env%rho)
       END IF
@@ -368,7 +376,6 @@ CONTAINS
       DO i = 1, rtbse_env%n_spin
          occupations(:) = 0.0_dp
          occupations(1:rtbse_env%n_occ(i)) = 1.0_dp
-         ! Create real part
          CALL cp_fm_to_fm(bs_env%fm_mo_coeff_Gamma(i), rtbse_env%real_workspace(1))
          CALL cp_fm_column_scale(rtbse_env%real_workspace(1), occupations)
          CALL parallel_gemm("N", "T", rtbse_env%n_ao, rtbse_env%n_ao, rtbse_env%n_ao, &
@@ -461,15 +468,17 @@ CONTAINS
       CALL init_hartree(rtbse_env, rtbse_env%v_dbcsr)
       ! Calculate the original Hartree potential
       ! Uses rho_orig - same as rho for initial run but different for continued run
-      DO i = 1, rtbse_env%n_spin
-         CALL get_hartree(rtbse_env, rtbse_env%rho_orig(i), rtbse_env%hartree_curr(i))
-         ! Scaling by spin degeneracy
-         CALL cp_fm_scale(rtbse_env%spin_degeneracy, rtbse_env%hartree_curr(i))
-         ! Subtract the reference from the reference Hamiltonian
-         CALL cp_fm_to_cfm(msourcer=rtbse_env%hartree_curr(i), mtarget=rtbse_env%ham_workspace(1))
-         CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_reference(i), &
-                                   CMPLX(-1.0, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
-      END DO
+      IF (rtbse_env%ham_reference_type /= rtp_bse_ham_ks_free) THEN
+         DO i = 1, rtbse_env%n_spin
+            CALL get_hartree(rtbse_env, rtbse_env%rho_orig(i), rtbse_env%hartree_curr(i))
+            ! Scaling by spin degeneracy
+            CALL cp_fm_scale(rtbse_env%spin_degeneracy, rtbse_env%hartree_curr(i))
+            ! Subtract the reference from the reference Hamiltonian
+            CALL cp_fm_to_cfm(msourcer=rtbse_env%hartree_curr(i), mtarget=rtbse_env%ham_workspace(1))
+            CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_reference(i), &
+                                      CMPLX(-1.0, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
+         END DO
+      END IF
       ! ****** END HARTREE POTENTIAL REFERENCE CALCULATION
 
       CALL timestop(handle)
@@ -494,36 +503,43 @@ CONTAINS
       CALL get_qs_env(rtbse_env%qs_env, bs_env=bs_env)
 
       ! ****** START COHSEX REFERENCE CALCULATION
-      IF (rtbse_env%ham_reference_type == rtp_bse_ham_gw) THEN
+      ! Calculate the COHSEX starting energies
+      SELECT CASE (rtbse_env%ham_reference_type)
+      CASE (rtp_bse_ham_gw)
          ! In a non-HF calculation, copy the actual correlation part of the interaction
          CALL copy_fm_to_dbcsr(bs_env%fm_W_MIC_freq_zero, rtbse_env%w_dbcsr)
-      ELSE
-         ! In HF, correlation is set to zero
-         CALL dbcsr_set(rtbse_env%w_dbcsr, 0.0_dp)
-      END IF
-      ! Add the Hartree to the screened_dbt tensor - now W = V + W^c
-      CALL dbcsr_add(rtbse_env%w_dbcsr, rtbse_env%v_dbcsr, 1.0_dp, 1.0_dp)
-      CALL dbt_copy_matrix_to_tensor(rtbse_env%w_dbcsr, rtbse_env%screened_dbt)
-      ! Calculate the COHSEX starting energies
-      DO i = 1, rtbse_env%n_spin
-         IF (rtbse_env%ham_reference_type == rtp_bse_ham_gw) THEN
-            ! Subtract the v_xc from COH part of the self-energy, as V_xc is also not updated during the timestepping
+         ! Add the Hartree to the screened_dbt tensor - now W = V + W^c
+         CALL dbcsr_add(rtbse_env%w_dbcsr, rtbse_env%v_dbcsr, 1.0_dp, 1.0_dp)
+         CALL dbt_copy_matrix_to_tensor(rtbse_env%w_dbcsr, rtbse_env%screened_dbt)
+         DO i = 1, rtbse_env%n_spin
             ! TODO : Allow no COH calculation for static screening
             CALL get_sigma(rtbse_env, rtbse_env%sigma_COH(i), -0.5_dp, rtbse_env%S_inv_fm)
             ! Copy and subtract from the complex reference hamiltonian
             CALL cp_fm_to_cfm(msourcer=rtbse_env%sigma_COH(i), mtarget=rtbse_env%ham_workspace(1))
             CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_reference(i), &
                                       CMPLX(-1.0, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
-         END IF
-         ! Calculate exchange part - TODO : should this be applied for different spins? - TEST with O2 HF propagation?
-         ! So far only closed shell tested
-         ! Uses rho_orig - same as rho for initial run but different for continued run
-         ! For KS reference this is the time-dependent Fock exchange (w_dbcsr = v only).
-         CALL get_sigma(rtbse_env, rtbse_env%sigma_SEX(i), -1.0_dp, rtbse_env%rho_orig(i))
-         ! Subtract from the complex reference Hamiltonian
-         CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_reference(i), &
-                                   CMPLX(-1.0, 0.0, KIND=dp), rtbse_env%sigma_SEX(i))
-      END DO
+            ! Calculate exchange part - TODO : should this be applied for different spins? - TEST with O2 HF propagation?
+            ! So far only closed shell tested
+            ! Uses rho_orig - same as rho for initial run but different for continued run
+            CALL get_sigma(rtbse_env, rtbse_env%sigma_SEX(i), -1.0_dp, rtbse_env%rho_orig(i))
+            ! Subtract from the complex reference Hamiltonian
+            CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_reference(i), &
+                                      CMPLX(-1.0, 0.0, KIND=dp), rtbse_env%sigma_SEX(i))
+         END DO
+      CASE (rtp_bse_ham_ks)
+         ! In HF, correlation is set to zero
+         CALL dbcsr_set(rtbse_env%w_dbcsr, 0.0_dp)
+         ! Add the Hartree to the screened_dbt tensor - now W = V
+         CALL dbt_copy_matrix_to_tensor(rtbse_env%v_dbcsr, rtbse_env%screened_dbt)
+         ! KS Hamiltonian - use time-dependent Fock exchange
+         DO i = 1, rtbse_env%n_spin
+            CALL get_sigma(rtbse_env, rtbse_env%sigma_SEX(i), -1.0_dp, rtbse_env%rho_orig(i))
+            CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_reference(i), &
+                                      CMPLX(-1.0, 0.0, KIND=dp), rtbse_env%sigma_SEX(i))
+         END DO
+      CASE DEFAULT
+         ! NOTE : In the free case, do nothing
+      END SELECT
       ! ****** END COHSEX REFERENCE CALCULATION
 
       CALL timestop(handle)
@@ -737,6 +753,7 @@ CONTAINS
          rtbse_env%field(:) = 0.0_dp
       END IF
       DO j = 1, nspin
+         ! == Add field terms
          DO k = 1, 3
             ! Minus sign due to charge of electrons
             CALL cp_fm_to_cfm(msourcer=rtbse_env%moments_field(k, 1), mtarget=rtbse_env%ham_workspace(1))
@@ -750,21 +767,24 @@ CONTAINS
             CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_effective(j), &
                                       CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
          END IF
-         ! Calculate the (S)EX part - based on provided rho
-         ! iGW = - rho W
-         CALL get_sigma(rtbse_env, rtbse_env%sigma_SEX(j), -1.0_dp, rho(j))
-         CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_effective(j), &
-                                   CMPLX(1.0, 0.0, KIND=dp), rtbse_env%sigma_SEX(j))
-         ! Calculate Hartree potential
-         ! Hartree potential is scaled by number of electrons in each MO - spin degeneracy
-         CALL get_hartree(rtbse_env, rho(j), &
-                          rtbse_env%hartree_curr(j))
-         CALL cp_fm_to_cfm(msourcer=rtbse_env%hartree_curr(j), mtarget=rtbse_env%ham_workspace(1))
-         CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_effective(j), &
-                                   CMPLX(rtbse_env%spin_degeneracy, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
+         ! == Add (S)EX part and Hartree part
+         IF (rtbse_env%ham_reference_type /= rtp_bse_ham_ks_free) THEN
+            ! Calculate the (S)EX part - based on provided rho
+            ! iGW = - rho W
+            CALL get_sigma(rtbse_env, rtbse_env%sigma_SEX(j), -1.0_dp, rho(j))
+            CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_effective(j), &
+                                      CMPLX(1.0, 0.0, KIND=dp), rtbse_env%sigma_SEX(j))
+            ! Calculate Hartree potential
+            ! Hartree potential is scaled by number of electrons in each MO - spin degeneracy
+            CALL get_hartree(rtbse_env, rho(j), &
+                             rtbse_env%hartree_curr(j))
+            CALL cp_fm_to_cfm(msourcer=rtbse_env%hartree_curr(j), mtarget=rtbse_env%ham_workspace(1))
+            CALL cp_cfm_scale_and_add(CMPLX(1.0, 0.0, KIND=dp), rtbse_env%ham_effective(j), &
+                                      CMPLX(rtbse_env%spin_degeneracy, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
+         END IF
          ! Enforce hermiticity of the effective Hamiltonian
          ! Important components without forced Hermiticity - moments matrix, sigma matrices, Hartree matrix
-         ! single particle Ham
+         ! single particle Hamiltonian
          CALL cp_cfm_transpose(rtbse_env%ham_effective(j), 'C', rtbse_env%ham_workspace(1))
          CALL cp_cfm_scale_and_add(CMPLX(0.5, 0.0, KIND=dp), rtbse_env%ham_effective(j), &
                                    CMPLX(0.5, 0.0, KIND=dp), rtbse_env%ham_workspace(1))
@@ -1285,13 +1305,15 @@ CONTAINS
       CALL dbcsr_create(metric_dbcsr(1), name="RI_metric_dbcsr", template=bs_env%mat_RI_RI%matrix)
 
       ! Calculate full coulomb RI basis elements - V _ (PQ) matrix
+      ! both 2c builds unregularized: bs_env%regularization_RI is set for GW's own use of the metric,
+      ! while the metric here is inverted plainly
       NULLIFY (nl_2c)
       CALL build_2c_neighbor_lists(nl_2c, bs_env%basis_set_RI, bs_env%basis_set_RI, &
                                    coulomb_op, "Coulomb_neighbor_2c_list", rtbse_env%qs_env, &
                                    sym_ij=.FALSE., molecular=.TRUE.)
       CALL build_2c_integrals(V_dbcsr_a, bs_env%eps_filter, rtbse_env%qs_env, nl_2c, &
                               bs_env%basis_set_RI, bs_env%basis_set_RI, coulomb_op, &
-                              do_kpoints=.FALSE., regularization_RI=bs_env%regularization_RI)
+                              do_kpoints=.FALSE., regularization_RI=0.0_dp)
       ! Calculate the RI metric elements
       ! nl_2c is automatically rewritten (even reallocated) in this routine
       CALL build_2c_neighbor_lists(nl_2c, bs_env%basis_set_RI, bs_env%basis_set_RI, &
@@ -1299,7 +1321,7 @@ CONTAINS
                                    sym_ij=.FALSE., molecular=.TRUE.)
       CALL build_2c_integrals(metric_dbcsr, bs_env%eps_filter, rtbse_env%qs_env, nl_2c, &
                               bs_env%basis_set_RI, bs_env%basis_set_RI, bs_env%ri_metric, &
-                              do_kpoints=.FALSE., regularization_RI=bs_env%regularization_RI)
+                              do_kpoints=.FALSE., regularization_RI=0.0_dp)
       ! nl_2c no longer needed
       CALL release_neighbor_list_sets(nl_2c)
       CALL cp_fm_create(metric_fm, bs_env%fm_RI_RI%matrix_struct)
@@ -1387,8 +1409,8 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_hartree_noenv'
 
       INTEGER :: col_offset, col_size, handle, i, i_n_RI, ind_1, ind_2, ind_i, j, j_blk, j_n_AO, &
-         j_offset, k, k_blk, k_n_AO, k_offset, n, nblkcols_local, nblkrows_local, nblocks, &
-         ri_offset, row_offset, row_size
+                 j_offset, k, k_blk, k_n_AO, k_offset, n, nblkcols_local, nblkrows_local, nblocks, &
+                 ri_offset, row_offset, row_size
       INTEGER, DIMENSION(:), POINTER                     :: local_blk_cols, local_blk_rows
       LOGICAL                                            :: found
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: Pvector, Qvector

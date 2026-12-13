@@ -312,10 +312,7 @@ CONTAINS
          IF (.NOT. ASSOCIATED(kpoints%kp_env)) THEN
             CALL cp_abort(__LOCATION__, "Missing Gamma-point environment for active space module")
          END IF
-         IF (.NOT. ASSOCIATED(kpoints%kp_env(1)%kpoint_env)) THEN
-            CALL cp_abort(__LOCATION__, "Missing Gamma-point environment for active space module")
-         END IF
-         IF (.NOT. ASSOCIATED(kpoints%kp_env(1)%kpoint_env%mos)) THEN
+         IF (.NOT. ASSOCIATED(kpoints%kp_env(1)%mos)) THEN
             CALL cp_abort(__LOCATION__, "Missing Gamma-point MOs for active space module")
          END IF
       END IF
@@ -471,7 +468,7 @@ CONTAINS
          CPABORT("Unknown orbital selection method")
       CASE (casci_canonical)
          IF (do_kpoints) THEN
-            mos => kpoints%kp_env(1)%kpoint_env%mos(:)
+            mos => kpoints%kp_env(1)%mos(:)
          ELSE
             CALL get_qs_env(qs_env, mos=mos)
          END IF
@@ -705,7 +702,7 @@ CONTAINS
             END DO
 
             IF (do_kpoints) THEN
-               mos => kpoints%kp_env(1)%kpoint_env%mos(:)
+               mos => kpoints%kp_env(1)%mos(:)
             ELSE
                CALL get_qs_env(qs_env, mos=mos)
             END IF
@@ -2148,9 +2145,9 @@ CONTAINS
       END DO
       DEALLOCATE (mo_coeff_as, fm_mo_coeff_as)
       CALL release_neighbor_list_sets(sab_orb_sub)
-      CALL cp_blacs_env_release(blacs_env_sub)
       CALL dbcsr_release(mat_munu%matrix)
       DEALLOCATE (mat_munu%matrix)
+      CALL cp_blacs_env_release(blacs_env_sub)
       CALL pw_env_release(pw_env_sub)
       ! Return to the old qs_control
       dft_control%qs_control => qs_control_old

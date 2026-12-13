@@ -26,6 +26,7 @@ MODULE qs_upf_inverse_forces
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
    USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_response
+   USE qs_upf_inverse_scf_xc,           ONLY: qs_upf_inverse_scf_xc_response
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE virial_types,                    ONLY: virial_type
 #include "./base/base_uses.f90"
@@ -42,16 +43,18 @@ CONTAINS
 !>        Remove the folded-potential operator measure before adding native functional volume terms.
 !> \param qs_env Native converged environment with prepared P and energy-weighted W.
 !> \param potential Folded native spin potentials, including their native dvol factor.
+!> \param kinetic_potential Optional unweighted XC potentials conjugate to the valence kinetic density.
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_force(qs_env, potential)
+   SUBROUTINE qs_upf_inverse_force(qs_env, potential, kinetic_potential)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: potential(:)
+      TYPE(pw_r3d_rs_type), INTENT(IN), OPTIONAL         :: kinetic_potential(:)
 
       INTEGER                                            :: atom, axis, index, kind, nk, nspin, &
                                                             other, spin
       INTEGER, ALLOCATABLE                               :: atom_of_kind(:), kind_of(:)
       REAL(dp)                                           :: field_measure, metric_response, &
-                                                            response, strain(3, 3)
+                                                            response, strain(3, 3), xc_response
       REAL(dp), ALLOCATABLE                              :: atom_response(:, :), positions(:, :), &
                                                             reduced_k_response(:, :)
       TYPE(atomic_kind_type), POINTER                    :: atomic_kinds(:)
@@ -59,7 +62,7 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(particle_type), POINTER                       :: atoms(:)
       TYPE(pw_r3d_rs_type), ALLOCATABLE                  :: vdensity(:), vgradient(:, :), vtau(:)
-      TYPE(pw_r3d_rs_type), POINTER                      :: density(:)
+      TYPE(pw_r3d_rs_type), POINTER                      :: density(:), kinetic_density(:)
       TYPE(qs_force_type), POINTER                       :: force(:)
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho
@@ -85,6 +88,10 @@ CONTAINS
          vdensity(spin)%array = potential(spin)%array/potential(spin)%pw_grid%dvol
          CALL vtau(spin)%create(potential(spin)%pw_grid)
          vtau(spin)%array = 0.0_dp
+         IF (PRESENT(kinetic_potential)) THEN
+            CPASSERT(ASSOCIATED(kinetic_potential(spin)%pw_grid, potential(spin)%pw_grid))
+            vtau(spin)%array = kinetic_potential(spin)%array
+         END IF
          DO axis = 1, 3
             CALL vgradient(axis, spin)%create(potential(spin)%pw_grid)
             vgradient(axis, spin)%array = 0.0_dp
@@ -98,6 +105,8 @@ CONTAINS
             atom_response(axis, atom) = 1.0_dp
             CALL qs_upf_inverse_scf_response(ks_env, vdensity, vgradient, vtau, atom_response, &
                                              0.0_dp*cell%hmat, reduced_k_response, response, metric_response)
+            CALL qs_upf_inverse_scf_xc_response(ks_env, atom_response, 0.0_dp*cell%hmat, reduced_k_response, xc_response)
+            response = response + xc_response
             IF (para_env%is_source()) THEN
                force(kind)%all_potential(axis, index) = force(kind)%all_potential(axis, index) + response - metric_response
                force(kind)%overlap(axis, index) = force(kind)%overlap(axis, index) + metric_response
@@ -108,11 +117,15 @@ CONTAINS
          IF (ANY(cell%perd == 0)) THEN
             CPABORT("Inverse analytic stress requires periodic electrostatics in all directions")
          END IF
-         CALL qs_rho_get(rho, rho_r=density)
+         CALL qs_rho_get(rho, rho_r=density, tau_r=kinetic_density)
          CPASSERT(SIZE(density) == nspin)
          field_measure = 0.0_dp
          DO spin = 1, nspin
             field_measure = field_measure + pw_integral_ab(vdensity(spin), density(spin))
+            IF (PRESENT(kinetic_potential)) THEN
+               CPASSERT(ASSOCIATED(kinetic_density))
+               field_measure = field_measure + pw_integral_ab(vtau(spin), kinetic_density(spin))
+            END IF
          END DO
          DO axis = 1, 3
             DO other = 1, 3
@@ -121,6 +134,9 @@ CONTAINS
                atom_response(:, :) = MATMUL(strain, positions)
                CALL qs_upf_inverse_scf_response(ks_env, vdensity, vgradient, vtau, atom_response, &
                                                 MATMUL(strain, cell%hmat), reduced_k_response, response, metric_response)
+               CALL qs_upf_inverse_scf_xc_response(ks_env, atom_response, MATMUL(strain, cell%hmat), &
+                                                   reduced_k_response, xc_response)
+               response = response + xc_response
                IF (axis == other) response = response - field_measure
                IF (para_env%is_source()) THEN
                   virial%pv_virial(axis, other) = virial%pv_virial(axis, other) - response

@@ -53,7 +53,7 @@ MODULE upf_inverse_coulomb
    END TYPE pair_map_type
 
    TYPE harmonic_work_type
-      INTEGER :: max_degree
+      INTEGER :: max_degree = 0
       INTEGER, ALLOCATABLE :: first_term(:), powers(:, :)
       REAL(dp), ALLOCATABLE :: coefficients(:)
       REAL(dp), ALLOCATABLE :: values(:), response(:)
@@ -110,14 +110,14 @@ CONTAINS
       TYPE(mp_comm_type), INTENT(IN), OPTIONAL           :: comm
 
       INTEGER                                            :: a, b, channel, h, i, image(3), info, j, &
-                                                            k, limits(2, 3), mask, nrank, owner, &
-                                                            r, rank, row
+                                                            k, limits(2, 3), mask, miller(3), &
+                                                            nrank, owner, r, rank, row
       INTEGER, ALLOCATABLE                               :: parity(:, :)
-      INTEGER                                            :: miller(3)
-      LOGICAL, ALLOCATABLE                               :: aliased(:)
       LOGICAL                                            :: cartesian, reflection_axes(3)
-      REAL(dp)                                           :: displacement(3), image_center(3), inverse_cell(3, 3), &
-                                                            multiplicity, radius, separation(3)
+      LOGICAL, ALLOCATABLE                               :: aliased(:)
+      REAL(dp)                                           :: displacement(3), image_center(3), &
+                                                            inverse_cell(3, 3), multiplicity, &
+                                                            radius, separation(3)
       REAL(dp), ALLOCATABLE                              :: kernel(:, :, :, :)
 
       CPASSERT(volume > 0.0_dp .AND. SIZE(gvecs, 1) == 3)
@@ -262,9 +262,8 @@ CONTAINS
                                                             rank
       INTEGER, ALLOCATABLE                               :: parity(:, :)
       LOGICAL                                            :: cartesian, do_cell, reflection_axes(3)
-      REAL(dp)                                           :: center_value, delta(3), displacement(3), &
-                                                            image_center(3), inverse_cell(3, 3), multiplicity, &
-                                                            radius, separation(3), value, values(3)
+      REAL(dp) :: center_value, delta(3), displacement(3), image_center(3), inverse_cell(3, 3), &
+         multiplicity, radius, separation(3), value, values(3)
       REAL(dp), ALLOCATABLE                              :: dkernel(:, :, :, :), kernel(:, :, :, :), &
                                                             moments(:)
       TYPE(center_work_type), ALLOCATABLE                :: work(:)
@@ -421,9 +420,11 @@ CONTAINS
       REAL(dp), INTENT(IN), OPTIONAL                     :: gvecs_response(:, :), volume_response, &
                                                             cell_response(3, 3)
 
-      COMPLEX(dp), ALLOCATABLE                           :: dfourier(:, :, :), fourier(:, :, :), phase_response(:)
+      COMPLEX(dp), ALLOCATABLE                           :: dfourier(:, :, :), fourier(:, :, :), &
+                                                            phase_response(:)
       INTEGER                                            :: a, channel, ir
-      LOGICAL                                            :: derive_kernel, fixed_reciprocal, translation_only, valid_shape
+      LOGICAL                                            :: derive_kernel, fixed_reciprocal, &
+                                                            translation_only, valid_shape
       REAL(dp)                                           :: weight, weight_response
 
       CALL check_map(map, centers, cell, gvecs, volume, map%periodicity)
@@ -502,7 +503,8 @@ CONTAINS
       TYPE(upf_inverse_coulomb_center_type), INTENT(IN)  :: center
       REAL(dp), INTENT(IN)                               :: displacement(3)
       TYPE(upf_inverse_coulomb_map_type), INTENT(IN)     :: map
-      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: phase_response(:), alias_response(:, :, :)
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: phase_response(:), &
+                                                            alias_response(:, :, :)
 
       COMPLEX(dp), ALLOCATABLE                           :: fourier(:, :, :)
       INTEGER                                            :: nalias
@@ -631,8 +633,8 @@ CONTAINS
                                                             gvecs_response(:, :), volume_response
       COMPLEX(dp), INTENT(IN), OPTIONAL                  :: background_response(:)
       REAL(dp), INTENT(IN), OPTIONAL                     :: poisson_weights_response(:)
-      TYPE(upf_inverse_coulomb_map_type), INTENT(IN), TARGET, &
-         OPTIONAL                                        :: map
+      TYPE(upf_inverse_coulomb_map_type), INTENT(IN), &
+         OPTIONAL, TARGET                                :: map
       INTEGER, INTENT(IN), OPTIONAL                      :: periodicity(3)
       REAL(dp), INTENT(IN), OPTIONAL                     :: pair_geometry_response
 
@@ -643,7 +645,8 @@ CONTAINS
                                                             image(3), info, j, limits(2, 3), na, &
                                                             nb, ng, nh, nr, REPEAT(3)
       LOGICAL                                            :: derive, derive_kernel, fixed_reciprocal, &
-                                                            reuse_fourier, reuse_pair_geometry, translation_only
+                                                            reuse_fourier, reuse_pair_geometry, &
+                                                            translation_only
       REAL(dp)                                           :: ddisplacement(3), displacement(3), &
                                                             dmoment, dnorm, dpair, dpw, epair, &
                                                             inverse_cell(3, 3), moment, norm, &
@@ -651,8 +654,8 @@ CONTAINS
       REAL(dp), ALLOCATABLE :: adjoint(:, :), dc(:, :), de(:, :), df(:), dkernel(:, :, :, :), &
          f(:), kernel(:, :, :, :), moments(:), ve(:, :), vh(:, :)
       TYPE(center_work_type), ALLOCATABLE                :: work(:)
-      TYPE(fourier_map_type), ALLOCATABLE, TARGET         :: scratch_fourier(:)
-      TYPE(fourier_map_type), POINTER                     :: fourier(:)
+      TYPE(fourier_map_type), ALLOCATABLE, TARGET        :: scratch_fourier(:)
+      TYPE(fourier_map_type), POINTER                    :: fourier(:)
 
       ng = SIZE(background)
       fourier_shape = 0
@@ -788,7 +791,7 @@ CONTAINS
                   dg(:) = dg + dfourier(:, i, channel)*work(a)%q(i, channel)
                END IF
                dh(:) = dh + kernel_values(:, i, channel)*(center_response(a)%weights(i)*work(a)%compensation(i, channel) + &
-                                                         centers(a)%weights(i)*dc(i, channel))
+                                                          centers(a)%weights(i)*dc(i, channel))
                dg(:) = dg + kernel_values(:, i, channel)*work(a)%dq(i, channel)
             END DO
          END DO
@@ -1044,7 +1047,9 @@ CONTAINS
    FUNCTION image_pair_parity(first, second) RESULT(parity)
       TYPE(upf_inverse_coulomb_center_type), INTENT(IN)  :: first, second
       INTEGER :: parity(SIZE(first%l), SIZE(second%l))
-      INTEGER :: first_bits(SIZE(first%l)), second_bits(SIZE(second%l))
+
+      INTEGER                                            :: second_bits(SIZE(second%l)), &
+                                                            first_bits(SIZE(first%l))
 
       first_bits = harmonic_parity(first)
       second_bits = harmonic_parity(second)
@@ -1058,7 +1063,7 @@ CONTAINS
 ! **************************************************************************************************
    FUNCTION harmonic_parity(center) RESULT(bits)
       TYPE(upf_inverse_coulomb_center_type), INTENT(IN)  :: center
-      INTEGER :: bits(SIZE(center%l))
+      INTEGER                                            :: bits(SIZE(center%l))
 
       INTEGER                                            :: channel, l, monomial, row
 
@@ -1450,13 +1455,13 @@ CONTAINS
       EXTERNAL dgemm
 
       derive = PRESENT(response)
-      distance = SQRT(SUM(d**2))
+      distance = NORM2(d)
       ez = d/distance
       reference = 0.0_dp
       axis = MINLOC(ABS(ez), DIM=1)
       reference(axis) = 1.0_dp
       ex = reference - ez(axis)*ez
-      length = SQRT(SUM(ex**2))
+      length = NORM2(ex)
       IF (derive) THEN
          dt = DOT_PRODUCT(d, dd)/distance
          dez = (dd - ez*dt)/distance
@@ -1564,7 +1569,7 @@ CONTAINS
                   IF (derive) THEN
                      dfactor = source_response(lb(channel))
                      work_b%sampled_response(channel, sample) = dweight*scale + &
-                        weight*(dfactor*work_b%values(channel) + factor*work_b%response(channel))
+                                                           weight*(dfactor*work_b%values(channel) + factor*work_b%response(channel))
                   END IF
                END DO
             END DO
@@ -1595,8 +1600,7 @@ CONTAINS
 !> \param work Prepared harmonic terms and scratch fields.
 ! **************************************************************************************************
    SUBROUTINE prepare_harmonic_work(ls, indices, sample_count, derive, work)
-      INTEGER, INTENT(IN)                                :: ls(:), indices(:)
-      INTEGER, INTENT(IN)                                :: sample_count
+      INTEGER, INTENT(IN)                                :: ls(:), indices(:), sample_count
       LOGICAL, INTENT(IN)                                :: derive
       TYPE(harmonic_work_type), INTENT(OUT)              :: work
 
@@ -1641,8 +1645,9 @@ CONTAINS
       REAL(dp), INTENT(IN), OPTIONAL                     :: direction(3)
 
       INTEGER                                            :: axis, channel, i, power, px, py, pz
-      REAL(dp)                                           :: derivative, dpowers(0:20, 3), factor, value, &
-                                                            xp, xpowers(0:20, 3), yp, zp
+      REAL(dp)                                           :: derivative, dpowers(0:20, 3), factor, &
+                                                            value, xp, xpowers(0:20, 3), yp, zp
+
       xpowers(0, :) = 1.0_dp
       DO axis = 1, 3
          DO power = 1, work%max_degree
@@ -1803,7 +1808,7 @@ CONTAINS
 !$OMP SHARED(radii, angular_momenta, harmonic_indices, gvecs, position, volume, kernel, response, &
 !$OMP        radii_response, gvecs_response, position_response, volume_response, nco, ncoset, indco, orbtramat) &
 !$OMP PRIVATE(ig, norm_g, bessel_ready, direction, phase, phase_response, channel, l, last_order, order, ir, m, &
-!$OMP         phase_l, angular, angular_gradient, a, powers, factor, axis, reduced, jl, gradient, radial, jnext, bessel_values)
+!$OMP         phase_l, angular, angular_gradient, A, powers, factor, axis, reduced, jl, gradient, radial, jnext, bessel_values)
       DO ig = 1, SIZE(gvecs, 2)
          norm_g = SQRT(SUM(gvecs(:, ig)**2))
          bessel_ready = .FALSE.

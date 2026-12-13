@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 #
-# Helper functions shared by make_cp2k.sh and the step scripts in tools/make_cp2k
+# Helper functions and settings shared by make_cp2k.sh and the step scripts in tools/make_cp2k
 #
-# This file only defines functions and is sourced by each script.
+# This file defines functions and exports common environment variables and is sourced by each script.
 # The scripts exchange their settings only via configuration files with
 # KEY=value lines (values quoted with printf %q) and unset KEY lines for unset
 # variables, which are written by write_config and read by load_config:
@@ -10,6 +10,10 @@
 #   options.conf : Resolved settings of make_cp2k.sh (step 1), also printed by --print_config
 #   deps.conf    : Settings provided by the CP2K dependency build with build_deps.sh (step 2)
 #   build.conf   : Settings provided by the CP2K build with build_cp2k.sh (step 3)
+
+# Disable python bytecode generation to suppress __pycache__ folder creation,
+# e.g. in the folder tools/spack with the local Spack package recipes
+export PYTHONDONTWRITEBYTECODE=1
 
 # Run a command that downloads data with up to 3 attempts and a backoff
 # of 60 s and 120 s to bridge transient network issues
@@ -59,6 +63,18 @@ load_config() {
   done
 }
 
+# Print the number of available CPU cores. The CPU affinity (e.g. of a container or a batch job)
+# is respected, but not the OpenMP settings, since OMP_NUM_THREADS and OMP_THREAD_LIMIT would
+# otherwise limit the result of nproc and thus the number of parallel build processes.
+# macOS provides nproc only with GNU coreutils (e.g. from Homebrew).
+get_num_cores() {
+  if command -v nproc &> /dev/null; then
+    env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc
+  else
+    sysctl -n hw.ncpu
+  fi
+}
+
 # Activate the Spack environment with the CP2K dependencies
 activate_spack_env() {
   # shellcheck source=/dev/null
@@ -70,15 +86,23 @@ activate_spack_env() {
   eval "$(spack env activate --sh "${CP2K_ENV}")"
 }
 
-# Set the array CMAKE_WERROR_FLAGS to treat CMake developer warnings as errors except
-# for the non-target-directive warnings introduced with CMake 4.5. This warning
-# category is only specified for CMake 4.5 or newer, because CMake 4.4 rejects
-# unknown warning categories with an error.
+# Set the array CMAKE_WERROR_FLAGS to treat CMake developer warnings as errors and
+# to suppress the non-target-directive warnings introduced with CMake 4.5, which
+# would otherwise fail builds checking for CMake warnings (--fail_on_warnings).
+# This warning category is only specified for CMake 4.5 or newer, because CMake 4.4
+# rejects unknown warning categories with an error.
 set_cmake_werror_flags() {
   local cmake_version
   cmake_version="$(cmake --version | awk 'NR==1 {print $3}')"
   CMAKE_WERROR_FLAGS=(-Werror=dev)
   if [[ "$(printf '%s\n' 4.5 "${cmake_version}" | sort -V | head -n 1)" == "4.5" ]]; then
-    CMAKE_WERROR_FLAGS+=(-Wno-error=non-target-directive)
+    CMAKE_WERROR_FLAGS+=(-Wno-non-target-directive)
+  fi
+  # On macOS (case-insensitive file system), find_dependency(BLAS) and find_dependency(LAPACK)
+  # called by dependencies (e.g. PEXSI, greenX) pick up FindBlas.cmake and FindLapack.cmake of
+  # CP2K which triggers a CMake author warning about the case mismatch of the module names.
+  # This warning has no dedicated category and is thus kept as a warning only
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    CMAKE_WERROR_FLAGS+=(-Wno-error=author)
   fi
 }
