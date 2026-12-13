@@ -216,10 +216,10 @@ CONTAINS
          WRITE (UNIT=bs_data_unit, FMT="(A,I0,A,I0)") "# UNFOLD_BAND| atom groups: ", uf%n_groups, &
             " ; screened atoms: ", COUNT(group_of_atom == 0)
       END IF
-      ! DFT+U inputs (nonzero lowdin_v) build S(K)^{1/2} inside the band structure
+      ! Lowdin DFT+U builds S(K)^{1/2} inside the band structure
       ! diagonalization; rebuilding it for the weights would repeat the eigensolver
       IF (ASSOCIATED(kpoints)) THEN
-         IF (ALLOCATED(kpoints%lowdin_v)) uf%lowdin_proj = ANY(kpoints%lowdin_v /= 0.0_dp)
+         IF (ALLOCATED(kpoints%lowdin_orbitals)) uf%lowdin_proj = ANY(kpoints%hubbard_v /= 0.0_dp)
       END IF
 
       DEALLOCATE (group_of_atom)
@@ -647,7 +647,7 @@ CONTAINS
          IF (ik < kp_range(1) .OR. ik > kp_range(2)) CYCLE
          ik_glob = k_offset + ik
          ikpgr = ik - kp_range(1) + 1
-         kp => kpoint%kp_env(ikpgr)%kpoint_env
+         kp => kpoint%kp_env(ikpgr)
          CALL unfolding_unfolded_kspace(uf, xkp(1:3, ik), fqs)
          DO ispin = 1, nspins
             CALL unfolding_kp_weights(uf, kp, ispin, fqs, wmat, psub)

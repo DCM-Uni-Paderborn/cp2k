@@ -11,44 +11,46 @@
 !> \date 07.2023
 ! **************************************************************************************************
 MODULE post_scf_bandstructure_types
-   USE basis_set_types,                   ONLY: gto_basis_set_p_type
-   USE cp_cfm_types,                      ONLY: cp_cfm_release,&
-                                                cp_cfm_type
-   USE cp_dbcsr_api,                      ONLY: dbcsr_p_type,&
-                                                dbcsr_release
-   USE cp_dbcsr_operations,               ONLY: dbcsr_deallocate_matrix_set
-   USE cp_fm_struct,                      ONLY: cp_fm_struct_release,&
-                                                cp_fm_struct_type
-   USE cp_fm_types,                       ONLY: cp_fm_release,&
-                                                cp_fm_type
-   USE dbt_api,                           ONLY: dbt_destroy,&
-                                                dbt_type
-   USE gw_auto_ri_types,                  ONLY: auto_ri_release,&
-                                                auto_ri_type
-   USE gw_ri_rs_small_cell_full_kp_types, ONLY: gwkp_type
-   USE gw_utils_nevanlinna,               ONLY: gw_nevanlinna_env_type
-   USE hfx_types,                         ONLY: dealloc_containers,&
-                                                hfx_compression_type
-   USE input_constants,                   ONLY: G0W0,&
-                                                cohsex_off,&
-                                                gw_ac_nevanlinna,&
-                                                tensor_small_cell_full_kp
-   USE integral_library_types,            ONLY: coulomb_operator_type
-   USE kinds,                             ONLY: default_path_length,&
-                                                default_string_length,&
-                                                dp,&
-                                                int_4,&
-                                                int_8
-   USE kpoint_types,                      ONLY: kpoint_release,&
-                                                kpoint_type
-   USE message_passing,                   ONLY: mp_para_env_release,&
-                                                mp_para_env_type
-   USE physcon,                           ONLY: evolt
-   USE qs_tensors_types,                  ONLY: neighbor_list_3c_type
-   USE ri_rs_types,                       ONLY: ri_rs_env,&
-                                                ri_rs_release
-   USE time_frequency_grids,              ONLY: time_frequency_grid_release,&
-                                                time_frequency_grid_type
+   USE basis_set_types,                 ONLY: gto_basis_set_p_type
+   USE cp_blacs_env,                    ONLY: cp_blacs_env_release,&
+                                              cp_blacs_env_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_release,&
+                                              cp_cfm_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_p_type,&
+                                              dbcsr_release
+   USE cp_dbcsr_operations,             ONLY: dbcsr_deallocate_matrix_set
+   USE cp_fm_struct,                    ONLY: cp_fm_struct_release,&
+                                              cp_fm_struct_type
+   USE cp_fm_types,                     ONLY: cp_fm_release,&
+                                              cp_fm_type
+   USE dbt_api,                         ONLY: dbt_destroy,&
+                                              dbt_type
+   USE gw_auto_ri_types,                ONLY: auto_ri_release,&
+                                              auto_ri_type
+   USE gw_ri_rs_kp_types,               ONLY: gwkp_type
+   USE gw_utils_nevanlinna,             ONLY: gw_nevanlinna_env_type
+   USE hfx_types,                       ONLY: dealloc_containers,&
+                                              hfx_compression_type
+   USE input_constants,                 ONLY: G0W0,&
+                                              cohsex_off,&
+                                              gw_ac_nevanlinna,&
+                                              tensor_kp
+   USE integral_library_types,          ONLY: coulomb_operator_type
+   USE kinds,                           ONLY: default_path_length,&
+                                              default_string_length,&
+                                              dp,&
+                                              int_4,&
+                                              int_8
+   USE kpoint_types,                    ONLY: kpoint_release,&
+                                              kpoint_type
+   USE message_passing,                 ONLY: mp_para_env_release,&
+                                              mp_para_env_type
+   USE physcon,                         ONLY: evolt
+   USE qs_tensors_types,                ONLY: neighbor_list_3c_type
+   USE ri_rs_types,                     ONLY: ri_rs_env,&
+                                              ri_rs_release
+   USE time_frequency_grids,            ONLY: time_frequency_grid_release,&
+                                              time_frequency_grid_type
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -97,7 +99,6 @@ MODULE post_scf_bandstructure_types
                                                          do_gw_ri_rs = .FALSE., &
                                                          do_dos_pdos = .FALSE., &
                                                          do_floquet = .FALSE., &
-                                                         do_static_cohsex = .FALSE., &
                                                          do_spin_texture = .FALSE.
 
       ! various eigenvalues computed in GW code, some depend on k-points
@@ -172,12 +173,14 @@ MODULE post_scf_bandstructure_types
       INTEGER, DIMENSION(2)                        :: n_occ = -1, &
                                                       n_vir = -1
       INTEGER, DIMENSION(2)                        :: n_electron = -1
-      LOGICAL                                      :: do_smear = .FALSE.
-      INTEGER                                      :: smear_method = -1
-      REAL(KIND=dp)                                :: smear_width = 0.0_dp
+      ! electronic temperature k_B T (Hartree) of G, χ and the RPA energy: 0 for T = 0 (states below
+      ! or above the Fermi level), else the temperature of the Fermi-Dirac smearing of the SCF
+      REAL(KIND=dp)                                :: temperature = 0.0_dp
       REAL(KIND=dp)                                :: fixed_mag_mom = -1.0_dp
       REAL(KIND=dp)                                :: spin_degeneracy = -1.0_dp
       REAL(KIND=dp), DIMENSION(2)                  :: e_fermi = -1.0_dp
+      ! mid-gap energy of the alpha and beta levels together: centre of the SOC energy window
+      REAL(KIND=dp)                                :: e_mid_gap_alpha_beta = -1.0_dp
 
       ! kpoint mesh for chi, eps, W
       INTEGER, DIMENSION(:), POINTER               :: nkp_grid_DOS_input => NULL(), &
@@ -186,17 +189,9 @@ MODULE post_scf_bandstructure_types
                                                       nkp_grid_chi_eps_W_extra = -1
       INTEGER                                      :: nkp_chi_eps_W_orig = -1, &
                                                       nkp_chi_eps_W_orig_plus_extra = -1, &
-                                                      nkp_chi_eps_W_batch = -1, &
-                                                      num_chi_eps_W_batches = -1, &
                                                       size_lattice_sum_V = -1
       TYPE(kpoint_type), POINTER                   :: kpoints_chi_eps_W => NULL(), &
                                                       kpoints_DOS => NULL()
-      LOGICAL                                      :: approx_kp_extrapol = .FALSE.
-
-      REAL(KIND=dp)                                :: wkp_orig = -1.0_dp
-      REAL(KIND=dp), DIMENSION(:), ALLOCATABLE     :: wkp_s_p, &
-                                                      wkp_no_extra
-      INTEGER, DIMENSION(:), ALLOCATABLE           :: l_RI
       INTEGER                                      :: input_kp_bs_npoints = -1, &
                                                       input_kp_bs_n_sp_pts = -1, &
                                                       nkp_bs_and_DOS = -1, &
@@ -209,6 +204,9 @@ MODULE post_scf_bandstructure_types
                                                       nimages_scf = -1
       INTEGER, DIMENSION(3)                        :: periodic = -1
       LOGICAL                                      :: do_periodic = .FALSE.
+      ! periodic cell whose W is W(q = 0) plus the Γ-point head-and-wing correction: periodic
+      ! large-cell Γ-point GW and static COHSEX (RI-RS and tensor-based)
+      LOGICAL                                      :: gamma_point_W = .FALSE.
       REAL(KIND=dp), DIMENSION(3, 3)               :: hmat = -1.0_dp
 
       ! imaginary time and frequency grids
@@ -227,6 +225,9 @@ MODULE post_scf_bandstructure_types
                                                       regularization_minimax = -1.0_dp, &
                                                       stabilize_exp = -1.0_dp
 
+      ! RPA: energy range of the minimax grids stored in the input as WF_CORRELATION%E_GAP and E_RANGE
+      LOGICAL                                      :: minimax_energy_range_kept_in_input = .FALSE.
+
       ! analytic continuation of Σ^c(iω): Padé or Nevanlinna, with the parameters of the latter
       INTEGER                                      :: ac_method = gw_ac_nevanlinna
       TYPE(gw_nevanlinna_env_type)                 :: nevanlinna
@@ -240,9 +241,10 @@ MODULE post_scf_bandstructure_types
                                                       eps_eigval_mat_RI = -1.0_dp, &
                                                       input_regularization_RI = -1.0_dp, &
                                                       regularization_RI = -1.0_dp
-      ! metric_pinv: periodic Gamma-only RI-RS GW inverts the RI metric M(0) as a pseudo-inverse
-      ! with relative eigenvalue cut regularization_RI (no Tikhonov shift); see compute_Minv_Gamma
-      LOGICAL                                      :: metric_pinv = .FALSE.
+      ! metric_smooth_inverse: Γ-point W (gamma_point_W) and molecular RI-RS GW invert the RI metric
+      ! M(0) as the smooth regularized inverse with ε = regularization_RI (no Tikhonov shift); see
+      ! compute_Minv_Gamma
+      LOGICAL                                      :: metric_smooth_inverse = .FALSE.
 
       ! global full cfm_1d used in GW
       TYPE(cp_fm_type)                             :: fm_s_Gamma = cp_fm_type(), &
@@ -256,8 +258,6 @@ MODULE post_scf_bandstructure_types
                                                       fm_Minv_Gamma = cp_fm_type(), &
                                                       fm_chi_Gamma_freq = cp_fm_type(), &
                                                       fm_W_MIC_freq = cp_fm_type(), &
-                                                      fm_W_MIC_freq_1_extra = cp_fm_type(), &
-                                                      fm_W_MIC_freq_1_no_extra = cp_fm_type(), &
                                                       fm_W_MIC_freq_zero = cp_fm_type()
       TYPE(cp_cfm_type)                            :: cfm_work_mo = cp_cfm_type(), &
                                                       cfm_work_mo_2 = cp_cfm_type()
@@ -296,6 +296,7 @@ MODULE post_scf_bandstructure_types
       LOGICAL                                      :: auto_memory_per_proc = .FALSE.
       TYPE(mp_para_env_type), POINTER              :: para_env => NULL(), &
                                                       para_env_tensor => NULL()
+      TYPE(cp_blacs_env_type), POINTER             :: blacs_env_tensor => NULL()
       REAL(KIND=dp)                                :: occupation_3c_int = -1.0_dp, &
                                                       max_dist_AO_atoms = -1.0_dp, &
                                                       safety_factor_memory = -1.0_dp
@@ -401,7 +402,7 @@ MODULE post_scf_bandstructure_types
                                                       floquet_qe_file = "", &
                                                       floquet_bs_file = ""
 
-      ! quantities only needed for small cells and k-point sampling in DFT (tensor_small_cell_full_kp)
+      ! quantities only needed for small cells and k-point sampling in DFT (tensor_kp)
       INTEGER                                      :: nkp_scf_desymm = -1, &
                                                       nimages_3c = -1, &
                                                       nimages_scf_desymm = -1, &
@@ -414,7 +415,7 @@ MODULE post_scf_bandstructure_types
                                                       cell_to_index_Delta_R => NULL()
       REAL(KIND=dp)                                :: heuristic_filter_factor = -1.0_dp
 
-      ! tensor_small_cell_full_kp parallelization
+      ! tensor_kp parallelization
       INTEGER                                      :: n_tasks_Delta_R_local = -1
       INTEGER, DIMENSION(:), ALLOCATABLE           :: task_Delta_R
       INTEGER, DIMENSION(:, :), ALLOCATABLE        :: nblocks_3c
@@ -467,9 +468,6 @@ CONTAINS
       CALL safe_kpoints_release(bs_env%kpoints_DOS)
       CALL safe_kpoints_release(bs_env%kpoints_scf_desymm)
 
-      IF (ALLOCATED(bs_env%wkp_s_p)) DEALLOCATE (bs_env%wkp_s_p)
-      IF (ALLOCATED(bs_env%wkp_no_extra)) DEALLOCATE (bs_env%wkp_no_extra)
-      IF (ALLOCATED(bs_env%l_RI)) DEALLOCATE (bs_env%l_RI)
       IF (ALLOCATED(bs_env%xkp_special)) DEALLOCATE (bs_env%xkp_special)
       CALL time_frequency_grid_release(bs_env%time_frequency_grid)
       CALL time_frequency_grid_release(bs_env%time_frequency_grid_sigma)
@@ -534,8 +532,6 @@ CONTAINS
       CALL cp_fm_release(bs_env%fm_chi_Gamma_freq)
       CALL cp_fm_release(bs_env%fm_W_MIC_freq)
       CALL cp_fm_release(bs_env%fm_W_MIC_freq_zero)
-      CALL cp_fm_release(bs_env%fm_W_MIC_freq_1_extra)
-      CALL cp_fm_release(bs_env%fm_W_MIC_freq_1_no_extra)
       CALL cp_cfm_release(bs_env%cfm_work_mo)
       CALL cp_cfm_release(bs_env%cfm_work_mo_2)
 
@@ -555,6 +551,7 @@ CONTAINS
 
       CALL release_dbcsr_p_type(bs_env%mat_ao_ao_tensor)
       CALL release_dbcsr_p_type(bs_env%mat_RI_RI_tensor)
+      IF (ASSOCIATED(bs_env%blacs_env_tensor)) CALL cp_blacs_env_release(bs_env%blacs_env_tensor)
 
       CALL safe_cfm_destroy_1d(bs_env%cfm_s_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_ks_kp)

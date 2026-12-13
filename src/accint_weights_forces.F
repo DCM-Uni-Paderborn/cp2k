@@ -33,6 +33,7 @@ MODULE accint_weights_forces
                                               pw_env_type
    USE pw_grids,                        ONLY: pw_grid_compare
    USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy,&
                                               pw_multiply_with,&
                                               pw_scale,&
                                               pw_transfer,&
@@ -58,8 +59,8 @@ MODULE accint_weights_forces
                                               native_skala_gapw_composite_reference,&
                                               native_skala_uses_atom_composite_grid,&
                                               skala_gapw_representation,&
-                                              skala_gpw_weight_derivative,&
-                                              xc_section_uses_native_skala_grid
+                                              skala_gpw_weight_derivative
+   USE skala_model_selection,           ONLY: xc_section_uses_native_skala_grid
    USE virial_types,                    ONLY: virial_type
    USE xc,                              ONLY: xc_exc_pw_create,&
                                               xc_vxc_pw_create
@@ -180,7 +181,7 @@ CONTAINS
                CALL xc_pw_pool%create_pw(e_g_xc)
                CALL auxbas_pw_pool%create_pw(e_g_aux)
                CALL pw_transfer(e_rspace, e_g_xc)
-               CALL pw_transfer(e_g_xc, e_g_aux)
+               CALL pw_copy(e_g_xc, e_g_aux)
                CALL pw_transfer(e_g_aux, e_force_rspace)
                CALL auxbas_pw_pool%give_back_pw(e_g_aux)
                CALL xc_pw_pool%give_back_pw(e_g_xc)
@@ -517,7 +518,7 @@ CONTAINS
 
       CALL transfer_rs2pw(rs_rho, rhoc_r)
 
-      CALL pw_transfer(rhoc_r, rho_core)
+      CALL pw_copy(rhoc_r, rho_core)
 
       CALL auxbas_pw_pool%give_back_pw(rhoc_r)
 
@@ -711,7 +712,7 @@ CONTAINS
          CASE (0)
             IF (native_skala_grid) THEN
                CALL skala_gpw_weight_derivative(exc, rho_r, rho_g, tau_r, xc_section, weights, &
-                                                xc_pw_pool, particle_set, cell)
+                                                xc_pw_pool, particle_set, cell, skala_state=qs_env%skala)
             ELSE
                CALL xc_exc_pw_create(rho_r_xc, rho_g_xc, tau_r_xc, xc_section, weights, xc_pw_pool, exc)
             END IF
@@ -813,7 +814,7 @@ CONTAINS
       DO ispin = 1, nspins
          CALL pw_pool%create_pw(rho_g_out(ispin))
          CALL pw_pool%create_pw(rho_r_out(ispin))
-         CALL pw_transfer(rho_g_in(ispin), rho_g_out(ispin))
+         CALL pw_copy(rho_g_in(ispin), rho_g_out(ispin))
          CALL pw_transfer(rho_g_out(ispin), rho_r_out(ispin))
       END DO
 
@@ -848,7 +849,7 @@ CONTAINS
             CALL target_pw_pool%create_pw(rho_g_out(ispin))
             CALL target_pw_pool%create_pw(rho_r_out(ispin))
             CALL pw_transfer(rho_r_in(ispin), rho_g_in)
-            CALL pw_transfer(rho_g_in, rho_g_out(ispin))
+            CALL pw_copy(rho_g_in, rho_g_out(ispin))
             CALL pw_transfer(rho_g_out(ispin), rho_r_out(ispin))
             CALL source_pw_pool%give_back_pw(rho_g_in)
          END DO
@@ -859,7 +860,7 @@ CONTAINS
             CALL target_pw_pool%create_pw(rho_g_aux)
             CALL target_pw_pool%create_pw(rho_r_out(ispin))
             CALL pw_transfer(rho_r_in(ispin), rho_g_in)
-            CALL pw_transfer(rho_g_in, rho_g_aux)
+            CALL pw_copy(rho_g_in, rho_g_aux)
             CALL pw_transfer(rho_g_aux, rho_r_out(ispin))
             CALL source_pw_pool%give_back_pw(rho_g_in)
             CALL source_pw_pool%give_back_pw(rho_g_aux)
