@@ -38,6 +38,7 @@ MODULE mathlib
              jacobi, &
              diamat_all, &
              invmat, &
+             invcmat, &
              invmat_symm, &
              invert_matrix, &
              get_pseudo_inverse_svd, &
@@ -1407,14 +1408,14 @@ CONTAINS
       REAL(dp)                                           :: fn_val
 
       REAL(dp), PARAMETER :: dx0 = 1.461632144968362341262659542325721325e0_dp, p1(7) = [ &
-         .895385022981970e-02_dp, .477762828042627e+01_dp, .142441585084029e+03_dp, &
-         .118645200713425e+04_dp, .363351846806499e+04_dp, .413810161269013e+04_dp, &
-         .130560269827897e+04_dp], p2(4) = [-.212940445131011e+01_dp, -.701677227766759e+01_dp, &
-         -.448616543918019e+01_dp, -.648157123766197e+00_dp], piov4 = .785398163397448e0_dp, q1(6) &
-         = [.448452573429826e+02_dp, .520752771467162e+03_dp, .221000799247830e+04_dp, &
-         .364127349079381e+04_dp, .190831076596300e+04_dp, .691091682714533e-05_dp]
+                             .895385022981970e-02_dp, .477762828042627e+01_dp, .142441585084029e+03_dp, &
+                             .118645200713425e+04_dp, .363351846806499e+04_dp, .413810161269013e+04_dp, &
+                             .130560269827897e+04_dp], p2(4) = [-.212940445131011e+01_dp, -.701677227766759e+01_dp, &
+                                         -.448616543918019e+01_dp, -.648157123766197e+00_dp], piov4 = .785398163397448e0_dp, q1(6) &
+                             = [.448452573429826e+02_dp, .520752771467162e+03_dp, .221000799247830e+04_dp, &
+                                .364127349079381e+04_dp, .190831076596300e+04_dp, .691091682714533e-05_dp]
       REAL(dp), PARAMETER :: q2(4) = [.322703493791143e+02_dp, .892920700481861e+02_dp, &
-         .546117738103215e+02_dp, .777788548522962e+01_dp]
+                                      .546117738103215e+02_dp, .777788548522962e+01_dp]
 
       INTEGER                                            :: i, m, n, nq
       REAL(dp)                                           :: aug, den, sgn, upper, w, x, xmax1, xmx0, &
@@ -2096,6 +2097,39 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE dgemm_square_3
+! **************************************************************************************************
+!> \brief returns inverse of complex matrix using the lapack routines ZGETRF and ZGETRI, inplace
+!> \param a ...
+!> \param info ...
+! **************************************************************************************************
+   SUBROUTINE invcmat(a, info)
+      COMPLEX(KIND=dp), INTENT(INOUT)                    :: a(:, :)
+      INTEGER, INTENT(OUT)                               :: info
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'invcmat'
+
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: work(:)
+      INTEGER                                            :: handle, lwork, n
+      INTEGER, ALLOCATABLE                               :: ipiv(:)
+
+      CALL timeset(routineN, handle)
+
+      n = SIZE(a, 1)
+      lwork = 20*n
+      ALLOCATE (ipiv(n))
+      ALLOCATE (work(lwork))
+      ipiv = 0
+      work = 0._dp
+      info = 0
+      CALL zgetrf(n, n, a, n, ipiv, info)
+      IF (info == 0) THEN
+         CALL zgetri(n, a, n, ipiv, work, lwork, info)
+      END IF
+      DEALLOCATE (ipiv, work)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE invcmat
 
 ! **************************************************************************************************
 !> \brief Solve the generalized eigenvalue equation for complex matrices A*v = B*v*λ

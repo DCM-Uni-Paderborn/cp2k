@@ -26,9 +26,12 @@ MODULE qs_native_grid_interpolation
                                   native_grid_adjoint_max_bins_per_row = &
                                   native_grid_adjoint_max_tiles_per_direction**3
 
+   PUBLIC :: native_grid_lagrange_weights
    PUBLIC :: gather_native_grid_field, create_native_grid_interpolation_stencil
-   PUBLIC :: interpolate_native_grid_fields, interpolate_native_grid, interpolate_native_grid_gradient
-   PUBLIC :: build_native_grid_adjoint_bins, native_grid_adjoint_tile_bounds, add_native_grid_fields_adjoint_tile
+   PUBLIC :: interpolate_native_grid_fields, interpolate_native_grid, &
+             interpolate_native_grid_gradient
+   PUBLIC :: build_native_grid_adjoint_bins, native_grid_adjoint_tile_bounds, &
+             add_native_grid_fields_adjoint_tile
    PUBLIC :: interpolate_native_grid_batch, native_grid_batch_adjoint, native_grid_batch_response
 
    INTEGER, PARAMETER :: native_grid_batch_npts = native_grid_interp_npts + 1
@@ -646,7 +649,13 @@ CONTAINS
          relative(3), right(native_grid_interp_npts), right_derivative(native_grid_interp_npts), t
       TYPE(native_grid_interpolation_stencil_type)       :: native
 
-      smooth = .FALSE.
+      ! The periodic UPF interface uses the continuous stencil. Retain the native
+      ! stencil for callers that specify only the auxiliary-cell boundary rule.
+      smooth = .NOT. PRESENT(wrap_auxiliary_cell)
+      IF (.NOT. PRESENT(wrap_auxiliary_cell) .AND. .NOT. PRESENT(continuous)) THEN
+         CPASSERT(ASSOCIATED(cell))
+         CPASSERT(ALL(cell%perd == 1))
+      END IF
       IF (PRESENT(continuous)) smooth = continuous
       IF (PRESENT(derivative_weights)) derivative_weights = 0.0_dp
       IF (.NOT. smooth) THEN
@@ -720,7 +729,7 @@ CONTAINS
 !> \param points Local Cartesian points, indexed (axis,point), possibly empty.
 !> \param values Point descriptors, indexed (point,descriptor).
 !> \param wrap_auxiliary_cell Wrap all auxiliary-grid directions.
-!> \param continuous Use the C2 blend for moving atom-grid points. The default retains the native stencil.
+!> \param continuous Use the C2 blend for moving points. Without optional arguments the periodic C2 blend applies.
 ! **************************************************************************************************
    SUBROUTINE interpolate_native_grid_batch(fields, pw_grid, cell, points, values, wrap_auxiliary_cell, continuous)
       REAL(dp), INTENT(IN)                               :: fields(:, :, :, :)

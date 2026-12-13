@@ -51,6 +51,8 @@ list(
   atoms_input.F
   atom_types.F
   pseudopotentials/upf_types.F
+  pseudopotentials/paw_core_kinetic.F
+  pseudopotentials/paw_dataset.F
   pseudopotentials/paw_onecenter.F
   pseudopotentials/paw_types.F
   pseudopotentials/paw_xc.F
@@ -61,6 +63,7 @@ list(
   pseudopotentials/upf_radial_fields.F
   pseudopotentials/uspp_augmentation.F
   qs_upf_inverse.F
+  qs_upf_inverse_atom_grid.F
   qs_upf_inverse_augmentation.F
   qs_upf_inverse_core.F
   qs_upf_inverse_forces.F
@@ -69,7 +72,9 @@ list(
   qs_upf_inverse_kpoints.F
   qs_upf_inverse_paw.F
   qs_upf_inverse_scf.F
+  qs_upf_inverse_scf_xc.F
   qs_upf_inverse_types.F
+  qs_upf_inverse_xc.F
   qs_uspp_methods.F
   qs_uspp_types.F
   pseudopotentials/atom_upf.F
@@ -81,6 +86,8 @@ list(
   post_scf_bandstructure_methods.F
   soc_pseudopotential_methods.F
   soc_pseudopotential_utils.F
+  soc_spinor_output.F
+  soc_total_energy.F
   basis_set_output.F
   block_p_types.F
   bse_bs_env_link.F
@@ -250,24 +257,29 @@ list(
   grrm_utils.F
   gapw_1c_basis_set.F
   gw_ri_rs_chi_sigma_kernels.F
-  gw_ri_rs_small_cell_full_kp.F
-  gw_ri_rs_small_cell_full_kp_lattice.F
-  gw_ri_rs_small_cell_full_kp_q0_corr.F
-  gw_ri_rs_small_cell_full_kp_types.F
-  gw_ri_rs_small_cell_full_kp_utils.F
+  gw_ri_rs_kp.F
+  gw_ri_rs_kp_lattice.F
+  gw_ri_rs_kp_q0_corr.F
+  gw_ri_rs_kp_types.F
+  gw_ri_rs_kp_utils.F
   gw_auto_ri_generate_RI_basis.F
   gw_auto_ri_types.F
   gw_utils_compute_V_and_W.F
   gw_utils_dbcsr.F
   gw_utils_fm.F
   gw_utils_nevanlinna.F
+  gw_utils_static_cohsex.F
   gw.F
-  gw_tensor_large_cell_gamma.F
-  gw_tensor_large_cell_gamma_static_cohsex.F
-  gw_tensor_small_cell_full_kp.F
+  gw_tensor_gamma.F
+  gw_tensor_gamma_3c.F
+  gw_tensor_gamma_q0_corr.F
+  gw_tensor_gamma_static_cohsex.F
+  gw_tensor_kp.F
   gw_ri_rs_non_periodic.F
-  gw_ri_rs_large_cell_gamma.F
-  gw_ri_rs_large_cell_gamma_q0_corr.F
+  gw_ri_rs_gamma.F
+  gw_ri_rs_gamma_q0_corr.F
+  gw_ri_rs_gamma_q0_corr_kernels.F
+  gw_ri_rs_gamma_static_cohsex.F
   ri_rs_grid_from_file.F
   ri_rs_grid_initialization.F
   ri_rs_grid_optimization.F
@@ -297,6 +309,7 @@ list(
   hfx_derivatives.F
   hfx_energy_potential.F
   hfx_exx.F
+  hfx_four_center_kp.F
   hfx_helpers.F
   hfx_load_balance_methods.F
   hfx_pair_list_methods.F
@@ -346,7 +359,6 @@ list(
   input_cp2k_projection_rtp.F
   input_cp2k_properties_dft.F
   input_cp2k_pwdft.F
-  input_cp2k_qmmm.F
   input_cp2k_read.F
   input_cp2k_resp.F
   input_cp2k_restarts_util.F
@@ -386,8 +398,9 @@ list(
   kpoint_transitional.F
   kpoint_types.F
   kpoint_unfolding.F
+  kpoint_z_vector_solver.F
   kpsym.F
-  libgrpp_integrals.F
+  pseudopotentials/libgrpp_integrals.F
   libint_2c_3c.F
   coulomb_integral_interface.F
   libint_wrapper.F
@@ -512,27 +525,6 @@ list(
   pair_potential.F
   pair_potential_types.F
   pair_potential_util.F
-  pao_input.F
-  pao_io.F
-  pao_linpot_full.F
-  pao_linpot_rotinv.F
-  pao_main.F
-  pao_methods.F
-  pao_ml_descriptor.F
-  pao_ml.F
-  pao_ml_gaussprocess.F
-  pao_ml_neuralnet.F
-  pao_model.F
-  pao_optimizer.F
-  pao_param_exp.F
-  pao_param.F
-  pao_param_equi.F
-  pao_param_fock.F
-  pao_param_gth.F
-  pao_param_linpot.F
-  pao_param_methods.F
-  pao_potentials.F
-  pao_types.F
   particle_methods.F
   paw_proj_set_types.F
   pexsi_interface.F
@@ -549,32 +541,6 @@ list(
   preconditioner_makes.F
   preconditioner_solvers.F
   preconditioner_types.F
-  qmmm_create.F
-  qmmm_elpot.F
-  qmmm_ff_fist.F
-  qmmm_force.F
-  qmmm_gaussian_data.F
-  qmmm_gaussian_init.F
-  qmmm_gaussian_input.F
-  qmmm_gaussian_types.F
-  qmmm_gpw_energy.F
-  qmmm_gpw_forces.F
-  qmmm_image_charge.F
-  qmmm_init.F
-  qmmm_links_methods.F
-  qmmm_per_elpot.F
-  qmmm_pw_grid.F
-  qmmm_se_energy.F
-  qmmm_se_forces.F
-  qmmm_topology_util.F
-  qmmm_types.F
-  qmmm_types_low.F
-  qmmm_util.F
-  qmmmx_create.F
-  qmmmx_force.F
-  qmmmx_types.F
-  qmmmx_update.F
-  qmmmx_util.F
   qs_2nd_kernel_ao.F
   qs_active_space_fci.F
   qs_active_space_methods.F
@@ -854,6 +820,14 @@ list(
   qs_wannier90.F
   qs_wf_history_methods.F
   qs_wf_history_types.F
+  qs_wf_topology_curvature.F
+  qs_wf_topology_inversion.F
+  qs_wf_topology_phason_analysis.F
+  qs_wf_topology_snapshot.F
+  qs_wf_topology_state_io.F
+  qs_wf_topology_symmetry.F
+  qs_wf_topology_tqc.F
+  qs_wf_topology_wilson.F
   r12_fundamentals.F
   rel_control_types.F
   replica_methods.F
@@ -874,7 +848,9 @@ list(
   rpa_gw_static_cohsex.F
   rpa_im_time.F
   rpa_main.F
-  rpa_ri_rs.F
+  rpa_ri_rs_kp.F
+  rpa_ri_rs_kp_forces_stress.F
+  rpa_ri_rs_kp_forces_stress_utils.F
   rpa_sigma_functional.F
   rpa_rse.F
   rpa_im_time_force_types.F
@@ -935,23 +911,6 @@ list(
   time_frequency_grids.F
   tip_scan_methods.F
   tip_scan_types.F
-  topology_amber.F
-  topology_cif.F
-  topology_connectivity_util.F
-  topology_constraint_util.F
-  topology_coordinate_util.F
-  topology_cp2k.F
-  topology.F
-  topology_generate_util.F
-  topology_gromos.F
-  topology_input.F
-  topology_multiple_unit_cell.F
-  topology_pdb.F
-  topology_psf.F
-  topology_types.F
-  topology_util.F
-  topology_xtl.F
-  topology_xyz.F
   torch_api.F
   transport_env_types.F
   transport.F
@@ -962,14 +921,6 @@ list(
   voronoi_interface.F
   wannier90.F
   wannier90_nnkpts.F
-  topology_wilson.F
-  topology_state_io.F
-  topology_symmetry.F
-  topology_inversion.F
-  topology_tqc.F
-  topology_snapshot.F
-  topology_curvature.F
-  topology_phason_analysis.F
   wannier90_projections.F
   wannier_states.F
   wannier_states_types.F
@@ -994,7 +945,6 @@ list(
   aobasis/ai_angmom.F
   aobasis/ai_cartesian_operators.F
   aobasis/ai_contraction.F
-  aobasis/ai_contraction_sphi.F
   aobasis/ai_coulomb.F
   aobasis/ai_coulomb_test.F
   aobasis/ai_elec_field.F
@@ -1152,7 +1102,12 @@ list(
   emd/rt_bse_linearized.F
   emd/rt_bse_io.F
   emd/rt_bse_ri_rs.F
-  emd/rt_bse_types.F)
+  emd/rt_bse_types.F
+  emd/sbe.F
+  emd/sbe_io.F
+  emd/sbe_utils.F
+  emd/sbe_methods.F
+  emd/sbe_types.F)
 
 list(
   APPEND
@@ -1214,7 +1169,8 @@ list(
   minimax/minimax_exp_gw.F
   minimax/minimax_exp_k15.F
   minimax/minimax_exp_k53.F
-  minimax/minimax_rpa.F)
+  minimax/minimax_rpa.F
+  minimax/minimax_rpa_finite_temperature.F)
 
 list(
   APPEND
@@ -1332,6 +1288,31 @@ list(
 list(
   APPEND
   CP2K_SRCS_F
+  pao/pao_input.F
+  pao/pao_io.F
+  pao/pao_linpot_full.F
+  pao/pao_linpot_rotinv.F
+  pao/pao_main.F
+  pao/pao_methods.F
+  pao/pao_ml_descriptor.F
+  pao/pao_ml.F
+  pao/pao_ml_gaussprocess.F
+  pao/pao_ml_neuralnet.F
+  pao/pao_model.F
+  pao/pao_optimizer.F
+  pao/pao_param_exp.F
+  pao/pao_param.F
+  pao/pao_param_equi.F
+  pao/pao_param_fock.F
+  pao/pao_param_gth.F
+  pao/pao_param_linpot.F
+  pao/pao_param_methods.F
+  pao/pao_potentials.F
+  pao/pao_types.F)
+
+list(
+  APPEND
+  CP2K_SRCS_F
   pw/cp_linked_list_pw.F
   pw/cube_utils.F
   pw/dct.F
@@ -1373,6 +1354,37 @@ list(
   pw/realspace_grid_cube.F
   pw/realspace_grid_types.F
   pw/rs_methods.F)
+
+list(
+  APPEND
+  CP2K_SRCS_F
+  qmmm/input_cp2k_qmmm.F
+  qmmm/qmmm_create.F
+  qmmm/qmmm_elpot.F
+  qmmm/qmmm_ff_fist.F
+  qmmm/qmmm_force.F
+  qmmm/qmmm_gaussian_data.F
+  qmmm/qmmm_gaussian_init.F
+  qmmm/qmmm_gaussian_input.F
+  qmmm/qmmm_gaussian_types.F
+  qmmm/qmmm_gpw_energy.F
+  qmmm/qmmm_gpw_forces.F
+  qmmm/qmmm_image_charge.F
+  qmmm/qmmm_init.F
+  qmmm/qmmm_links_methods.F
+  qmmm/qmmm_per_elpot.F
+  qmmm/qmmm_pw_grid.F
+  qmmm/qmmm_se_energy.F
+  qmmm/qmmm_se_forces.F
+  qmmm/qmmm_topology_util.F
+  qmmm/qmmm_types.F
+  qmmm/qmmm_types_low.F
+  qmmm/qmmm_util.F
+  qmmm/qmmmx_create.F
+  qmmm/qmmmx_force.F
+  qmmm/qmmmx_types.F
+  qmmm/qmmmx_update.F
+  qmmm/qmmmx_util.F)
 
 list(
   APPEND
@@ -1490,11 +1502,35 @@ list(
 list(
   APPEND
   CP2K_SRCS_F
+  topology/topology_amber.F
+  topology/topology_cif.F
+  topology/topology_connectivity_util.F
+  topology/topology_constraint_util.F
+  topology/topology_coordinate_util.F
+  topology/topology_cp2k.F
+  topology/topology.F
+  topology/topology_generate_util.F
+  topology/topology_gromos.F
+  topology/topology_input.F
+  topology/topology_multiple_unit_cell.F
+  topology/topology_pdb.F
+  topology/topology_psf.F
+  topology/topology_types.F
+  topology/topology_util.F
+  topology/topology_xtl.F
+  topology/topology_xyz.F)
+
+list(
+  APPEND
+  CP2K_SRCS_F
   xc_adiabatic_methods.F
   xc_adiabatic_utils.F
   xc/cp_linked_list_xc_deriv.F
+  xc/skala_env_types.F
+  xc/skala_feature_keys.F
   xc/skala_gpw_features.F
   xc/skala_gpw_functional.F
+  xc/skala_model_selection.F
   xc/skala_periodic_partition.F
   xc/skala_torch_api.F
   xc_pot_saop.F
@@ -1627,15 +1663,6 @@ set(CP2K_GRID_SRCS_C
     grid/common/grid_basis_set.c
     grid/common/grid_library.c
     grid/common/grid_sphere_cache.c
-    grid/dgemm/grid_dgemm_coefficients.c
-    grid/dgemm/grid_dgemm_collocation_integration.c
-    grid/dgemm/grid_dgemm_collocate.c
-    grid/dgemm/grid_dgemm_context.c
-    grid/dgemm/grid_dgemm_integrate.c
-    grid/dgemm/grid_dgemm_prepare_pab.c
-    grid/dgemm/grid_dgemm_non_orthorombic_corrections.c
-    grid/dgemm/grid_dgemm_tensor_local.c
-    grid/dgemm/grid_dgemm_utils.c
     grid/grid_task_list.c
     grid/ref/grid_ref_collocate.c
     grid/ref/grid_ref_integrate.c
@@ -1684,15 +1711,12 @@ set(CP2K_PROGS_F
     fft/fft_api_unittest.F
     kpoint_smearing_unittest.F
     motion/cell_opt_utils_unittest.F
-    topology_wilson_unittest.F
+    qs_wf_topology_unittest.F
     kubo_unittest.F
     spectral_localizer_unittest.F
     quadratic_pseudospectrum_unittest.F
     pw/pw_unittest.F
-    topology_symmetry_unittest.F
-    topology_curvature_unittest.F
-    topology_snapshot_unittest.F
-    topology_phasons.F
+    qs_wf_topology_phasons.F
     kpsym_unittest.F
     qs_ot_minimizer_unittest.F
     optbas_frontier_orbitals_utils_unittest.F

@@ -37,7 +37,8 @@ MODULE rpa_gw
         dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, dbcsr_p_type, dbcsr_release, &
         dbcsr_release_p, dbcsr_scale, dbcsr_set, dbcsr_type, dbcsr_type_antisymmetric, &
         dbcsr_type_no_symmetry
-   USE cp_dbcsr_contrib,                ONLY: dbcsr_add_on_diag
+   USE cp_dbcsr_contrib,                ONLY: dbcsr_add_on_diag,&
+                                              dbcsr_scale_by_vector
    USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl
    USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
                                               copy_fm_to_dbcsr,&
@@ -115,7 +116,6 @@ MODULE rpa_gw
    USE pw_env_types,                    ONLY: pw_env_get,&
                                               pw_env_type
    USE pw_methods,                      ONLY: pw_axpy,&
-                                              pw_copy,&
                                               pw_scale,&
                                               pw_zero
    USE pw_pool_types,                   ONLY: pw_pool_type
@@ -1654,7 +1654,7 @@ CONTAINS
 
       nkp_self_energy = kpoints_Sigma%nkp
 
-      CALL get_mo_set(kpoints_Sigma%kp_env(1)%kpoint_env%mos(1), cmo_coeff=cmos)
+      CALL get_mo_set(kpoints_Sigma%kp_env(1)%mos(1), cmo_coeff=cmos)
 
       CALL create_cfm_double_row_col_size(cmos, cfm_mat_h_double)
       CALL create_cfm_double_row_col_size(cmos, cfm_mat_s_double)
@@ -1692,7 +1692,7 @@ CONTAINS
 
       DO ikp = 1, nkp_self_energy
 
-         CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(1), cmo_coeff=cmos)
+         CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%mos(1), cmo_coeff=cmos)
          CALL cp_cfm_to_cfm(cmos, cfm_mo_coeff)
 
          ! ispin = 1
@@ -2267,7 +2267,7 @@ CONTAINS
       END DO
 
       ALLOCATE (fm_work(nimg))
-      matrix_struct => kpoints_Sigma%kp_env(1)%kpoint_env%mos(1)%cmo_coeff%matrix_struct
+      matrix_struct => kpoints_Sigma%kp_env(1)%mos(1)%cmo_coeff%matrix_struct
       DO i_img = 1, nimg
          CALL cp_fm_create(fm_work(i_img), matrix_struct)
       END DO
@@ -2276,7 +2276,7 @@ CONTAINS
 
          ! occupation = weight factor for computing LDOS
          DO ikp = 1, nkp
-            CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(1), &
+            CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%mos(1), &
                             occupation_numbers=occupation)
 
             occupation(:) = 0.0_dp
@@ -2287,7 +2287,7 @@ CONTAINS
 
          END DO
 
-         CALL get_mo_set(kpoints_Sigma%kp_env(1)%kpoint_env%mos(1), &
+         CALL get_mo_set(kpoints_Sigma%kp_env(1)%mos(1), &
                          occupation_numbers=occupation)
 
          ! density matrices
@@ -2361,8 +2361,7 @@ CONTAINS
       CALL pw_scale(E_VBM_rspace, evolt)
       CALL pw_scale(E_CBM_rspace, evolt)
 
-      CALL pw_copy(E_CBM_rspace, E_gap_rspace)
-      CALL pw_axpy(E_VBM_rspace, E_gap_rspace, -1.0_dp)
+      CALL pw_axpy(E_gap_rspace, E_CBM_rspace, E_VBM_rspace, -1.0_dp)
 
       gw_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%WF_CORRELATION%RI_RPA%GW")
       CALL qs_subsys_get(subsys, particles=particles)
@@ -2749,11 +2748,12 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_berry_phase'
 
       INTEGER                                            :: col_index, handle, i_col_local, ikind, &
-                                                            ikp, nao_aux, ncol_local, nkind, nkp, &
-                                                            nmo_for_aux_bas
+                                                            ikp, nao_aux, ncol_local, ncol_total, &
+                                                            nkind, nkp, nmo_for_aux_bas
       INTEGER, DIMENSION(:), POINTER                     :: col_indices
       REAL(dp)                                           :: abs_kpoint, correct_kpoint(3), &
                                                             scale_kpoint
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: col_mask
       REAL(KIND=dp), DIMENSION(:), POINTER               :: evals_P, evals_P_sqrt_inv
       TYPE(cell_type), POINTER                           :: cell
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_aux_aux
@@ -2967,7 +2967,16 @@ CONTAINS
                              filter_eps=1.0E-15_dp)
 
          CALL dbcsr_multiply('N', 'N', 1.0_dp, mat_work_aux_orb, mat_mo_coeff_Gamma_all, 0.0_dp, mat_mo_coeff_aux_2, &
-                             last_column=nmo_for_aux_bas, filter_eps=1.0E-15_dp)
+                             filter_eps=1.0E-15_dp)
+         CALL dbcsr_get_info(mat_mo_coeff_aux_2, nfullcols_total=ncol_total)
+         IF (nmo_for_aux_bas < ncol_total) THEN
+            ALLOCATE (col_mask(ncol_total))
+            col_mask(:) = 0.0_dp
+            col_mask(1:MAX(0, nmo_for_aux_bas)) = 1.0_dp
+            CALL dbcsr_scale_by_vector(mat_mo_coeff_aux_2, col_mask, side='right')
+            CALL dbcsr_filter(mat_mo_coeff_aux_2, 1.0E-15_dp)
+            DEALLOCATE (col_mask)
+         END IF
 
          CALL dbcsr_multiply('N', 'N', 1.0_dp, matrix_s_aux_aux(1)%matrix, mat_mo_coeff_aux_2, 0.0_dp, mat_work_aux_orb, &
                              filter_eps=1.0E-15_dp)
@@ -3120,9 +3129,9 @@ CONTAINS
          ELSE
 
             ! get mo coeff at the ikp
-            CALL cp_fm_create(fm_mo_coeff_re, kpoints%kp_env(ikp)%kpoint_env%mos(1)%cmo_coeff%matrix_struct)
-            CALL cp_fm_create(fm_mo_coeff_im, kpoints%kp_env(ikp)%kpoint_env%mos(1)%cmo_coeff%matrix_struct)
-            CALL cp_cfm_to_fm(kpoints%kp_env(ikp)%kpoint_env%mos(1)%cmo_coeff, &
+            CALL cp_fm_create(fm_mo_coeff_re, kpoints%kp_env(ikp)%mos(1)%cmo_coeff%matrix_struct)
+            CALL cp_fm_create(fm_mo_coeff_im, kpoints%kp_env(ikp)%mos(1)%cmo_coeff%matrix_struct)
+            CALL cp_cfm_to_fm(kpoints%kp_env(ikp)%mos(1)%cmo_coeff, &
                               fm_mo_coeff_re, fm_mo_coeff_im)
             CALL copy_fm_to_dbcsr(fm_mo_coeff_re, mat_mo_coeff_re, keep_sparsity=.FALSE.)
             CALL copy_fm_to_dbcsr(fm_mo_coeff_im, mat_mo_coeff_im, keep_sparsity=.FALSE.)
@@ -4318,7 +4327,9 @@ CONTAINS
          vec_omega_fit_gw_sign(jquad) = ABS(vec_omega_fit_gw(jquad))*sign_occ_virt
       END DO
 
-      IF (do_gw_im_time) THEN
+      IF (PRESENT(e_fermi_ext)) THEN
+         e_fermi = e_fermi_ext
+      ELSE IF (do_gw_im_time) THEN
          ! for cubic-scaling GW, we have one Green's function for occ and virt states
          ! with the Fermi level in the middle of homo and lumo
          e_fermi = 0.5_dp*(Eigenval(homo) + Eigenval(homo + 1))
@@ -4331,8 +4342,6 @@ CONTAINS
             e_fermi = MINVAL(Eigenval(homo + 1:homo + gw_corr_lev_vir)) - fermi_level_offset
          END IF
       END IF
-
-      IF (PRESENT(e_fermi_ext)) e_fermi = e_fermi_ext
 
       n_level_gw_ref = n_level_gw + homo - gw_corr_lev_occ
 
@@ -6352,7 +6361,7 @@ CONTAINS
 
       nspins = dft_control%nspins
 
-      matrix_struct => kpoints_Sigma%kp_env(1)%kpoint_env%wmat(1, 1)%matrix_struct
+      matrix_struct => kpoints_Sigma%kp_env(1)%wmat(1, 1)%matrix_struct
 
       CALL cp_cfm_create(vxc, matrix_struct)
       CALL cp_cfm_create(cfm_mo_coeff, matrix_struct)
@@ -6371,7 +6380,7 @@ CONTAINS
 
          DO ispin = 1, nspins
 
-            ASSOCIATE (mo_set => kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(ispin))
+            ASSOCIATE (mo_set => kpoints_Sigma%kp_env(ikp)%mos(ispin))
             IF (kpoints_Sigma%use_real_wfn) THEN
                IF (ASSOCIATED(mo_set%mo_coeff)) THEN
                   CALL cp_fm_copy_general(mo_set%mo_coeff, fm_tmp_re, para_env)
@@ -6389,7 +6398,7 @@ CONTAINS
             END IF
             END ASSOCIATE
 
-            ASSOCIATE (wmat => kpoints_Sigma_no_xc%kp_env(ikp)%kpoint_env%wmat)
+            ASSOCIATE (wmat => kpoints_Sigma_no_xc%kp_env(ikp)%wmat)
             IF (ASSOCIATED(wmat(1, ispin)%matrix_struct)) THEN
                CALL cp_fm_copy_general(wmat(1, ispin), fm_tmp_re, para_env)
             ELSE
@@ -6470,18 +6479,18 @@ CONTAINS
       CALL get_atom_index_from_basis_function_index(qs_env, atom_from_bf, nao, "ORB")
 
       ! Use the AO layout for the operator; the auxiliary k-point solver supplies all nao MOs.
-      matrix_struct => kpoints_Sigma%kp_env(1)%kpoint_env%wmat(1, ispin)%matrix_struct
+      matrix_struct => kpoints_Sigma%kp_env(1)%wmat(1, ispin)%matrix_struct
       CALL cp_fm_create(fm_gamma, matrix_struct)
       ! The Gamma self-energy is real symmetric in exact arithmetic. Its general
       ! DBCSR storage allows tensor batches to accumulate both matrix orientations.
       CALL copy_dbcsr_to_fm(mat_self_energy_ao_ao, fm_gamma)
       CALL cp_cfm_create(cfm_self_energy, matrix_struct)
-      CALL cp_cfm_create(cfm_work, kpoints_Sigma%kp_env(1)%kpoint_env%mos(ispin)%cmo_coeff%matrix_struct)
+      CALL cp_cfm_create(cfm_work, kpoints_Sigma%kp_env(1)%mos(ispin)%cmo_coeff%matrix_struct)
 
       DO ikp = 1, nkp_self_energy
          CALL fm_gamma_to_kp(cfm_self_energy, fm_gamma, cell, particle_set, atom_from_bf, &
                              kpoints_Sigma%index_to_cell, kpoints_Sigma%xkp(:, ikp))
-         cfm_mo_coeff => kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(ispin)%cmo_coeff
+         cfm_mo_coeff => kpoints_Sigma%kp_env(ikp)%mos(ispin)%cmo_coeff
          CPASSERT(cfm_mo_coeff%matrix_struct%nrow_global == nao)
          CPASSERT(cfm_mo_coeff%matrix_struct%ncol_global == nao)
          CALL cfm_contract_ABA(cfm_mo_coeff, cfm_self_energy, workspace=cfm_work)
