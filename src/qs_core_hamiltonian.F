@@ -128,6 +128,9 @@ MODULE qs_core_hamiltonian
    USE qs_overlap,                      ONLY: build_overlap_matrix
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_core
+   USE qs_uspp_methods,                 ONLY: qs_uspp_init_ao_matrix
    USE virial_types,                    ONLY: virial_type
 #include "./base/base_uses.f90"
 
@@ -135,7 +138,7 @@ MODULE qs_core_hamiltonian
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_core_hamiltonian'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_core_hamiltonian'
 
    PUBLIC :: build_core_hamiltonian_matrix
    PUBLIC :: dump_info_core_hamiltonian, qs_matrix_h_allocate_imag_from_real
@@ -159,10 +162,8 @@ CONTAINS
 
       INTEGER                                            :: handle, ikind, img, iw, nder, nders, &
                                                             nimages, nkind
-      LOGICAL                                            :: dft_plus_u_atom, h_is_complex, norml1, &
-                                                            norml2, ofdft, &
-                                                            tensorial_plus_u_forces, use_arnoldi, &
-                                                            use_virial
+      LOGICAL :: dft_plus_u_atom, do_kpoints, h_is_complex, norml1, norml2, ofdft, &
+         tensorial_plus_u_forces, use_arnoldi, use_virial
       REAL(KIND=dp)                                      :: eps_filter, eps_fit
       REAL(KIND=dp), DIMENSION(2)                        :: condnum
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
@@ -196,7 +197,7 @@ CONTAINS
       CALL get_qs_env(qs_env=qs_env, dft_control=dft_control)
 
       NULLIFY (qs_kind_set)
-      CALL get_qs_env(qs_env=qs_env, qs_kind_set=qs_kind_set)
+      CALL get_qs_env(qs_env=qs_env, qs_kind_set=qs_kind_set, do_kpoints=do_kpoints)
 
       ! is this a orbital-free method calculation
       ofdft = dft_control%qs_control%ofgpw
@@ -235,7 +236,7 @@ CONTAINS
       END IF
 
       tensorial_plus_u_forces = .FALSE.
-      IF (dft_control%plus_u_method_id == plus_u_tensorial) THEN
+      IF (.NOT. do_kpoints .AND. dft_control%plus_u_method_id == plus_u_tensorial) THEN
          IF (ASSOCIATED(qs_kind_set)) THEN
             DO ikind = 1, SIZE(qs_kind_set)
                CALL get_qs_kind(qs_kind_set(ikind), &
@@ -266,6 +267,12 @@ CONTAINS
       !
       NULLIFY (ks_env)
       CALL get_qs_env(qs_env=qs_env, ks_env=ks_env)
+      IF (qs_upf_inverse_scf_active(ks_env)) THEN
+         CALL qs_upf_inverse_scf_core(ks_env)
+         CALL timestop(handle)
+         RETURN
+      END IF
+
       NULLIFY (matrix_s, matrix_t)
       CALL get_qs_env(qs_env=qs_env, kinetic_kp=matrix_t, matrix_s_kp=matrix_s)
       NULLIFY (sab_orb)
@@ -542,8 +549,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE qs_matrix_h_allocate(qs_env, template, is_complex)
       TYPE(qs_environment_type)                          :: qs_env
-      TYPE(dbcsr_type), INTENT(in)                       :: template
-      LOGICAL, INTENT(in)                                :: is_complex
+      TYPE(dbcsr_type), INTENT(IN)                       :: template
+      LOGICAL, INTENT(IN)                                :: is_complex
 
       CHARACTER(LEN=default_string_length)               :: headline
       INTEGER                                            :: img, nimages
@@ -568,6 +575,7 @@ CONTAINS
          ALLOCATE (matrix_h(1, img)%matrix)
          CALL dbcsr_create(matrix_h(1, img)%matrix, name=TRIM(headline), template=template)
          CALL cp_dbcsr_alloc_block_from_nbl(matrix_h(1, img)%matrix, sab_orb)
+         CALL qs_uspp_init_ao_matrix(ks_env, matrix_h(1, img)%matrix)
          CALL dbcsr_set(matrix_h(1, img)%matrix, 0.0_dp)
       END DO
       CALL set_ks_env(ks_env, matrix_h_kp=matrix_h)

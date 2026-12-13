@@ -19,6 +19,12 @@ As such, the following documentation applies to the current CP2K master branch a
 `2026.2` and newer.
 ```
 
+```{contents} Table of Contents
+---
+depth: 4
+---
+```
+
 ## Obtaining source code
 
 CP2K is available as a versioned release tarball or through the Git repository. The directory
@@ -131,25 +137,16 @@ The `-j {nprocs}` argument sets the number of parallel build jobs; it can be omi
 detection of all available CPUs on the current machine, or it can be specified to overwrite the
 default value. The `--preset` argument specifies a CMake preset, which will be explained below at
 [](#cmake-configuration-options); here, the `install_cp2k_toolchain.sh` option `--target-cpu=native`
-(default if omitted) will suggest an appropriate preset based on the compiler and architecture.
+(default if omitted) will suggest an appropriate preset based on the compiler and architecture, e.g.
+`native-gnu-arm64` on a Mac with Apple Silicon.
+
+`build_cp2k.sh` configures, builds, and installs CP2K with `tools/make_cp2k/build_cp2k.sh`, which
+requires [Ninja](https://ninja-build.org). The toolchain installs Ninja by default; a Ninja of the
+system can be used instead with the option `--with-ninja=system` of `install_cp2k_toolchain.sh`.
 
 Everything is under the `CP2K_ROOT` directory mentioned above by default: the CP2K build tree in
 `build/`, and the headers, modules, binary executables and a `cp2k_env` file in `install/`. Options
 are also available to make installed dependencies and program outside of the source tree.
-
-```{warning}
-For packages that depend on libtorch (NequIP/Allegro, DeePMD-kit, GauXC/Skala), the toolchain
-installs a prebuilt libtorch when `--with-libtorch=install` (or simply `--with-libtorch`) is used.
-That package is selected for a specific platform, and for a specific GPU and CUDA version, so it is
-highly recommended to provide your own matching libtorch instead: `--with-libtorch=system` searches
-for an existing libtorch in the system paths, while
-`--with-libtorch=<path-to-libtorch>` uses a libtorch that you installed or built yourself. Otherwise
-poor performance is expected and the calculation may even fail.
-
-This only applies to the toolchain-based build. The [Spack-based build via
-`make_cp2k.sh`](#spack-based-build-via-make_cp2ksh) installs a matching libtorch itself, so no
-manual libtorch installation is needed there.
-```
 
 ```shell
 ./install_cp2k_toolchain.sh --install-dir=/opt/cp2k/toolchain
@@ -179,6 +176,17 @@ The intended output is something like this, with the block of compiler options o
    [...]
 ```
 
+The script `install/bin/launch` alternatively runs a command within the CP2K environment without
+sourcing `cp2k_env` in the current shell, and the script `install/bin/run_tests` starts a regression
+test run, e.g.
+
+```shell
+/opt/cp2k/install/bin/launch cp2k.psmp -v
+/opt/cp2k/install/bin/launch run_tests
+```
+
+Further options for `tests/do_regtest.py` can be appended to `run_tests`, e.g. `run_tests --help`.
+
 #### Pros and Cons
 
 The toolchain-based build is suitable for cases where only the (near-)minimal essential dependencies
@@ -191,6 +199,22 @@ limited. If these features are needed, the Spack-based build as detailed in the 
 more recommended method. In fact, due to difficulties in extending the toolchain for increasingly
 sophisticated configurations involving nested dependencies, it _may_ be slimmed down or retired in
 favor of the modern, well-maintained Spack workflow in the future.
+
+```{warning}
+For packages that depend on libtorch (NequIP/Allegro, DeePMD-kit, GauXC/Skala), the toolchain
+installs a prebuilt libtorch when `--with-libtorch=install` (or simply `--with-libtorch`) is used.
+That package is selected for a specific platform, and for a specific GPU and CUDA version, so it is
+highly recommended to provide your own matching libtorch instead:
+
+- `--with-libtorch=system` searches for an existing libtorch in the system paths, while
+- `--with-libtorch=<path-to-libtorch>` uses a libtorch that you installed or built yourself.
+
+Otherwise poor performance is expected and the calculation may even fail.
+
+This only applies to the toolchain-based build. The [Spack-based build via
+`make_cp2k.sh`](#spack-based-build-via-make_cp2ksh) installs a matching libtorch itself, so no
+manual libtorch installation is needed there.
+```
 
 ### Spack-based build via `make_cp2k.sh`
 
@@ -273,8 +297,7 @@ Flags:
  --gpu_model           : Select GPU model (default: none)
  --install_path        : Define the CP2K installation path (default: ./install)
  -j                    : Maximum number of processes (CPU cores) used in parallel
-                         If the variable OMP_NUM_THREADS is set and the -j flag is not supplied, then
-                         the maximum number of processes is defined by OMP_NUM_THREADS
+                         (default: number of available CPU cores independent of OMP_NUM_THREADS)
  --mpi_mode            : Set preferred MPI mode (default: "mpich")
  --num_packages        : Maximum number of packages built by spack in parallel (default: 4)
  -opencl               : Enable the use of the Open Computing Language (OpenCL)
@@ -306,15 +329,15 @@ Packages: all | ace | cosma | deepmd | dftd4 | dlaf | elpa | gauxc | greenx | hd
           libgint | libint2 | libsmeagol | libtorch | libvdwxc | libxs | mimic | openpmd | pexsi | plumed |
           sirius | spfft | spglib | spla | tblite | trexio | vori 
 
-Features: cray_pm_accel_energy | cusolver_mp | dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | pw_gpu |
+Features: cray_pm_accel_energy | cusolver_mp | dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | fft_gpu |
           spla_gemm_offloading | unified_memory
 ```
 
 </details><br>
 
 ```{note}
-If the variable `OMP_NUM_THREADS` is set and the `-j` flag is not supplied, then the maximum number of processes
-is defined by `OMP_NUM_THREADS`
+If the `-j` flag is not supplied, then the maximum number of processes is given by the number of available CPU
+cores (e.g. limited by a container or a batch job), whereas the variable `OMP_NUM_THREADS` is ignored
 ```
 
 `make_cp2k.sh` creates and reuses a `spack/` directory under the `CP2K_ROOT`. It contains the local
@@ -323,6 +346,34 @@ scratch; `--build_deps` and `--build_deps_only` provide the same behavior from t
 
 By default, compiled packages are also stored in a local cache. This significantly accelerates later
 dependency builds; see `--use_cache` for the available cache backends.
+
+(native-build-on-macos)=
+
+#### Native build on macOS
+
+`make_cp2k.sh` also builds CP2K natively on macOS with Apple Silicon. Since `gcc` and `g++` of macOS
+are Apple Clang and the BSD tools of macOS are not GNU compatible, the GNU compilers and GNU tools
+have to be installed first, e.g. with [Homebrew](https://brew.sh):
+
+```shell
+brew install gcc make gpatch cmake gnu-sed
+```
+
+The commands `gcc`, `g++`, and `gfortran` have to refer to the GNU compilers of the same version.
+Homebrew installs `gfortran`, but only `gcc-<version>` and `g++-<version>`, thus create links named
+`gcc` and `g++` to these in a folder that precedes `/usr/bin` in the `PATH`, e.g.
+`/opt/homebrew/bin`. Likewise, prepend `/opt/homebrew/opt/gnu-sed/libexec/gnubin` to the `PATH` for
+GNU sed. `make_cp2k.sh` checks these prerequisites and prints a hint if one is missing.
+
+On macOS, the CMake preset `native-gnu-arm64` is used by default. LibTorch and the features
+requiring it (DeePMD-kit, GauXC) are disabled for the time being, because PyTorch cannot be built
+with GCC on macOS yet.
+
+MPICH selects the libfabric provider `sockets` by default on macOS, whose spinning progress threads
+slow down concurrent MPI runs drastically, e.g. during a regression test run. Therefore, the script
+`install/bin/launch` (and the file `cp2k_env` of a toolchain build with MPICH) sets
+`FI_PROVIDER=tcp`, unless `FI_PROVIDER` is already defined. Set `export FI_PROVIDER=tcp` also when
+running CP2K with MPICH on macOS in other ways.
 
 #### Build steps and configuration files
 

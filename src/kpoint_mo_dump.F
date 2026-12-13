@@ -69,7 +69,7 @@ MODULE kpoint_mo_dump
    INTEGER, PARAMETER, PUBLIC :: mokp_ao_gto_basis = 1, &
                                  mokp_ao_overlap_matrix = 2
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_mo_dump'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_mo_dump'
 
 CONTAINS
 
@@ -97,7 +97,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(section_vals_type), POINTER                   :: print_section
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'write_kpoint_mo_data'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'write_kpoint_mo_data'
       CHARACTER(LEN=6), PARAMETER                        :: angmom = "spdfgh"
 
       CHARACTER(LEN=2)                                   :: element_symbol
@@ -174,7 +174,7 @@ CONTAINS
 
       nmo = 0
       IF (SIZE(kpoints%kp_env) > 0) THEN
-         mos_kp => kpoints%kp_env(1)%kpoint_env%mos
+         mos_kp => kpoints%kp_env(1)%mos
          CALL get_mo_set(mo_set=mos_kp(1), nmo=nmo)
       END IF
       CALL para_env_inter_kp%max(nmo)
@@ -200,9 +200,9 @@ CONTAINS
       write_overlap = (ao_export_type == mokp_ao_overlap_matrix)
 
       ! Build format strings controlled by NDIGITS
-      WRITE (UNIT=fmtstr_sparse, FMT='("(2I6,1X,ES",I0,".",I0,")")') ndigits + 10, ndigits
-      WRITE (UNIT=fmtstr_vec, FMT='("(5ES",I0,".",I0,")")') ndigits + 10, ndigits
-      WRITE (UNIT=fmtstr_gto, FMT='("(2ES",I0,".",I0,")")') ndigits + 10, ndigits
+      WRITE (UNIT=fmtstr_sparse, FMT='("(2I6,1X,ES",I0,".",I0,"E3)")') ndigits + 10, ndigits
+      WRITE (UNIT=fmtstr_vec, FMT='("(5ES",I0,".",I0,"E3)")') ndigits + 10, ndigits
+      WRITE (UNIT=fmtstr_gto, FMT='("(2ES",I0,".",I0,"E3)")') ndigits + 10, ndigits
       thresh = 10.0_dp**(-ndigits)
 
       ! ================================================================
@@ -386,7 +386,7 @@ CONTAINS
 
             IF (ikp >= kp_range(1) .AND. ikp <= kp_range(2)) THEN
                ikp_loc = ikp - kp_range(1) + 1
-               kp => kpoints%kp_env(ikp_loc)%kpoint_env
+               kp => kpoints%kp_env(ikp_loc)
                mos_kp => kp%mos
 
                CALL get_mo_set(mos_kp(ispin), &

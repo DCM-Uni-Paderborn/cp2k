@@ -50,7 +50,7 @@ MODULE neb_utils
    USE geo_opt,                         ONLY: cp_geo_opt
    USE global_types,                    ONLY: global_environment_type
    USE input_constants,                 ONLY: &
-        band_diis_opt, do_b_neb, do_band_cartesian, do_ci_neb, do_d_neb, do_eb, do_it_neb, do_sm, &
+        band_md_opt, do_b_neb, do_band_cartesian, do_ci_neb, do_d_neb, do_eb, do_it_neb, do_sm, &
         pot_neb_fe, pot_neb_full, pot_neb_me
    USE input_cp2k_check,                ONLY: remove_restart_info
    USE input_cp2k_neb,                  ONLY: neb_li_bisect,&
@@ -86,7 +86,7 @@ MODULE neb_utils
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'neb_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'neb_utils'
    LOGICAL, PARAMETER, PRIVATE :: debug_this_module = .FALSE.
 
    PUBLIC :: build_replica_coords, &
@@ -154,7 +154,7 @@ CONTAINS
       TYPE(global_environment_type), POINTER             :: globenv
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'build_replica_coords'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_replica_coords'
 
       CHARACTER(LEN=default_path_length)                 :: filename
       INTEGER :: handle, i_rep, iatom, ic, input_nr_replica, interp_method, is, ivar, j, jtarg, k, &
@@ -428,8 +428,8 @@ CONTAINS
       END IF
       vels%wrk(:, 1) = 0.0_dp
       vels%wrk(:, neb_nr_replica) = 0.0_dp
-      ! If we perform a DIIS optimization we don't need velocities
-      IF (neb_env%opt_type == band_diis_opt) vels%wrk = 0.0_dp
+      ! Only the MD optimizer starts with velocities from the input or a thermal distribution.
+      IF (neb_env%opt_type /= band_md_opt) vels%wrk = 0.0_dp
       ! Compute distances between replicas and in case of Cartesian Coordinates
       ! Rotate the frames in order to minimize the RMSD
       DO j = 1, input_nr_replica - 1
@@ -488,7 +488,7 @@ CONTAINS
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       INTEGER, INTENT(IN)                                :: output_unit
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'neb_calc_energy_forces'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'neb_calc_energy_forces'
       CHARACTER(LEN=1), DIMENSION(3), PARAMETER          :: lab = ["X", "Y", "Z"]
 
       INTEGER                                            :: handle, i, ihist, ilocal, irep, j, &
@@ -668,7 +668,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: irep, n_rep_neb
       REAL(KIND=dp), DIMENSION(:, :), INTENT(OUT)        :: cvalues, Mmatrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'perform_replica_md'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'perform_replica_md'
 
       INTEGER                                            :: handle, handle2, ierr, j, n_el
       LOGICAL                                            :: explicit
@@ -743,7 +743,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: irep, n_rep_neb
       REAL(KIND=dp), DIMENSION(:, :), INTENT(OUT)        :: cvalues, Mmatrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'perform_replica_geo'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'perform_replica_geo'
 
       INTEGER                                            :: handle, handle2, ierr, j, n_el
       LOGICAL                                            :: explicit
@@ -823,7 +823,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: energies
       INTEGER, INTENT(IN)                                :: iw
 
-      REAL(KINd=dp)                                      :: distance0, distance1, distance2, DVmax, &
+      REAL(KIND=dp)                                      :: distance0, distance1, distance2, DVmax, &
                                                             Dvmin
 
       CPASSERT(ASSOCIATED(coords))

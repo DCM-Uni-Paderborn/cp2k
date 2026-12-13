@@ -21,6 +21,7 @@ MODULE qs_native_grid_cache
    TYPE native_grid_interpolation_stencil_type
       INTEGER :: relative_index(native_grid_interp_npts, 3) = 0
       REAL(dp) :: weight(native_grid_interp_npts, 3) = 0.0_dp
+      REAL(dp) :: derivative_weight(native_grid_interp_npts, 3) = 0.0_dp
       LOGICAL :: valid(native_grid_interp_npts, 3) = .FALSE.
       LOGICAL :: active = .FALSE.
    END TYPE native_grid_interpolation_stencil_type
@@ -41,7 +42,8 @@ MODULE qs_native_grid_cache
 
    PUBLIC :: native_grid_cache_type, native_grid_interpolation_stencil_type
    PUBLIC :: native_grid_interp_offset_min, native_grid_interp_offset_max, native_grid_interp_npts
-   PUBLIC :: prepare_native_grid_cache, release_native_grid_cache, fetch_native_grid_stencil, store_native_grid_stencil
+   PUBLIC :: prepare_native_grid_cache, release_native_grid_cache, fetch_native_grid_stencil, &
+             store_native_grid_stencil
 CONTAINS
 ! **************************************************************************************************
 !> \brief Prepare outside parallel regions. Cache a bounded prefix and compute the rest normally.

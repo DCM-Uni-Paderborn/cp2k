@@ -8,8 +8,7 @@
 MODULE tblite_exchange_fft
 #if defined(__TBLITE_GXTB_TRANSFORM)
    USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_is_finite
-   USE fft_lib, ONLY: fft_supports_arbitrary_lengths
-   USE fft_tools, ONLY: fft3d, fft_alloc, fft_dealloc, FWFFT, BWFFT
+   USE fft_tools, ONLY: fft3d, fft_allocate, fft_deallocate, FWFFT, BWFFT
    USE kinds, ONLY: dp
    USE kpoint_lattice_fft, ONLY: regular_kpoint_grid, lattice_fft_shape
    USE mathconstants, ONLY: gaussi, twopi, z_zero
@@ -54,7 +53,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: weights(:)
       LOGICAL, INTENT(IN), OPTIONAL                      :: force_direct
 
-      INTEGER                                            :: axis, cell, fft_mesh(3), k, nk
+      INTEGER                                            :: axis, cell, k, nk
       LOGICAL                                            :: direct, same
       REAL(KIND=dp)                                      :: offset(3), scaled, tolerance
 
@@ -92,13 +91,7 @@ CONTAINS
          END DO
       END IF
       IF (self%use_fft) THEN
-         fft_mesh = nmesh
-         ! The single-grid FFTSG transform needs at least three points on each axis.
-         ! Pad by a multiple of the original length to preserve the lattice phases.
-         IF (.NOT. fft_supports_arbitrary_lengths()) THEN
-            WHERE (nmesh < 3) fft_mesh = nmesh + 2
-         END IF
-         self%use_fft = lattice_fft_shape(fft_mesh, self%nfft, allow_arbitrary=.TRUE.)
+         self%use_fft = lattice_fft_shape(nmesh, self%nfft, allow_arbitrary=.TRUE.)
       END IF
       IF (direct) self%use_fft = .FALSE.
       IF (self%use_fft) THEN
@@ -110,8 +103,8 @@ CONTAINS
             END DO
             self%cell_phase(cell) = EXP(-gaussi*twopi*SUM(offset*REAL(cells(:, cell), dp)))
          END DO
-         CALL fft_alloc(self%fft_in, self%nfft)
-         CALL fft_alloc(self%fft_out, self%nfft)
+         CALL fft_allocate(self%fft_in, self%nfft)
+         CALL fft_allocate(self%fft_out, self%nfft)
       END IF
       self%ready = .TRUE.
    END SUBROUTINE prepare_exchange_transform
@@ -129,7 +122,7 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(IN) :: source(:, :)
       COMPLEX(KIND=dp), INTENT(OUT) :: target(:, :)
       INTEGER, INTENT(IN) :: operation
-      INTEGER :: i, k, cell, nk, stat
+      INTEGER :: i, k, cell, nk
       LOGICAL :: inverse, weighted
       COMPLEX(KIND=dp) :: factor
 
@@ -139,7 +132,6 @@ CONTAINS
       CPASSERT(operation >= 1 .AND. operation <= 4)
       inverse = operation == exchange_k_to_r .OR. operation == exchange_r_to_k_adjoint
       weighted = operation == exchange_k_to_r .OR. operation == exchange_k_to_r_adjoint
-      stat = 0
       IF (self%use_fft) THEN
          DO i = 1, SIZE(source, 1)
             self%fft_in = z_zero
@@ -150,8 +142,7 @@ CONTAINS
                   self%fft_in(self%grid_index(1, k), self%grid_index(2, k), self%grid_index(3, k)) = &
                      factor*source(i, k)
                END DO
-               CALL fft3d(FWFFT, self%nfft, self%fft_in, self%fft_out, status=stat)
-               IF (stat /= 0) EXIT
+               CALL fft3d(FWFFT, self%nfft, self%fft_in, self%fft_out)
                DO cell = 1, nk
                   TARGET(i, cell) = REAL(PRODUCT(self%nfft), dp)*self%cell_phase(cell)* &
                                     self%fft_out(self%cell_index(1, cell), self%cell_index(2, cell), self%cell_index(3, cell))
@@ -161,8 +152,7 @@ CONTAINS
                   self%fft_in(self%cell_index(1, cell), self%cell_index(2, cell), self%cell_index(3, cell)) = &
                      CONJG(self%cell_phase(cell))*source(i, cell)
                END DO
-               CALL fft3d(BWFFT, self%nfft, self%fft_in, self%fft_out, status=stat)
-               IF (stat /= 0) EXIT
+               CALL fft3d(BWFFT, self%nfft, self%fft_in, self%fft_out)
                DO k = 1, nk
                   factor = 1.0_dp
                   IF (weighted) factor = self%weights(k)
@@ -171,13 +161,9 @@ CONTAINS
                END DO
             END IF
          END DO
-         IF (stat == 0) THEN
-            self%fft_calls = self%fft_calls + 1
-            RETURN
-         END IF
-         self%use_fft = .FALSE.
+         self%fft_calls = self%fft_calls + 1
+         RETURN
       END IF
-      ! Whole-batch fallback replaces all partially computed outputs after a backend failure.
       TARGET = z_zero
       DO cell = 1, nk
          DO k = 1, nk
@@ -202,8 +188,8 @@ CONTAINS
    SUBROUTINE release_exchange_transform(self)
       TYPE(cp2k_exchange_transform_type), INTENT(INOUT)  :: self
 
-      IF (ASSOCIATED(self%fft_in)) CALL fft_dealloc(self%fft_in)
-      IF (ASSOCIATED(self%fft_out)) CALL fft_dealloc(self%fft_out)
+      IF (ASSOCIATED(self%fft_in)) CALL fft_deallocate(self%fft_in)
+      IF (ASSOCIATED(self%fft_out)) CALL fft_deallocate(self%fft_out)
       IF (ALLOCATED(self%points)) DEALLOCATE (self%points)
       IF (ALLOCATED(self%cells)) DEALLOCATE (self%cells)
       IF (ALLOCATED(self%weights)) DEALLOCATE (self%weights)

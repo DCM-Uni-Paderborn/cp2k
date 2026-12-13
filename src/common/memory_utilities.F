@@ -13,14 +13,15 @@
 ! **************************************************************************************************
 MODULE memory_utilities
 
-   USE kinds, ONLY: dp, int_8
+   USE kinds,                           ONLY: dp,&
+                                              int_8
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'memory_utilities'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'memory_utilities'
 
    PUBLIC :: reallocate
 

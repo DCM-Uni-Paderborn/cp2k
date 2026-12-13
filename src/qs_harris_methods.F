@@ -69,7 +69,7 @@ MODULE qs_harris_methods
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_harris_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_harris_methods'
 
    PUBLIC :: harris_direct_density_matrix_energy, harris_energy_correction, &
              harris_relative_entropy_reconstruction
@@ -357,8 +357,7 @@ CONTAINS
 
       IF (debug_forces) fodeb(1:3) = force(1)%rho_elec(1:3, 1)
       DO ispin = 1, nspins
-         CALL pw_copy(harris_env%vh_rspace, vhxc_rspace)
-         CALL pw_axpy(harris_env%vxc_rspace(ispin), vhxc_rspace)
+         CALL pw_axpy(vhxc_rspace, harris_env%vh_rspace, harris_env%vxc_rspace(ispin))
          CALL integrate_v_rspace(v_rspace=vhxc_rspace, &
                                  hmat=scrm, pmat=rhoh_ao(ispin), &
                                  qs_env=qs_env, calculate_forces=.TRUE.)

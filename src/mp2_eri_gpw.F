@@ -75,11 +75,11 @@ MODULE mp2_eri_gpw
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'mp2_eri_gpw'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'mp2_eri_gpw'
 
-   PUBLIC :: mp2_eri_2c_integrate_gpw, mp2_eri_3c_integrate_gpw, calc_potential_gpw, cleanup_gpw, prepare_gpw, &
-             integrate_potential_forces_2c, integrate_potential_forces_3c_1c, integrate_potential_forces_3c_2c, &
-             virial_gpw_potential
+   PUBLIC :: mp2_eri_2c_integrate_gpw, mp2_eri_3c_integrate_gpw, calc_potential_gpw, cleanup_gpw, &
+             prepare_gpw, integrate_potential_forces_2c, integrate_potential_forces_3c_1c, &
+             integrate_potential_forces_3c_2c, virial_gpw_potential
 
 CONTAINS
 
@@ -735,8 +735,7 @@ CONTAINS
       DO alpha = 1, 3
          comp = 0
          comp(alpha) = 1
-         CALL pw_copy(pot_g, rho_g)
-         CALL pw_derive(rho_g, comp)
+         CALL pw_derive(rho_g, pot_g, comp)
          CALL factor_virial_gpw(rho_g, potential_parameter)
          h_stress(alpha, alpha) = h_stress(alpha, alpha) - e_hartree/REAL(para_env_sub%num_pe, dp)
          DO beta = alpha, 3

@@ -13,170 +13,172 @@
 !>      05.2009
 ! **************************************************************************************************
 MODULE qs_scf_diagonalization
-   USE cp_array_utils,                  ONLY: cp_1d_r_p_type
-   USE cp_blacs_env,                    ONLY: cp_blacs_env_type
-   USE cp_cfm_basic_linalg,             ONLY: cp_cfm_column_scale,&
-                                              cp_cfm_scale_and_add,&
-                                              cp_cfm_scale_and_add_fm,&
-                                              cp_cfm_transpose,&
-                                              cp_cfm_triangular_multiply
-   USE cp_cfm_cholesky,                 ONLY: cp_cfm_cholesky_decompose
-   USE cp_cfm_diag,                     ONLY: cp_cfm_diag_workspace_type,&
-                                              cp_cfm_geeig,&
-                                              cp_cfm_geeig_canon,&
-                                              cp_cfm_geeig_canon_local,&
-                                              cp_cfm_geeig_local,&
-                                              cp_cfm_heevd,&
-                                              cp_cfm_local_workspace_prepare
-   USE cp_cfm_types,                    ONLY: cp_cfm_create,&
-                                              cp_cfm_release,&
-                                              cp_cfm_set_all,&
-                                              cp_cfm_to_cfm,&
-                                              cp_cfm_to_fm,&
-                                              cp_cfm_type,&
-                                              cp_fm_to_cfm
-   USE cp_control_types,                ONLY: dft_control_type,&
-                                              hairy_probes_type
-   USE cp_dbcsr_api,                    ONLY: dbcsr_copy,&
-                                              dbcsr_create,&
-                                              dbcsr_init_p,&
-                                              dbcsr_p_type,&
-                                              dbcsr_release_p,&
-                                              dbcsr_set,&
-                                              dbcsr_type,&
-                                              dbcsr_type_symmetric
-   USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl
-   USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
-                                              copy_fm_to_dbcsr,&
-                                              cp_dbcsr_sm_fm_multiply,&
-                                              dbcsr_allocate_matrix_set
-   USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale,&
-                                              cp_fm_scale_and_add,&
-                                              cp_fm_symm,&
-                                              cp_fm_uplo_to_full
-   USE cp_fm_cholesky,                  ONLY: cp_fm_cholesky_reduce,&
-                                              cp_fm_cholesky_restore
-   USE cp_fm_diag,                      ONLY: choose_eigv_solver,&
-                                              cp_fm_geeig,&
-                                              cp_fm_geeig_canon,&
-                                              diag_check_requested,&
-                                              diag_lib_explicit,&
-                                              direct_generalized_diagonalization
-   USE cp_fm_pool_types,                ONLY: cp_fm_pool_type,&
-                                              fm_pool_create_fm,&
-                                              fm_pool_get_el_struct,&
-                                              fm_pool_give_back_fm
-   USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
-                                              cp_fm_struct_release,&
-                                              cp_fm_struct_type
-   USE cp_fm_types,                     ONLY: cp_fm_add_to_element,&
-                                              cp_fm_create,&
-                                              cp_fm_get_info,&
-                                              cp_fm_release,&
-                                              cp_fm_to_fm,&
-                                              cp_fm_type
-   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
-                                              cp_logger_get_default_unit_nr,&
-                                              cp_logger_type
-   USE cp_output_handling,              ONLY: cp_print_key_finished_output,&
-                                              cp_print_key_unit_nr,&
-                                              debug_print_level
-   USE dft_plus_u,                      ONLY: lowdin_kp_apply
-   USE ieee_arithmetic,                 ONLY: ieee_is_finite
-   USE input_constants,                 ONLY: &
-        cholesky_dbcsr, cholesky_inverse, cholesky_off, cholesky_reduce, cholesky_restore, &
-        core_guess, diag_update_method_adiis, general_roks, gxtb, high_spin_roks, ot_precond_full_all, &
-        ot_precond_full_kinetic, ot_precond_full_single_inverse, ot_precond_none, &
-        ot_precond_s_inverse, restart_guess
-   USE input_section_types,             ONLY: section_vals_get_subs_vals,&
-                                              section_vals_type
-   USE kinds,                           ONLY: dp,&
-                                              int_8
-   USE kpoint_methods,                  ONLY: kpoint_density_matrices,&
-                                              kpoint_density_transform,&
-                                              kpoint_set_mo_occupation
-   USE kpoint_types,                    ONLY: get_kpoint_info,&
-                                              kpoint_env_type,&
-                                              kpoint_type
-   USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
-                                              local_gemm_ctxt_type
-   USE machine,                         ONLY: m_flush,&
-                                              m_walltime
-   USE mathconstants,                   ONLY: z_one,&
-                                              z_zero
-   USE message_passing,                 ONLY: mp_para_env_type
-   USE parallel_gemm_api,               ONLY: parallel_gemm
-   USE preconditioner,                  ONLY: dbcsr_pair_to_cfm,&
-                                              make_preconditioner_complex_full_kinetic,&
-                                              make_preconditioner_complex_full_s_inverse,&
-                                              prepare_preconditioner,&
-                                              restart_preconditioner
-   USE preconditioner_makes,            ONLY: make_complex_full_all,&
-                                              make_complex_full_single_inverse
-   USE preconditioner_types,            ONLY: destroy_preconditioner,&
-                                              init_preconditioner
-   USE qs_density_matrices,             ONLY: calculate_density_matrix
-   USE qs_density_mixing_types,         ONLY: direct_mixing_nr,&
-                                              gspace_mixing_nr
-   USE qs_diis,                         ONLY: qs_diis_b_calc_err_kp,&
-                                              qs_diis_b_check_i_alloc_kp,&
-                                              qs_diis_b_clear,&
-                                              qs_diis_b_clear_kp,&
-                                              qs_diis_b_info_kp,&
-                                              qs_diis_b_step,&
-                                              qs_diis_b_step_kp
-   USE qs_energy_types,                 ONLY: qs_energy_type
-   USE qs_environment_types,            ONLY: get_qs_env,&
-                                              qs_environment_type
-   USE qs_gspace_mixing,                ONLY: gspace_mixing
-   USE qs_kpoint_operators,             ONLY: &
-        kpoint_operator_batch_size, kpoint_operator_context_create, &
-        kpoint_operator_context_release, kpoint_operator_context_type, kpoint_operator_evaluate, &
-        kpoint_operator_evaluate_batch, kpoint_operator_finish, kpoint_operator_get, &
-        kpoint_operator_get_local, kpoint_operator_prepare, kpoint_operator_start, &
-        kpoint_operator_store, kpoint_slot_ks, kpoint_slot_s, kpoint_slot_t, kpoint_spin_free
-   USE qs_ks_methods,                   ONLY: qs_ks_update_qs_env
-   USE qs_ks_types,                     ONLY: qs_ks_did_change,&
-                                              qs_ks_env_type
-   USE qs_matrix_pools,                 ONLY: mpools_get,&
-                                              qs_matrix_pools_type
-   USE qs_mixing_utils,                 ONLY: charge_mixing_init,&
-                                              mixing_allocate,&
-                                              mixing_init,&
-                                              self_consistency_check
-   USE qs_mo_methods,                   ONLY: calculate_subspace_eigenvalues
-   USE qs_mo_occupation,                ONLY: set_mo_occupation
-   USE qs_mo_types,                     ONLY: get_mo_set,&
-                                              mo_set_type
-   USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
-   USE qs_ot_eigensolver,               ONLY: ot_eigensolver,&
-                                              ot_eigensolver_complex
-   USE qs_rho_atom_types,               ONLY: rho_atom_type
-   USE qs_rho_methods,                  ONLY: qs_rho_update_rho
-   USE qs_rho_types,                    ONLY: qs_rho_get,&
-                                              qs_rho_type
-   USE qs_scf_block_davidson,           ONLY: generate_extended_space,&
-                                              generate_extended_space_c,&
-                                              generate_extended_space_sparse
-   USE qs_scf_lanczos,                  ONLY: lanczos_refinement,&
-                                              lanczos_refinement_2v
-   USE qs_scf_lanczos_c,                ONLY: lanczos_channel_begin,&
-                                              lanczos_channel_end,&
-                                              lanczos_sweep_suffix,&
-                                              lanczos_workspace_create,&
-                                              lanczos_workspace_release,&
-                                              lanczos_workspace_type
+   USE cp_array_utils, ONLY: cp_1d_r_p_type
+   USE cp_blacs_env, ONLY: cp_blacs_env_type
+   USE cp_cfm_basic_linalg, ONLY: cp_cfm_column_scale, &
+                                  cp_cfm_scale_and_add, &
+                                  cp_cfm_scale_and_add_fm, &
+                                  cp_cfm_transpose, &
+                                  cp_cfm_triangular_multiply
+   USE cp_cfm_cholesky, ONLY: cp_cfm_cholesky_decompose
+   USE cp_cfm_diag, ONLY: cp_cfm_diag_workspace_type, &
+                          cp_cfm_geeig, &
+                          cp_cfm_geeig_canon, &
+                          cp_cfm_geeig_canon_local, &
+                          cp_cfm_geeig_local, &
+                          cp_cfm_heevd, &
+                          cp_cfm_local_workspace_prepare
+   USE cp_cfm_types, ONLY: cp_cfm_create, &
+                           cp_cfm_release, &
+                           cp_cfm_set_all, &
+                           cp_cfm_to_cfm, &
+                           cp_cfm_to_fm, &
+                           cp_cfm_type, &
+                           cp_fm_to_cfm
+   USE cp_control_types, ONLY: dft_control_type, &
+                               hairy_probes_type
+   USE cp_dbcsr_api, ONLY: dbcsr_copy, &
+                           dbcsr_create, &
+                           dbcsr_init_p, &
+                           dbcsr_p_type, &
+                           dbcsr_release_p, &
+                           dbcsr_set, &
+                           dbcsr_type, &
+                           dbcsr_type_symmetric
+   USE cp_dbcsr_cp2k_link, ONLY: cp_dbcsr_alloc_block_from_nbl
+   USE cp_dbcsr_operations, ONLY: copy_dbcsr_to_fm, &
+                                  copy_fm_to_dbcsr, &
+                                  cp_dbcsr_sm_fm_multiply, &
+                                  dbcsr_allocate_matrix_set
+   USE cp_fm_basic_linalg, ONLY: cp_fm_column_scale, &
+                                 cp_fm_scale_and_add, &
+                                 cp_fm_symm, &
+                                 cp_fm_uplo_to_full
+   USE cp_fm_cholesky, ONLY: cp_fm_cholesky_reduce, &
+                             cp_fm_cholesky_restore
+   USE cp_fm_diag, ONLY: FM_DIAG_LOCAL, &
+                         FM_DIAG_REDUCED, &
+                         choose_eigv_solver, &
+                         cp_fm_geeig, &
+                         cp_fm_geeig_canon, &
+                         generalized_backend, &
+                         local_kpoint_workers_allowed
+   USE cp_fm_pool_types, ONLY: cp_fm_pool_type, &
+                               fm_pool_create_fm, &
+                               fm_pool_get_el_struct, &
+                               fm_pool_give_back_fm
+   USE cp_fm_struct, ONLY: cp_fm_struct_create, &
+                           cp_fm_struct_release, &
+                           cp_fm_struct_type
+   USE cp_fm_types, ONLY: cp_fm_add_to_element, &
+                          cp_fm_create, &
+                          cp_fm_get_info, &
+                          cp_fm_release, &
+                          cp_fm_to_fm, &
+                          cp_fm_type
+   USE cp_log_handling, ONLY: cp_get_default_logger, &
+                              cp_logger_get_default_unit_nr, &
+                              cp_logger_type
+   USE cp_output_handling, ONLY: cp_print_key_finished_output, &
+                                 cp_print_key_unit_nr, &
+                                 debug_print_level
+   USE dft_plus_u, ONLY: plus_u_kp_apply
+   USE ieee_arithmetic, ONLY: ieee_is_finite
+   USE input_constants, ONLY: &
+      cholesky_dbcsr, cholesky_inverse, cholesky_off, cholesky_reduce, cholesky_restore, &
+      core_guess, diag_update_method_adiis, general_roks, gxtb, high_spin_roks, ot_precond_full_all, &
+      ot_precond_full_kinetic, ot_precond_full_single_inverse, ot_precond_none, &
+      ot_precond_s_inverse, restart_guess
+   USE input_section_types, ONLY: section_vals_get_subs_vals, &
+                                  section_vals_type
+   USE kinds, ONLY: dp, &
+                    int_8
+   USE kpoint_methods, ONLY: kpoint_density_matrices, &
+                             kpoint_density_transform, &
+                             kpoint_set_mo_occupation
+   USE kpoint_types, ONLY: get_kpoint_info, &
+                           kpoint_env_type, &
+                           kpoint_type
+   USE local_gemm_api, ONLY: LOCAL_GEMM_PU_GPU, &
+                             local_gemm_ctxt_type
+   USE machine, ONLY: m_flush, &
+                      m_walltime
+   USE mathconstants, ONLY: z_one, &
+                            z_zero
+   USE message_passing, ONLY: mp_para_env_type
+   USE parallel_gemm_api, ONLY: parallel_gemm
+   USE preconditioner, ONLY: dbcsr_pair_to_cfm, &
+                             make_preconditioner_complex_full_kinetic, &
+                             make_preconditioner_complex_full_s_inverse, &
+                             prepare_preconditioner, &
+                             restart_preconditioner
+   USE preconditioner_makes, ONLY: make_complex_full_all, &
+                                   make_complex_full_single_inverse
+   USE preconditioner_types, ONLY: destroy_preconditioner, &
+                                   init_preconditioner
+   USE qs_density_matrices, ONLY: calculate_density_matrix
+   USE qs_density_mixing_types, ONLY: direct_mixing_nr, &
+                                      gspace_mixing_nr
+   USE qs_diis, ONLY: qs_diis_b_calc_err_kp, &
+                      qs_diis_b_check_i_alloc_kp, &
+                      qs_diis_b_clear, &
+                      qs_diis_b_clear_kp, &
+                      qs_diis_b_info_kp, &
+                      qs_diis_b_step, &
+                      qs_diis_b_step_kp
+   USE qs_energy_types, ONLY: qs_energy_type
+   USE qs_environment_types, ONLY: get_qs_env, &
+                                   qs_environment_type
+   USE qs_gspace_mixing, ONLY: gspace_mixing
+   USE qs_kpoint_density_state, ONLY: kpoint_density_state_capture
+   USE qs_kpoint_operators, ONLY: &
+      kpoint_operator_batch_size, kpoint_operator_context_create, &
+      kpoint_operator_context_release, kpoint_operator_context_type, kpoint_operator_evaluate, &
+      kpoint_operator_evaluate_batch, kpoint_operator_finish, kpoint_operator_get, &
+      kpoint_operator_get_local, kpoint_operator_prepare, kpoint_operator_start, &
+      kpoint_operator_store, kpoint_slot_ks, kpoint_slot_s, kpoint_slot_t, kpoint_spin_free
+   USE qs_ks_methods, ONLY: qs_ks_update_qs_env
+   USE qs_ks_types, ONLY: qs_ks_did_change, &
+                          qs_ks_env_type
+   USE qs_matrix_pools, ONLY: mpools_get, &
+                              qs_matrix_pools_type
+   USE qs_mixing_utils, ONLY: charge_mixing_init, &
+                              mixing_allocate, &
+                              mixing_init, &
+                              self_consistency_check
+   USE qs_mo_methods, ONLY: calculate_subspace_eigenvalues
+   USE qs_mo_occupation, ONLY: set_mo_occupation
+   USE qs_mo_types, ONLY: get_mo_set, &
+                          mo_set_type
+   USE qs_neighbor_list_types, ONLY: neighbor_list_set_p_type
+   USE qs_ot_eigensolver, ONLY: ot_eigensolver, &
+                                ot_eigensolver_complex
+   USE qs_rho_atom_types, ONLY: rho_atom_type
+   USE qs_rho_methods, ONLY: qs_rho_update_rho
+   USE qs_rho_types, ONLY: qs_rho_get, &
+                           qs_rho_type
+   USE qs_scf_block_davidson, ONLY: generate_extended_space, &
+                                    generate_extended_space_c, &
+                                    generate_extended_space_sparse
+   USE qs_scf_lanczos, ONLY: lanczos_refinement, &
+                             lanczos_refinement_2v
+   USE qs_scf_lanczos_c, ONLY: lanczos_channel_begin, &
+                               lanczos_channel_end, &
+                               lanczos_sweep_suffix, &
+                               lanczos_workspace_create, &
+                               lanczos_workspace_release, &
+                               lanczos_workspace_type
    USE qs_scf_methods, ONLY: &
       combine_ks_matrices, &
       eigensolver, &
       eigensolver_dbcsr, &
-      eigensolver_generalized, &
       eigensolver_simple, &
       eigensolver_symm, &
       scf_env_density_mixing
    USE qs_scf_types, ONLY: &
       qs_scf_env_type, &
       subspace_env_type
+   USE qs_uspp_methods, ONLY: qs_uspp_init_ao_matrix
    USE scf_control_types, ONLY: &
       scf_control_type
 #if defined(__TBLITE_GXTB)
@@ -196,7 +198,7 @@ MODULE qs_scf_diagonalization
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_scf_diagonalization'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_scf_diagonalization'
 
    ! occupation below this weight sits beyond the thermal smearing tail
    ! and converges at the relaxed empty threshold. The Davidson k-point
@@ -210,11 +212,10 @@ MODULE qs_scf_diagonalization
       TYPE(local_gemm_ctxt_type) :: gemm_ctx
    END TYPE kp_diag_workspace_type
 
-   PUBLIC :: do_general_diag, do_general_diag_kp, do_roks_diag, &
-             do_special_diag, do_ot_diag, do_ot_diag_kp, do_block_davidson_diag, &
-             do_block_davidson_diag_kp, &
-             do_block_krylov_diag, do_block_krylov_diag_kp, do_scf_diag_subspace, diag_subspace_allocate, &
-             general_eigenproblem, diag_kp_smat, diag_kp_basic
+   PUBLIC :: do_general_diag, do_general_diag_kp, do_roks_diag, do_special_diag, do_ot_diag, &
+             do_ot_diag_kp, do_block_davidson_diag, do_block_davidson_diag_kp, &
+             do_block_krylov_diag, do_block_krylov_diag_kp, do_scf_diag_subspace, &
+             diag_subspace_allocate, general_eigenproblem, diag_kp_smat, diag_kp_basic
 
 CONTAINS
 
@@ -337,8 +338,8 @@ CONTAINS
       LOGICAL, INTENT(INOUT)                             :: diis_step
       TYPE(qs_environment_type), OPTIONAL, POINTER       :: qs_env
 
-      INTEGER                                            :: cdiis_cholesky_method, cdiis_ncall, &
-                                                            ispin, nspin
+      INTEGER                                            :: backend, cdiis_cholesky_method, &
+                                                            cdiis_ncall, ispin, nspin
       LOGICAL :: cdiis_step, do_level_shift, owns_ortho, use_adiis, use_cdiis, use_jacobi, &
          use_native_gxtb_mixer, use_subspace_fock
       REAL(KIND=dp)                                      :: candidate_shift, cdiis_error, &
@@ -360,6 +361,8 @@ CONTAINS
                                     tb_native_scc_mixer_active(dft_control)
          END IF
       END IF
+#else
+      MARK_USED(qs_env)
 #endif
 
       use_adiis = scf_control%diagonalization%update_method == diag_update_method_adiis
@@ -542,11 +545,17 @@ CONTAINS
          END IF
 
          DO ispin = 1, nspin
-            IF (direct_generalized_diagonalization .AND. .NOT. do_level_shift) THEN
-               CALL eigensolver_generalized(matrix_ks_fm=scf_env%scf_work1(ispin), &
-                                            matrix_s=matrix_s(ispin)%matrix, &
-                                            mo_set=mos(ispin), &
-                                            work=scf_env%scf_work2)
+            backend = FM_DIAG_REDUCED
+            IF (scf_control%level_shift == 0.0_dp .AND. scf_control%diagonalization%eps_jacobi <= 0.0_dp .AND. &
+                scf_env%cholesky_method /= cholesky_dbcsr) THEN
+               backend = generalized_backend(scf_env%scf_work1(ispin)%matrix_struct, scf_env%scf_work2%matrix_struct, &
+                                             cached_overlap=.TRUE.)
+            END IF
+            IF (backend /= FM_DIAG_REDUCED) THEN
+               ! The AO overlap is spin independent; its direct driver can overwrite this dense copy.
+               CALL copy_dbcsr_to_fm(matrix_s(1)%matrix, scf_env%scf_work2, scf_env%fm_copy_plan(0), check_plan=.TRUE.)
+               CALL cp_fm_geeig(scf_env%scf_work1(ispin), scf_env%scf_work2, mos(ispin)%mo_coeff, &
+                                mos(ispin)%eigenvalues, selected_backend=backend)
             ELSE
                IF (do_level_shift) THEN
                   CALL eigensolver(matrix_ks_fm=scf_env%scf_work1(ispin), &
@@ -729,7 +738,7 @@ CONTAINS
 !> \param qs_env ...
 !> \param probe ...
 !> \param added_mos_auto_grow true when the adaptive virtual-space buffer must grow
-!> \param potential Fixed Lowdin orbital potential for non-self-consistent k points.
+!> \param potential Fixed on-site Hubbard potential for non-self-consistent k points.
 !> \par History
 !>      08.2014 created [JGH]
 ! **************************************************************************************************
@@ -749,11 +758,11 @@ CONTAINS
       LOGICAL, INTENT(OUT), OPTIONAL                     :: added_mos_auto_grow
       REAL(dp), INTENT(IN), OPTIONAL, TARGET             :: potential(:, :)
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'do_general_diag_kp'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'do_general_diag_kp'
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: coeffs
-      REAL(dp), POINTER :: effective_u(:, :), adiis_u(:, :)
-      INTEGER :: cdiis_ncall, handle, ib, ikp, ispin, kplocal, kpmax, &
+      REAL(dp), POINTER                                  :: effective_u(:, :), adiis_u(:, :)
+      INTEGER :: backend, cdiis_ncall, handle, ib, ikp, ispin, kplocal, kpmax, &
                  nb, nkp, nspin, omp_threads, nworkers
       INTEGER, DIMENSION(2)                              :: kp_range
       INTEGER, DIMENSION(:, :), POINTER                  :: kp_dist
@@ -761,9 +770,9 @@ CONTAINS
                  reuse_smat, use_adiis, use_local_kpoints, use_real_wfn
       REAL(KIND=dp)                                      :: diis_weight
       REAL(KIND=dp), DIMENSION(:), POINTER               :: eigenvalues
-      TYPE(cp_cfm_type), POINTER :: cksmat, cmos, csmat, cwork
-      TYPE(kp_diag_workspace_type), ALLOCATABLE, TARGET :: workspace(:)
-      TYPE(cp_fm_pool_type), POINTER     :: ao_ao_fm_pool
+      TYPE(cp_cfm_type), POINTER                         :: cksmat, cmos, csmat, cwork
+      TYPE(kp_diag_workspace_type), ALLOCATABLE, TARGET  :: workspace(:)
+      TYPE(cp_fm_pool_type), POINTER                     :: ao_ao_fm_pool
       TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct, mo_struct
       TYPE(cp_fm_type)                                   :: fmlocal, rksmat, rsmat
       TYPE(cp_fm_type), DIMENSION(:), POINTER            :: fmwork
@@ -837,7 +846,7 @@ CONTAINS
 
       adiis_ks => matrix_ks
       NULLIFY (adiis_u)
-      IF (ALLOCATED(kpoints%lowdin_v)) adiis_u => kpoints%lowdin_v
+      IF (ALLOCATED(kpoints%hubbard_v)) adiis_u => kpoints%hubbard_v
       IF (use_adiis) THEN
          IF (scf_env%scf_subspace_buffer%use_combined_fock) THEN
             adiis_ks => scf_env%scf_subspace_buffer%combined_fock
@@ -846,7 +855,7 @@ CONTAINS
       END IF
       effective_ks => matrix_ks
       NULLIFY (effective_u)
-      IF (ALLOCATED(kpoints%lowdin_v)) effective_u => kpoints%lowdin_v
+      IF (ALLOCATED(kpoints%hubbard_v)) effective_u => kpoints%hubbard_v
       IF (PRESENT(potential)) THEN
          CPASSERT(.NOT. update_p)
          effective_u => potential
@@ -865,9 +874,6 @@ CONTAINS
       nspin = SIZE(matrix_ks, 1)
       omp_threads = 1
 !$    omp_threads = omp_get_max_threads()
-      ! One-rank groups use the same worker path for MPI, OpenMP and hybrid jobs.
-      use_local_kpoints = kpoints%para_env_kp%num_pe == 1 .AND. .NOT. use_real_wfn
-      IF (diag_check_requested()) use_local_kpoints = .FALSE.
       ib = 0
       nb = 0
       NULLIFY (scf_section)
@@ -882,6 +888,10 @@ CONTAINS
 
       CALL fm_pool_create_fm(ao_ao_fm_pool, fmlocal)
       CALL cp_fm_get_info(fmlocal, matrix_struct=matrix_struct)
+      use_local_kpoints = .NOT. use_real_wfn .AND. local_kpoint_workers_allowed(matrix_struct%para_env%num_pe)
+      ! H(k), S(k) and the square solver workspace use the same group layout.
+      backend = generalized_backend(matrix_struct, local_workers=use_local_kpoints)
+      use_local_kpoints = use_local_kpoints .AND. backend == FM_DIAG_LOCAL
 
       IF (use_real_wfn) THEN
          CALL cp_fm_create(rksmat, matrix_struct)
@@ -911,7 +921,7 @@ CONTAINS
       nworkers = 1
       IF (use_local_kpoints) nworkers = MIN(omp_threads, kplocal)
       IF (.NOT. use_real_wfn .OR. do_diis) THEN
-         kp => kpoints%kp_env(1)%kpoint_env
+         kp => kpoints%kp_env(1)
          IF (use_real_wfn) THEN
             CALL get_mo_set(kp%mos(1), mo_coeff=mo_coeff)
             CALL cp_fm_get_info(mo_coeff, matrix_struct=mo_struct)
@@ -1033,7 +1043,7 @@ CONTAINS
                      END IF
 #endif
                      IF (ikp <= kplocal .AND. ASSOCIATED(adiis_u)) THEN
-                        CALL lowdin_kp_apply(kpoints%kp_env(ikp)%kpoint_env, adiis_u(:, ispin), cmat=cwork)
+                        CALL plus_u_kp_apply(kpoints%kp_env(ikp), adiis_u(:, ispin), cmat=cwork)
                      END IF
                   END IF
                   IF (ikp > kplocal) CYCLE
@@ -1047,7 +1057,7 @@ CONTAINS
                   CALL harvest_operators(ikp, ispin)
                   IF (ikp > kplocal) CYCLE
                END IF
-               kp => kpoints%kp_env(ikp)%kpoint_env
+               kp => kpoints%kp_env(ikp)
                IF (use_real_wfn) THEN
                   CALL get_mo_set(kp%mos(ispin), mo_coeff=mo_coeff, eigenvalues=eigenvalues)
                   IF (use_adiis) CALL shift_candidate_real(rksmat, rsmat, kp%mos(ispin), &
@@ -1055,10 +1065,10 @@ CONTAINS
                   IF (scf_env%cholesky_method == cholesky_off) THEN
                      CALL cp_fm_geeig_canon(rksmat, rsmat, mo_coeff, eigenvalues, fmlocal, scf_control%eps_eigval)
                   ELSE
-                     CALL cp_fm_geeig(rksmat, rsmat, mo_coeff, eigenvalues, fmlocal)
+                     CALL cp_fm_geeig(rksmat, rsmat, mo_coeff, eigenvalues, fmlocal, selected_backend=backend)
                   END IF
                ELSE
-                  CALL kp_solve_complex(kp%mos(ispin), workspace(1), scf_env, scf_control, use_adiis, .FALSE.)
+                  CALL kp_solve_complex(kp%mos(ispin), workspace(1), scf_env, scf_control, use_adiis, backend)
                END IF
             END DO
          END DO
@@ -1068,6 +1078,11 @@ CONTAINS
       CALL kpoint_operator_context_release(op_ctx)
 
       IF (update_p) THEN
+         ! Record which Hamiltonian supplied the eigenvalues used for overlap forces.
+         IF (ASSOCIATED(kpoints%scf_diis_buffer)) THEN
+            kpoints%scf_diis_buffer%extrapolated = .FALSE.
+            IF (do_diis .AND. .NOT. use_real_wfn) kpoints%scf_diis_buffer%extrapolated = diis_step
+         END IF
          ! MO occupations
          IF (PRESENT(probe) .EQV. .TRUE.) THEN
             scf_control%smear%do_smear = .FALSE.
@@ -1084,8 +1099,12 @@ CONTAINS
             ! density matrices
             CALL kpoint_density_matrices(kpoints)
             ! density matrices in real space
-            CALL kpoint_density_transform(kpoints, scf_env%p_mix_new, .FALSE., &
-                                          matrix_s(1, 1)%matrix, sab_nl, fmwork, overlap_rs=matrix_s)
+            IF (ALLOCATED(kpoints%native_density)) THEN
+               CALL kpoint_density_state_capture(kpoints)
+            ELSE
+               CALL kpoint_density_transform(kpoints, scf_env%p_mix_new, .FALSE., &
+                                             matrix_s(1, 1)%matrix, sab_nl, fmwork, overlap_rs=matrix_s)
+            END IF
          END IF
       END IF
 
@@ -1108,7 +1127,7 @@ CONTAINS
 !> \param spin ...
 ! **************************************************************************************************
       SUBROUTINE harvest_operators(round, spin)
-      INTEGER, INTENT(IN)                                :: round, spin
+         INTEGER, INTENT(IN)                                :: round, spin
 
          IF (use_real_wfn) THEN
             CALL kpoint_operator_finish(op_ctx, round, spin, kpoint_slot_ks, fm_re=rksmat)
@@ -1119,7 +1138,7 @@ CONTAINS
 #endif
             CALL kpoint_operator_finish(op_ctx, round, spin, kpoint_slot_s, fm_re=rsmat)
             IF (round <= kplocal .AND. ASSOCIATED(effective_u)) THEN
-               CALL lowdin_kp_apply(kpoints%kp_env(round)%kpoint_env, effective_u(:, spin), rmat=rksmat)
+               CALL plus_u_kp_apply(kpoints%kp_env(round), effective_u(:, spin), rmat=rksmat)
             END IF
             IF (round <= kplocal .AND. do_diis) THEN
                CALL cp_cfm_scale_and_add_fm(z_zero, cksmat, z_one, rksmat)
@@ -1133,7 +1152,7 @@ CONTAINS
             END IF
 #endif
             IF (round <= kplocal .AND. ASSOCIATED(effective_u)) THEN
-               CALL lowdin_kp_apply(kpoints%kp_env(round)%kpoint_env, effective_u(:, spin), cmat=cksmat)
+               CALL plus_u_kp_apply(kpoints%kp_env(round), effective_u(:, spin), cmat=cksmat)
             END IF
             IF (.NOT. cache_smat .OR. (.NOT. reuse_smat .AND. spin == 1)) THEN
                CALL kpoint_operator_finish(op_ctx, round, spin, kpoint_slot_s, csmat)
@@ -1141,7 +1160,7 @@ CONTAINS
          END IF
 
          IF (round > kplocal) RETURN
-         kp => kpoints%kp_env(round)%kpoint_env
+         kp => kpoints%kp_env(round)
          IF (cache_smat) THEN
             IF (.NOT. reuse_smat .AND. spin == 1) THEN
                CALL cp_cfm_to_cfm(csmat, kpoints%scf_smat(round))
@@ -1168,7 +1187,7 @@ CONTAINS
 !> \param store_error store raw F and its residual instead of solving
 !> \param diis_weight weight of the CDIIS candidate
 !> \param coeffs optional DIIS coefficients for the second phase
-!> \param potential optional Lowdin orbital potential paired with the prepared Hamiltonian
+!> \param potential Optional on-site Hubbard potential paired with the prepared Hamiltonian.
 !> \param gxtb_env optional g-xTB environment holding read-only k-point corrections
 ! **************************************************************************************************
    SUBROUTINE kp_diag_local_phase(ctx, kpoints, workspace, scf_env, scf_control, nspin, &
@@ -1229,7 +1248,7 @@ CONTAINS
             END IF
             DO j = 1, nbatch
                ikp = first + j - 1
-               kp => kpoints%kp_env(ikp)%kpoint_env
+               kp => kpoints%kp_env(ikp)
                IF (build_h) THEN
                   IF (PRESENT(coeffs)) THEN
                      work%csmat_base%local_data(:, :) = operators(:, :, j, 1)
@@ -1238,7 +1257,7 @@ CONTAINS
                         CALL tb_apply_gxtb_kpoint_cfm(gxtb_env, ik + j - 1, ispin, work%csmat_base)
                      END IF
 #endif
-                     IF (PRESENT(potential)) CALL lowdin_kp_apply(kp, potential(:, ispin), cmat=work%csmat_base)
+                     IF (PRESENT(potential)) CALL plus_u_kp_apply(kp, potential(:, ispin), cmat=work%csmat_base)
                   ELSE
                      work%cksmat%local_data(:, :) = operators(:, :, j, 1)
 #if defined(__TBLITE_GXTB)
@@ -1246,7 +1265,7 @@ CONTAINS
                         CALL tb_apply_gxtb_kpoint_cfm(gxtb_env, ik + j - 1, ispin, work%cksmat)
                      END IF
 #endif
-                     IF (PRESENT(potential)) CALL lowdin_kp_apply(kp, potential(:, ispin), cmat=work%cksmat)
+                     IF (PRESENT(potential)) CALL plus_u_kp_apply(kp, potential(:, ispin), cmat=work%cksmat)
                   END IF
                END IF
                IF (PRESENT(coeffs)) THEN
@@ -1266,7 +1285,7 @@ CONTAINS
                   CALL qs_diis_b_calc_err_kp(kpoints%scf_diis_buffer, ib, kp%mos, work%cksmat, work%csmat, &
                                              ispin, ikp, work%cmos, local=.TRUE., gemm_ctx=work%gemm_ctx)
                ELSE
-                  CALL kp_solve_complex(kp%mos(ispin), work, scf_env, scf_control, use_adiis, .TRUE.)
+                  CALL kp_solve_complex(kp%mos(ispin), work, scf_env, scf_control, use_adiis)
                END IF
             END DO
          END DO
@@ -1312,17 +1331,20 @@ CONTAINS
 !> \param scf_env SCF settings
 !> \param scf_control SCF control
 !> \param use_adiis apply the candidate shift
-!> \param local select the one-rank local solver; otherwise honor the configured backend
+!> \param backend solver selected for the group; omit on workers with a private LAPACK workspace
 ! **************************************************************************************************
-   SUBROUTINE kp_solve_complex(mos, work, scf_env, scf_control, use_adiis, local)
+   SUBROUTINE kp_solve_complex(mos, work, scf_env, scf_control, use_adiis, backend)
       TYPE(mo_set_type), INTENT(INOUT)                   :: mos
       TYPE(kp_diag_workspace_type), INTENT(INOUT)        :: work
       TYPE(qs_scf_env_type), POINTER                     :: scf_env
       TYPE(scf_control_type), POINTER                    :: scf_control
-      LOGICAL, INTENT(IN)                                :: use_adiis, local
+      LOGICAL, INTENT(IN)                                :: use_adiis
+      INTEGER, INTENT(IN), OPTIONAL                      :: backend
 
+      LOGICAL                                            :: local
       REAL(KIND=dp), POINTER                             :: eigenvalues(:)
 
+      local = .NOT. PRESENT(backend)
       CALL get_mo_set(mos, eigenvalues=eigenvalues)
       IF (use_adiis) CALL shift_candidate_complex(work%cksmat, work%csmat, mos, work%cmos, work%cwork, &
                                                   adiis_candidate_shift(scf_env), local, work%gemm_ctx)
@@ -1338,7 +1360,7 @@ CONTAINS
          IF (local) THEN
             CALL cp_cfm_geeig_local(work%cksmat, work%csmat, mos%cmo_coeff, eigenvalues, ws=work%solver)
          ELSE
-            CALL cp_cfm_geeig(work%cksmat, work%csmat, mos%cmo_coeff, eigenvalues, work%cwork)
+            CALL cp_cfm_geeig(work%cksmat, work%csmat, mos%cmo_coeff, eigenvalues, work%cwork, selected_backend=backend)
          END IF
       END IF
    END SUBROUTINE kp_solve_complex
@@ -1591,7 +1613,7 @@ CONTAINS
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(cp_fm_type), DIMENSION(:), POINTER            :: fmwork
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'diag_kp_basic'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'diag_kp_basic'
 
       INTEGER                                            :: handle, ikp, ispin, kplocal, kpmax, nspin
       INTEGER, DIMENSION(2)                              :: kp_range
@@ -1632,7 +1654,7 @@ CONTAINS
          CALL cp_cfm_create(cksmat, matrix_struct)
          CALL cp_cfm_create(csmat, matrix_struct)
          CALL cp_cfm_create(cwork, matrix_struct)
-         kp => kpoints%kp_env(1)%kpoint_env
+         kp => kpoints%kp_env(1)
          mo_struct => kp%mos(1)%cmo_coeff%matrix_struct
          CALL cp_cfm_create(cmos, mo_struct)
       END IF
@@ -1664,7 +1686,7 @@ CONTAINS
             ! Each kpoint group has now information on a kpoint to be diagonalized
             ! General eigensolver Hermite or Symmetric
             IF (ikp > kplocal) CYCLE
-            kp => kpoints%kp_env(ikp)%kpoint_env
+            kp => kpoints%kp_env(ikp)
             IF (use_real_wfn) THEN
                CALL get_mo_set(kp%mos(ispin), mo_coeff=mo_coeff, eigenvalues=eigenvalues)
                CALL cp_fm_geeig(rksmat, rsmat, mo_coeff, eigenvalues, fmlocal)
@@ -1955,6 +1977,7 @@ CONTAINS
                               name="DENSITY_STORE", matrix_type=dbcsr_type_symmetric)
             CALL cp_dbcsr_alloc_block_from_nbl(subspace_env%p_matrix_store(i)%matrix, &
                                                sab_orb)
+            CALL qs_uspp_init_ao_matrix(qs_env%ks_env, subspace_env%p_matrix_store(i)%matrix)
             CALL dbcsr_set(subspace_env%p_matrix_store(i)%matrix, 0.0_dp)
          END DO
 
@@ -2249,7 +2272,7 @@ CONTAINS
 
       scf_env%iter_delta = 0.0_dp
       DO ikp = 1, SIZE(kpoints%kp_env)
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          CPASSERT(ASSOCIATED(kp%ot_hmat) .AND. ASSOCIATED(kp%ot_smat))
          IF (SIZE(kp%ot_smat) >= 2) THEN
             CALL kpoint_operator_get_local(matrix_s, kpoints, kp, 1, &
@@ -3127,7 +3150,7 @@ CONTAINS
             CALL kpoint_operator_get(op_ctx, local_kpoint, ispin, matrix_ks_kp, &
                                      cmat=cksmat, matrix_row=ispin, slot=kpoint_slot_ks)
             IF (local_kpoint > kplocal) CYCLE
-            kp => kpoints%kp_env(local_kpoint)%kpoint_env
+            kp => kpoints%kp_env(local_kpoint)
             CALL cp_cfm_to_cfm(csmat_base, csmat)
 
             IF (scf_env%iter_count == 1 .AND. .NOT. kp%mos_prefilled) THEN
@@ -3270,14 +3293,11 @@ CONTAINS
       ! one-rank k-point groups refine their k points locally, without a
       ! transfer round; a diag check, a convergence-only probe and an
       ! explicitly selected diagonalization library keep the rounds
-      use_local_kpoints = kpoints%para_env_kp%num_pe == 1
-      IF (diag_check_requested()) use_local_kpoints = .FALSE.
-      IF (my_check_moconv_only) use_local_kpoints = .FALSE.
-      IF (diag_lib_explicit) use_local_kpoints = .FALSE.
+      use_local_kpoints = local_kpoint_workers_allowed(kpoints%para_env_kp%num_pe) .AND. .NOT. my_check_moconv_only
       CALL kp_diag_setup(qs_env, kpoints, nspin, matrix_ks_kp, matrix_s_kp, fmwork, op_ctx, &
                          matrix_struct)
 
-      kp => kpoints%kp_env(1)%kpoint_env
+      kp => kpoints%kp_env(1)
       mo_struct => kp%mos(1)%cmo_coeff%matrix_struct
       CALL kp_diag_workspaces_create(workspace, 1, matrix_struct, mo_struct, &
                                      use_local_kpoints, scf_env%cholesky_method == cholesky_off, &
@@ -3296,7 +3316,7 @@ CONTAINS
          ! cold-starts every unprefilled channel in place, like the rounds
          ! path below. Later steps refine
          DO ikp = 1, kplocal
-            kp => kpoints%kp_env(ikp)%kpoint_env
+            kp => kpoints%kp_env(ikp)
             ik = kp_range(1) + ikp - 1
             CALL kpoint_operator_evaluate(op_ctx, 1, kpoint_slot_s, ik, &
                                           workspace(1)%csmat_base)
@@ -3329,7 +3349,7 @@ CONTAINS
                CALL kpoint_operator_get(op_ctx, local_kpoint, ispin, matrix_ks_kp, &
                                         cmat=workspace(1)%cksmat, matrix_row=ispin, slot=kpoint_slot_ks)
                IF (local_kpoint > kplocal) CYCLE
-               kp => kpoints%kp_env(local_kpoint)%kpoint_env
+               kp => kpoints%kp_env(local_kpoint)
 
                IF (scf_env%iter_count == 1 .AND. .NOT. kp%mos_prefilled) THEN
                   ! first SCF step cold-starts by a direct diagonalization,
@@ -3664,7 +3684,7 @@ CONTAINS
                                         mat_re=matrix_h_re, mat_im=matrix_h_im, matrix_row=ispin, slot=kpoint_slot_ks)
             END IF
             IF (local_kpoint <= kplocal) THEN
-               kp => kpoints%kp_env(local_kpoint)%kpoint_env
+               kp => kpoints%kp_env(local_kpoint)
                channel = (local_kpoint - 1)*nspin + ispin
                IF (prec_type == ot_precond_full_all .OR. prec_type == ot_precond_full_single_inverse) THEN
                   ! Davidson iterates the full MO set, so its active space is all nmo
@@ -3740,7 +3760,7 @@ CONTAINS
       TYPE(cp_fm_type), DIMENSION(:)                     :: fmwork
       LOGICAL, INTENT(IN), OPTIONAL                      :: lowdin_forces
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'diag_kp_smat'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'diag_kp_smat'
       COMPLEX(KIND=dp), PARAMETER                        :: cone = (1.0_dp, 0.0_dp), &
                                                             czero = (0.0_dp, 0.0_dp)
 
@@ -3806,7 +3826,7 @@ CONTAINS
          ! Each kpoint group has now information on a kpoint to be diagonalized
          ! Eigensolver Hermite or Symmetric
          IF (ikp > kplocal) CYCLE
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          save_spectrum = ALLOCATED(kp%lowdin_sqrt)
          IF (PRESENT(lowdin_forces)) save_spectrum = lowdin_forces
          CALL cp_cfm_release(kp%lowdin_evec)

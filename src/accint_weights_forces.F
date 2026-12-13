@@ -33,6 +33,7 @@ MODULE accint_weights_forces
                                               pw_env_type
    USE pw_grids,                        ONLY: pw_grid_compare
    USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy,&
                                               pw_multiply_with,&
                                               pw_scale,&
                                               pw_transfer,&
@@ -58,8 +59,8 @@ MODULE accint_weights_forces
                                               native_skala_gapw_composite_reference,&
                                               native_skala_uses_atom_composite_grid,&
                                               skala_gapw_representation,&
-                                              skala_gpw_weight_derivative,&
-                                              xc_section_uses_native_skala_grid
+                                              skala_gpw_weight_derivative
+   USE skala_model_selection,           ONLY: xc_section_uses_native_skala_grid
    USE virial_types,                    ONLY: virial_type
    USE xc,                              ONLY: xc_exc_pw_create,&
                                               xc_vxc_pw_create
@@ -73,7 +74,7 @@ MODULE accint_weights_forces
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .FALSE.
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'accint_weights_forces'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'accint_weights_forces'
 
    PUBLIC :: accint_weight_force, weight_function_pwgrid
 
@@ -97,7 +98,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: triplet
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: force_scale
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'accint_weight_force'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'accint_weight_force'
 
       INTEGER                                            :: atom_a, handle, i, iatom, ikind, natom, &
                                                             natom_of_kind, nkind, ounit, oweight
@@ -180,7 +181,7 @@ CONTAINS
                CALL xc_pw_pool%create_pw(e_g_xc)
                CALL auxbas_pw_pool%create_pw(e_g_aux)
                CALL pw_transfer(e_rspace, e_g_xc)
-               CALL pw_transfer(e_g_xc, e_g_aux)
+               CALL pw_copy(e_g_xc, e_g_aux)
                CALL pw_transfer(e_g_aux, e_force_rspace)
                CALL auxbas_pw_pool%give_back_pw(e_g_aux)
                CALL xc_pw_pool%give_back_pw(e_g_xc)
@@ -280,7 +281,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), INTENT(OUT)        :: aforce
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT)        :: avirial
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'gauss_grid_force'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'gauss_grid_force'
 
       INTEGER                                            :: atom_a, handle, iatom, igrid, ikind, j, &
                                                             natom_of_kind, ni, npme, on
@@ -417,7 +418,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: order
       REAL(KIND=dp), DIMENSION(:)                        :: calpha, ccore
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'weight_function_pwgrid'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'weight_function_pwgrid'
 
       INTEGER                                            :: atom_a, handle, iatom, ikind, ithread, &
                                                             j, natom, ni, npme, nthread, on, &
@@ -517,7 +518,7 @@ CONTAINS
 
       CALL transfer_rs2pw(rs_rho, rhoc_r)
 
-      CALL pw_transfer(rhoc_r, rho_core)
+      CALL pw_copy(rhoc_r, rho_core)
 
       CALL auxbas_pw_pool%give_back_pw(rhoc_r)
 
@@ -533,9 +534,9 @@ CONTAINS
 !> \param alpha  ...
 ! **************************************************************************************************
    SUBROUTINE set_polynom_coefs(pf, order, alpha)
-      REAL(kind=dp), DIMENSION(:), INTENT(OUT)           :: pf
+      REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: pf
       INTEGER, INTENT(IN)                                :: order
-      REAL(kind=dp), INTENT(IN)                          :: alpha
+      REAL(KIND=dp), INTENT(IN)                          :: alpha
 
       INTEGER                                            :: i
       REAL(KIND=dp)                                      :: ap
@@ -606,7 +607,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: triplet
       TYPE(pw_r3d_rs_type)                               :: exc
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'xc_density'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'xc_density'
 
       INTEGER                                            :: handle, ispin, myfun, nspins
       LOGICAL                                            :: native_skala_grid, rho1_g_valid, &
@@ -711,7 +712,7 @@ CONTAINS
          CASE (0)
             IF (native_skala_grid) THEN
                CALL skala_gpw_weight_derivative(exc, rho_r, rho_g, tau_r, xc_section, weights, &
-                                                xc_pw_pool, particle_set, cell)
+                                                xc_pw_pool, particle_set, cell, skala_state=qs_env%skala)
             ELSE
                CALL xc_exc_pw_create(rho_r_xc, rho_g_xc, tau_r_xc, xc_section, weights, xc_pw_pool, exc)
             END IF
@@ -813,7 +814,7 @@ CONTAINS
       DO ispin = 1, nspins
          CALL pw_pool%create_pw(rho_g_out(ispin))
          CALL pw_pool%create_pw(rho_r_out(ispin))
-         CALL pw_transfer(rho_g_in(ispin), rho_g_out(ispin))
+         CALL pw_copy(rho_g_in(ispin), rho_g_out(ispin))
          CALL pw_transfer(rho_g_out(ispin), rho_r_out(ispin))
       END DO
 
@@ -848,7 +849,7 @@ CONTAINS
             CALL target_pw_pool%create_pw(rho_g_out(ispin))
             CALL target_pw_pool%create_pw(rho_r_out(ispin))
             CALL pw_transfer(rho_r_in(ispin), rho_g_in)
-            CALL pw_transfer(rho_g_in, rho_g_out(ispin))
+            CALL pw_copy(rho_g_in, rho_g_out(ispin))
             CALL pw_transfer(rho_g_out(ispin), rho_r_out(ispin))
             CALL source_pw_pool%give_back_pw(rho_g_in)
          END DO
@@ -859,7 +860,7 @@ CONTAINS
             CALL target_pw_pool%create_pw(rho_g_aux)
             CALL target_pw_pool%create_pw(rho_r_out(ispin))
             CALL pw_transfer(rho_r_in(ispin), rho_g_in)
-            CALL pw_transfer(rho_g_in, rho_g_aux)
+            CALL pw_copy(rho_g_in, rho_g_aux)
             CALL pw_transfer(rho_g_aux, rho_r_out(ispin))
             CALL source_pw_pool%give_back_pw(rho_g_in)
             CALL source_pw_pool%give_back_pw(rho_g_aux)

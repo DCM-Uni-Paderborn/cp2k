@@ -42,21 +42,28 @@ O  RI_O_MINI
      5   2   2   1   1
       4.3887768259    1.0000000000
 
-
-
-# Compact uncontracted s basis and its on-site AO-product exponents.
-H RIRS-KP-TEST
-1
-1 0 0 3 3
-0.7 1.0 0.0 0.0
-2.0 0.0 1.0 0.0
-8.0 0.0 0.0 1.0
-H RI-RIRS-KP-TEST
-1
-1 0 0 6 6
-1.4 1 0 0 0 0 0
-2.7 0 1 0 0 0 0
-4.0 0 0 1 0 0 0
-8.7 0 0 0 1 0 0
-10.0 0 0 0 0 1 0
-16.0 0 0 0 0 0 1
+# Small uncontracted RI basis sets of the Gamma-only CH4 test (C: 19 functions, H: 5 functions)
+C RI_CH4_MINI
+ 7
+ 1 0 0 1 1
+   3.0 1.0
+ 1 0 0 1 1
+   1.0 1.0
+ 1 0 0 1 1
+   0.3 1.0
+ 1 1 1 1 1
+   2.0 1.0
+ 1 1 1 1 1
+   0.6 1.0
+ 1 2 2 1 1
+   1.0 1.0
+ 1 2 2 1 1
+   0.4 1.0
+H RI_CH4_MINI
+ 3
+ 1 0 0 1 1
+   2.0 1.0
+ 1 0 0 1 1
+   0.5 1.0
+ 1 1 1 1 1
+   1.0 1.0

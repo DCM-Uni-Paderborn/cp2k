@@ -76,12 +76,13 @@ MODULE force_fields_input
                                               shell_p_type
    USE string_utilities,                ONLY: uppercase
    USE torch_api,                       ONLY: torch_allow_tf32,&
+                                              torch_model_prefetch_metadata,&
                                               torch_model_read_metadata
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'force_fields_input'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'force_fields_input'
 
    PRIVATE
    PUBLIC :: read_force_field_section, &
@@ -2423,7 +2424,7 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(section_vals_type), POINTER                   :: mm_section
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'read_eam_data'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'read_eam_data'
 
       INTEGER                                            :: handle, i, iw
       TYPE(cp_logger_type), POINTER                      :: logger
@@ -2518,6 +2519,10 @@ CONTAINS
                           //"Please use TorchScript (.pth or .pt) models compiled with nequip-compile.")
          END IF
       END IF
+
+      CALL torch_model_prefetch_metadata(nequip%pot_file_name, &
+                                         [CHARACTER(LEN=64) :: "num_types", "r_max", "type_names", &
+                                          "per_edge_type_cutoff", "model_dtype", "allow_tf32"])
 
       num_types_str = torch_model_read_metadata(nequip%pot_file_name, "num_types")
       READ (num_types_str, *) nequip%num_types
@@ -2683,7 +2688,7 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(section_vals_type), POINTER                   :: mm_section
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'read_tabpot_data'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'read_tabpot_data'
 
       CHARACTER                                          :: d1, d2
       INTEGER                                            :: d, handle, i, iw

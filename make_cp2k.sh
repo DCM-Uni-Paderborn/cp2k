@@ -64,7 +64,7 @@
 #          (4) tools/make_cp2k/{check_conventions,run_regtests,test_coverage,
 #              test_performance,build_gromacs,build_ase}.sh:
 #              Optional checks, tests, and builds as requested by the flags
-#              (test_performance.sh also creates the run_benchmarks script for psmp)
+#              (the run_benchmarks script for psmp is created in step 3)
 #
 #          The step scripts are executed (not sourced) and read their settings
 #          only from the configuration files passed as arguments. Thus each step
@@ -118,29 +118,88 @@ fi
 
 # Check platform
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  echo "ERROR: A build for Apple macOS (Darwin, Homebrew) is not supported yet,"
-  echo "       but CP2K can be built within a container using podman."
-  echo "       Check the Dockerfiles in the folder cp2k/tools/docker like"
-  echo "       Dockerfile.test_spack_openmpi-psmp and the usage description in their header"
-  exit 1
+  IS_DARWIN="yes"
+else
+  IS_DARWIN="no"
+fi
+
+# A native build on macOS needs the GNU compilers, GNU Make, GNU patch, CMake, and GNU sed (e.g. from
+# Homebrew), because gcc and g++ are Apple clang and the BSD tools of macOS are not GNU compatible
+if [[ "${IS_DARWIN}" == "yes" ]]; then
+  for package in gcc g++ gfortran; do
+    if ! command -v "${package}" &> /dev/null; then
+      echo "ERROR: The GNU compiler ${package} was not found"
+      echo "HINT:  Install the GNU compilers with \"brew install gcc\""
+      exit 1
+    elif ! "${package}" --version 2>&1 | grep -q "GCC"; then
+      echo "ERROR: The command ${package} is not the GNU compiler, but $(command -v "${package}")"
+      echo "HINT:  Install the GNU compilers with \"brew install gcc\" and create links named"
+      echo "       gcc and g++ to gcc-<version> and g++-<version> in a folder preceding"
+      echo "       /usr/bin in the PATH, e.g. /opt/homebrew/bin"
+      exit 1
+    fi
+  done
+  # The GNU compilers have to be of the same version
+  if [[ "$(gcc -dumpfullversion)" != "$(g++ -dumpfullversion)" ]] ||
+    [[ "$(gcc -dumpfullversion)" != "$(gfortran -dumpfullversion)" ]]; then
+    echo "ERROR: The GNU compilers have different versions:"
+    echo "       gcc $(gcc -dumpfullversion), g++ $(g++ -dumpfullversion), gfortran $(gfortran -dumpfullversion)"
+    exit 1
+  fi
+  # GNU Make 4.2 or later is needed, because the make of macOS is too old and Spack fails to
+  # build GNU Make with the C23 default of GCC 15 and later
+  if ! command -v gmake &> /dev/null; then
+    echo "ERROR: GNU Make (gmake) was not found"
+    echo "HINT:  Install GNU Make with \"brew install make\""
+    exit 1
+  elif ! printf '%s\n' "4.2" "$(gmake --version | awk 'NR==1 {print $3}')" | sort -C -V; then
+    echo "ERROR: GNU Make $(gmake --version | awk 'NR==1 {print $3}') is too old (4.2 or later is needed)"
+    echo "HINT:  Install GNU Make with \"brew install make\""
+    exit 1
+  fi
+  # GNU patch is needed, because the patch of macOS rejects some patches of Spack packages
+  if ! command -v gpatch &> /dev/null; then
+    echo "ERROR: GNU patch (gpatch) was not found"
+    echo "HINT:  Install GNU patch with \"brew install gpatch\""
+    exit 1
+  elif ! gpatch --version 2>&1 | grep -q "GNU patch"; then
+    echo "ERROR: The command gpatch is not GNU patch, but $(command -v gpatch)"
+    echo "HINT:  Install GNU patch with \"brew install gpatch\""
+    exit 1
+  fi
+  # CMake 3.27 or later is needed, which is not built by Spack on macOS
+  if ! command -v cmake &> /dev/null; then
+    echo "ERROR: CMake was not found"
+    echo "HINT:  Install CMake with \"brew install cmake\""
+    exit 1
+  elif ! printf '%s\n' "3.27" "$(cmake --version | awk 'NR==1 {print $3}')" | sort -C -V; then
+    echo "ERROR: CMake $(cmake --version | awk 'NR==1 {print $3}') is too old (3.27 or later is needed)"
+    echo "HINT:  Install CMake with \"brew install cmake\""
+    exit 1
+  fi
+  if ! sed --version 2>&1 | grep -q "GNU sed"; then
+    echo "ERROR: The command sed is not GNU sed, but $(command -v sed)"
+    echo "HINT:  Install GNU sed with \"brew install gnu-sed\" and prepend"
+    echo "       /opt/homebrew/opt/gnu-sed/libexec/gnubin to the PATH"
+    exit 1
+  fi
 fi
 
 # Help finding ldconfig
-if ! command -v ldconfig &> /dev/null; then
+if [[ "${IS_DARWIN}" == "no" ]] && ! command -v ldconfig &> /dev/null; then
   PATH="${PATH}:/sbin"
 fi
 
-# Check if all mandatory packages are installed in the environment
-for package in awk bzip2 find g++ gcc gfortran git gzip ldconfig make patch python3 tar wget xz; do
+# Check if all mandatory packages are installed in the environment (macOS has no ldconfig)
+MANDATORY_PACKAGES="awk bzip2 find g++ gcc gfortran git gzip make patch python3 tar wget xz"
+[[ "${IS_DARWIN}" == "no" ]] && MANDATORY_PACKAGES+=" ldconfig"
+for package in ${MANDATORY_PACKAGES}; do
   if ! command -v "${package}" &> /dev/null; then
     echo "ERROR: The package \"${package}\" is mandatory to build CP2K with Spack/CMake"
     echo "       Install the missing package and re-run the script"
     exit 1
   fi
 done
-
-# Disable python bytecode generation to suppress __pycache__ folder creation
-export PYTHONDONTWRITEBYTECODE=1
 
 # Abort git transfers slower than 1 KB/s for 60 s, since git has no timeout,
 # so that a stalled clone (e.g. py-torch with submodules) fails and is retried
@@ -220,7 +279,11 @@ CMAKE_FEATURE_FLAG_ALL="-DCP2K_USE_EVERYTHING=ON" # all features are activated b
 CMAKE_FEATURE_FLAGS="-DCP2K_BLAS_VENDOR=OpenBLAS" # LAPACK/BLAS from OpenBLAS by default
 CMAKE_FEATURE_FLAG_MPI="-DCP2K_USE_MPI=ON"        # MPI is switched on by default
 CMAKE_FEATURE_FLAGS_GPU="-DCP2K_USE_SPLA_GEMM_OFFLOADING=ON"
-CMAKE_PRESET="native-gnu-x86_64"
+if [[ "${IS_DARWIN}" == "yes" ]] && [[ "$(uname -m)" == "arm64" ]]; then
+  CMAKE_PRESET="native-gnu-arm64"
+else
+  CMAKE_PRESET="native-gnu-x86_64"
+fi
 CRAY="no"
 CUDA_SM_CODE=0
 GCC_VERSION="auto"
@@ -229,8 +292,8 @@ GROMACS_VERSION=""
 HELP="no"
 INSTALL_MESSAGE="NEVER"
 MPI_MODE="mpich"
-if command -v nproc &> /dev/null; then
-  MAX_PROCS=$(nproc)
+if command -v nproc &> /dev/null || [[ "${IS_DARWIN}" == "yes" ]]; then
+  MAX_PROCS=$(get_num_cores)
   NUM_PROCS=${NUM_PROCS:-${MAX_PROCS}}
 else
   MAX_PROCS=-1
@@ -519,7 +582,7 @@ while [[ $# -gt 0 ]]; do
           cray_pm_accel_energy | spla_gemm_offloading | unified_memory)
             CMAKE_FEATURE_FLAGS_GPU+=" -DCP2K_USE_${2^^}=${ON_OFF}"
             ;;
-          dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | pw_gpu)
+          dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | fft_gpu)
             CMAKE_FEATURE_FLAGS_GPU+=" -DCP2K_ENABLE_${2^^}=${ON_OFF}"
             ;;
           none)
@@ -822,6 +885,19 @@ case "${MPI_MODE}" in
     ;;
 esac
 
+# PyTorch (py-torch) does not build with GCC on macOS yet, thus LibTorch and the features
+# requiring it (DeePMD-kit, GauXC) are disabled for the time being
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  if [[ "${CMAKE_FEATURE_FLAGS}" == *"-DCP2K_USE_EVERYTHING=ON"* ]] ||
+    [[ "${CMAKE_FEATURE_FLAGS}" =~ -DCP2K_USE_(LIBTORCH|DEEPMD|GAUXC)=ON ]]; then
+    echo -e "\nINFO: LibTorch is not yet supported on macOS and LibTorch, DeePMD, and GauXC are disabled"
+    CMAKE_FEATURE_FLAGS+=" -DCP2K_USE_LIBTORCH=OFF -DCP2K_USE_DEEPMD=OFF -DCP2K_USE_GAUXC=OFF"
+    for package in py-torch deepmdkit gauxc; do
+      SED_PATTERN_LIST+=" -e '/\s*-\s+\"${package}@/ s/^ /#/'"
+    done
+  fi
+fi
+
 # Set default GROMACS version if GROMACS/CP2K testing is requested
 if [[ ${TEST_GROMACS} == "yes" ]]; then
   GROMACS_VERSION=${GROMACS_VERSION:-v2026.3}
@@ -957,10 +1033,9 @@ if [[ "${HELP}" == "yes" ]]; then
   echo " --gpu_model           : Select GPU model (default: none)"
   echo " --install_path        : Define the CP2K installation path (default: ./install)"
   echo " -j                    : Maximum number of processes (CPU cores) used in parallel"
-  echo "                         If the variable OMP_NUM_THREADS is set and the -j flag is not supplied, then"
-  echo "                         the maximum number of processes is defined by OMP_NUM_THREADS"
+  echo "                         (default: number of available CPU cores independent of OMP_NUM_THREADS)"
   echo " --mpi_mode            : Set preferred MPI mode (default: \"mpich\")"
-  echo " --num_packages        : Maximum number of packages built by spack in parallel (default: 4)"
+  echo " --num_packages        : Maximum number of packages built by spack in parallel (default: 2)"
   echo " -opencl               : Enable the use of the Open Computing Language (OpenCL)"
   echo " --print_config        : Print the resolved configuration (options.conf) as KEY=value lines to stdout"
   echo "                         and quit without building anything (all other output goes to stderr)"
@@ -990,7 +1065,7 @@ if [[ "${HELP}" == "yes" ]]; then
   echo "          libgint | libint2 | libsmeagol | libtorch | libvdwxc | libxs | mimic | openpmd | pexsi | plumed |"
   echo "          sirius | spfft | spglib | spla | tblite | trexio | vori "
   echo ""
-  echo "Features: cray_pm_accel_energy | cusolver_mp | dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | pw_gpu |"
+  echo "Features: cray_pm_accel_energy | cusolver_mp | dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | fft_gpu |"
   echo "          spla_gemm_offloading | unified_memory"
   echo ""
   exit
@@ -1026,7 +1101,11 @@ echo "IN_CONTAINER        = ${IN_CONTAINER}"
 echo "MPI_MODE            = ${MPI_MODE}"
 echo "NUM_PACKAGES        = ${NUM_PACKAGES} (packages are built by spack concurrently)"
 echo "NUM_PROCS           = ${NUM_PROCS} (processes)"
-echo "Physical cores      = $(lscpu -p=Core,Socket | grep -v '#' | sort -u | wc -l) (host view)"
+if [[ "${IS_DARWIN}" == "yes" ]]; then
+  echo "Physical cores      = $(sysctl -n hw.physicalcpu) (host view)"
+else
+  echo "Physical cores      = $(lscpu -p=Core,Socket | grep -v '#' | sort -u | wc -l) (host view)"
+fi
 echo "REBUILD_CP2K        = ${REBUILD_CP2K}"
 echo "RUN_BENCHMARK       = ${RUN_BENCHMARK}"
 if [[ "${RUN_BENCHMARK}" == "yes" ]]; then
@@ -1273,10 +1352,37 @@ if [[ "${PRINT_CONFIG}" == "yes" ]]; then
   exit 0
 fi
 
+# Quit if a CP2K toolchain environment is loaded, e.g. by sourcing the toolchain setup file,
+# because its <PACKAGE>_ROOT variables interfere with the CMake configuration of the Spack-based
+# build. A toolchain installation folder is recognized by its file toolchain.conf or, if it
+# was removed in the meantime, by its default location tools/toolchain/install.
+TOOLCHAIN_VARS=()
+for name in $(compgen -e); do
+  if [[ "${name}" == *_ROOT ]] && [[ -n "${!name}" ]]; then
+    if [[ -f "$(dirname "${!name}")/toolchain.conf" ]] || [[ "${!name}" == */tools/toolchain/install/* ]]; then
+      TOOLCHAIN_VARS+=("${name}=${!name}")
+    fi
+  fi
+done
+if ((${#TOOLCHAIN_VARS[@]} > 0)); then
+  echo "ERROR: A CP2K toolchain environment was found which interferes with the Spack-based build:"
+  printf "         %s\n" "${TOOLCHAIN_VARS[@]}"
+  echo "       Run ${SCRIPT_NAME} in a new shell without sourcing the toolchain setup file"
+  exit 1
+fi
+
 # Retrieve and print available resources
-free -h
-echo ""
-ulimit -c 0 -s unlimited
+if [[ "${IS_DARWIN}" == "yes" ]]; then
+  echo "Memory: $(($(sysctl -n hw.memsize) / 1024 ** 3)) GiB"
+  echo ""
+  # macOS does not allow an unlimited stack size (hard limit of about 64 MB)
+  ulimit -c 0
+  ulimit -s hard
+else
+  free -h
+  echo ""
+  ulimit -c 0 -s unlimited
+fi
 ulimit -a
 echo ""
 
@@ -1298,6 +1404,14 @@ if [[ "${REBUILD_CP2K}" == "yes" ]]; then
       rm -rf "${folder}"
     fi
   done
+fi
+
+# Warn if the installation folder contains a CP2K installation from a toolchain build
+if [[ -f "${INSTALL_PREFIX}/cp2k_env" ]]; then
+  echo "WARNING: The installation folder ${INSTALL_PREFIX} contains files from a toolchain build"
+  echo "         (e.g. cp2k_env) which are not removed by the Spack-based build. Use the flag -rc"
+  echo "         to remove the build and installation folders before (re)building CP2K"
+  echo ""
 fi
 
 # Write the resolved configuration for the step scripts

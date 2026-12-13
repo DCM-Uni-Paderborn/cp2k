@@ -68,10 +68,10 @@ MODULE pw_grids
    PRIVATE
    PUBLIC :: pw_grid_create, pw_grid_retain, pw_grid_release
    PUBLIC :: get_pw_grid_info, pw_grid_compare
-   PUBLIC :: pw_grid_change
+   PUBLIC :: pw_grid_change, pw_grid_map_global_point
 
    INTEGER :: grid_tag = 0
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'pw_grids'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'pw_grids'
 
    ! Distribution in g-space can be
    INTEGER, PARAMETER, PUBLIC               :: do_pw_grid_blocked_false = 0, &
@@ -226,7 +226,7 @@ CONTAINS
    SUBROUTINE set_pw_grid_info(pw_grid, grid_span, npts, bounds, cutoff, spherical)
 
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
-      INTEGER, INTENT(in), OPTIONAL                      :: grid_span
+      INTEGER, INTENT(IN), OPTIONAL                      :: grid_span
       INTEGER, DIMENSION(3), INTENT(IN), OPTIONAL        :: npts
       INTEGER, DIMENSION(2, 3), INTENT(IN), OPTIONAL     :: bounds
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: cutoff
@@ -287,20 +287,19 @@ CONTAINS
                                       rs_dims, iounit)
 
       TYPE(pw_grid_type), POINTER                        :: pw_grid
+      CLASS(mp_comm_type), INTENT(IN)                    :: mp_comm
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN)         :: cell_hmat
-
-      CLASS(mp_comm_type), INTENT(IN) :: mp_comm
-      INTEGER, INTENT(in), OPTIONAL                      :: grid_span
+      INTEGER, INTENT(IN), OPTIONAL                      :: grid_span
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: cutoff
       INTEGER, DIMENSION(2, 3), INTENT(IN), OPTIONAL     :: bounds, bounds_local
       INTEGER, DIMENSION(3), INTENT(IN), OPTIONAL        :: npts
-      LOGICAL, INTENT(in), OPTIONAL                      :: spherical, odd, fft_usage
-      INTEGER, INTENT(in), OPTIONAL                      :: ncommensurate, icommensurate, blocked
+      LOGICAL, INTENT(IN), OPTIONAL                      :: spherical, odd, fft_usage
+      INTEGER, INTENT(IN), OPTIONAL                      :: ncommensurate, icommensurate, blocked
       TYPE(pw_grid_type), INTENT(IN), OPTIONAL           :: ref_grid
-      INTEGER, DIMENSION(2), INTENT(in), OPTIONAL        :: rs_dims
-      INTEGER, INTENT(in), OPTIONAL                      :: iounit
+      INTEGER, DIMENSION(2), INTENT(IN), OPTIONAL        :: rs_dims
+      INTEGER, INTENT(IN), OPTIONAL                      :: iounit
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_grid_setup'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_grid_create_extended'
 
       INTEGER                                            :: handle, my_icommensurate, &
                                                             my_ncommensurate
@@ -434,7 +433,7 @@ CONTAINS
 
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'pw_grid_create_ghatmap'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_grid_create_ghatmap'
 
       INTEGER                                            :: gpt, handle, l, m, mn, n
 
@@ -532,15 +531,14 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN)         :: cell_hmat, cell_h_inv
       REAL(KIND=dp), INTENT(IN)                          :: cell_deth
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
-
-      CLASS(mp_comm_type), INTENT(IN) :: mp_comm
+      CLASS(mp_comm_type), INTENT(IN)                    :: mp_comm
       INTEGER, DIMENSION(2, 3), INTENT(IN), OPTIONAL     :: bounds_local
-      INTEGER, INTENT(in), OPTIONAL                      :: blocked
-      TYPE(pw_grid_type), INTENT(in), OPTIONAL           :: ref_grid
-      INTEGER, DIMENSION(2), INTENT(in), OPTIONAL        :: rs_dims
-      INTEGER, INTENT(in), OPTIONAL                      :: iounit
+      INTEGER, INTENT(IN), OPTIONAL                      :: blocked
+      TYPE(pw_grid_type), INTENT(IN), OPTIONAL           :: ref_grid
+      INTEGER, DIMENSION(2), INTENT(IN), OPTIONAL        :: rs_dims
+      INTEGER, INTENT(IN), OPTIONAL                      :: iounit
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'pw_grid_setup_internal'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_grid_setup_internal'
 
       INTEGER                                            :: handle, n(3)
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: yz_mask
@@ -785,15 +783,14 @@ CONTAINS
    SUBROUTINE pw_grid_distribute(pw_grid, mp_comm, yz_mask, bounds_local, ref_grid, blocked, rs_dims)
 
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
-
-      CLASS(mp_comm_type), INTENT(IN) :: mp_comm
+      CLASS(mp_comm_type), INTENT(IN)                    :: mp_comm
       INTEGER, DIMENSION(:, :), INTENT(INOUT)            :: yz_mask
       INTEGER, DIMENSION(2, 3), INTENT(IN), OPTIONAL     :: bounds_local
       TYPE(pw_grid_type), INTENT(IN), OPTIONAL           :: ref_grid
       INTEGER, INTENT(IN), OPTIONAL                      :: blocked
-      INTEGER, DIMENSION(2), INTENT(in), OPTIONAL        :: rs_dims
+      INTEGER, DIMENSION(2), INTENT(IN), OPTIONAL        :: rs_dims
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'pw_grid_distribute'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_grid_distribute'
 
       INTEGER                                            :: blocked_local, coor(2), gmax, handle, i, &
                                                             i1, i2, ip, ipl, ipp, itmp, j, l, lby, &
@@ -1166,6 +1163,19 @@ CONTAINS
          pw_grid%para%pos_of_x = 0
       END IF
 
+      ! Compact real-space axis -> cartesian-part lookups (layout 1 = xyZ).
+      ! pw_grid_map_global_point uses these to locate a point's owner in O(1).
+      IF (ALLOCATED(pw_grid%para%part_of_x)) DEALLOCATE (pw_grid%para%part_of_x)
+      IF (ALLOCATED(pw_grid%para%part_of_y)) DEALLOCATE (pw_grid%para%part_of_y)
+      ALLOCATE (pw_grid%para%part_of_x(pw_grid%npts(1)), pw_grid%para%part_of_y(pw_grid%npts(2)))
+      pw_grid%para%part_of_x = 0
+      pw_grid%para%part_of_y = 0
+      DO ip = 0, SIZE(pw_grid%para%bo, 3) - 1
+         CALL pw_grid%para%group%coords(ip, coor)
+         pw_grid%para%part_of_x(pw_grid%para%bo(1, 1, ip, 1):pw_grid%para%bo(2, 1, ip, 1)) = coor(1)
+         pw_grid%para%part_of_y(pw_grid%para%bo(1, 2, ip, 1):pw_grid%para%bo(2, 2, ip, 1)) = coor(2)
+      END DO
+
       CALL timestop(handle)
 
    END SUBROUTINE pw_grid_distribute
@@ -1200,11 +1210,11 @@ CONTAINS
       DO ip = 0, ref_grid%para%group%num_pe - 1
          DO ig = 1, ref_grid%para%nyzray(ip)
             ! go from mapped coordinates to original coordinates
-            ! 1, 2, ..., n-1, n -> 0, 1, ..., (n/2)-1, -(n/2), -(n/2)+1, ..., -2, -1
+            ! 1, 2, ..., n -> 0, 1, ..., (n-1)/2, -(n/2), ..., -2, -1 (n odd or even)
             y = ref_grid%para%yzp(1, ig, ip) - 1
-            IF (y >= ny/2) y = y - ny
+            IF (y >= (ny + 1)/2) y = y - ny
             z = ref_grid%para%yzp(2, ig, ip) - 1
-            IF (z >= nz/2) z = z - nz
+            IF (z >= (nz + 1)/2) z = z - nz
             ! check if this is inside the realm of the new grid
             IF (y < lby .OR. y > uby .OR. z < lbz .OR. z > ubz) CYCLE
             ! go to shifted coordinates
@@ -1402,8 +1412,7 @@ CONTAINS
 
       REAL(KIND=dp), DIMENSION(3, 3)                     :: h_inv
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
-
-      CLASS(mp_comm_type), INTENT(IN) :: mp_comm
+      CLASS(mp_comm_type), INTENT(IN)                    :: mp_comm
       REAL(KIND=dp), INTENT(IN)                          :: cutoff
       INTEGER, DIMENSION(:, :), INTENT(OUT)              :: yz_mask
 
@@ -1485,7 +1494,7 @@ CONTAINS
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
       REAL(KIND=dp), INTENT(IN)                          :: cutoff
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_grid_assign'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_grid_assign'
 
       INTEGER                                            :: gpt, handle, i, ip, l, lby, lbz, ll, m, &
                                                             mm, n, n_upperlimit, nn
@@ -1726,20 +1735,20 @@ CONTAINS
    SUBROUTINE pw_grid_allocate(pw_grid, ng, bounds)
 
       ! Argument
-      TYPE(pw_grid_type), INTENT(INOUT)        :: pw_grid
-      INTEGER, INTENT(IN)                      :: ng
-      INTEGER, DIMENSION(:, :), INTENT(IN)     :: bounds
+      TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
+      INTEGER, INTENT(IN)                                :: ng
+      INTEGER, DIMENSION(:, :), INTENT(IN)               :: bounds
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'pw_grid_allocate'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_grid_allocate'
 
-      INTEGER                                    :: nmaps
-#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_PW)
-      INTEGER(KIND=C_SIZE_T)                     :: length
-      TYPE(C_PTR)                                :: cptr_g_hatmap
-      INTEGER                                    :: stat
+      INTEGER                                            :: nmaps
+#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_FFT)
+      INTEGER(KIND=C_SIZE_T)                             :: length
+      TYPE(C_PTR)                                        :: cptr_g_hatmap
+      INTEGER                                            :: stat
 #endif
 
-      INTEGER                                  :: handle
+      INTEGER                                            :: handle
 
       CALL timeset(routineN, handle)
 
@@ -1749,7 +1758,7 @@ CONTAINS
 
       nmaps = 1
       IF (pw_grid%grid_span == HALFSPACE) nmaps = 2
-#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_PW)
+#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_FFT)
       CALL offload_activate_chosen_device()
 
       length = INT(int_size*MAX(ng, 1)*MAX(nmaps, 1), KIND=C_SIZE_T)
@@ -1801,7 +1810,7 @@ CONTAINS
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
       TYPE(pw_grid_type), INTENT(IN), OPTIONAL           :: ref_grid
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_grid_sort'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_grid_sort'
 
       INTEGER                                            :: handle, i, ig, ih, ip, is, it, ng, ngr
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: idx
@@ -1981,7 +1990,7 @@ CONTAINS
       INTEGER, DIMENSION(:, :), INTENT(IN)               :: g_hat
       INTEGER, DIMENSION(:), INTENT(INOUT)               :: idx
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'sort_shells'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'sort_shells'
       REAL(KIND=dp), PARAMETER                           :: small = 5.e-16_dp
 
       INTEGER                                            :: handle, ig, ng, s1, s2
@@ -2070,7 +2079,7 @@ CONTAINS
       TYPE(pw_grid_type), INTENT(INOUT)                  :: pw_grid
       INTEGER, DIMENSION(:, :), INTENT(OUT)              :: yz
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_grid_remap'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_grid_remap'
 
       INTEGER                                            :: gpt, handle, i, ip, is, j, m, n
 
@@ -2199,11 +2208,11 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE pw_grid_release(pw_grid)
 
-      TYPE(pw_grid_type), POINTER              :: pw_grid
+      TYPE(pw_grid_type), POINTER                        :: pw_grid
 
-#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_PW)
-      INTEGER, POINTER :: dummy_ptr
-      INTEGER          :: stat
+#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_FFT)
+      INTEGER, POINTER                                   :: dummy_ptr
+      INTEGER                                            :: stat
 #endif
 
       IF (ASSOCIATED(pw_grid)) THEN
@@ -2223,7 +2232,7 @@ CONTAINS
                DEALLOCATE (pw_grid%g_hat)
             END IF
             IF (ASSOCIATED(pw_grid%g_hatmap)) THEN
-#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_PW)
+#if defined(__OFFLOAD) && !defined(__NO_OFFLOAD_FFT)
                dummy_ptr => pw_grid%g_hatmap(1, 1)
                stat = offload_free_pinned_mem(c_loc(dummy_ptr))
                CPASSERT(stat == 0)
@@ -2271,6 +2280,12 @@ CONTAINS
             IF (ALLOCATED(pw_grid%para%pos_of_x)) THEN
                DEALLOCATE (pw_grid%para%pos_of_x)
             END IF
+            IF (ALLOCATED(pw_grid%para%part_of_x)) THEN
+               DEALLOCATE (pw_grid%para%part_of_x)
+            END IF
+            IF (ALLOCATED(pw_grid%para%part_of_y)) THEN
+               DEALLOCATE (pw_grid%para%part_of_y)
+            END IF
 
             IF (ASSOCIATED(pw_grid)) THEN
                DEALLOCATE (pw_grid)
@@ -2279,5 +2294,45 @@ CONTAINS
       END IF
       NULLIFY (pw_grid)
    END SUBROUTINE pw_grid_release
+
+! **************************************************************************************************
+!> \brief Map a real-space grid point to the owning rank and the owner's local (column-major) index.
+!> \param pw_grid ...
+!> \param i global x index (within pw_grid%bounds(:,1))
+!> \param j global y index
+!> \param k global z index
+!> \param owner owning MPI rank
+!> \param local_index one-based local index on \p owner, in the ordering used by local-grid loops
+! **************************************************************************************************
+   SUBROUTINE pw_grid_map_global_point(pw_grid, i, j, k, owner, local_index)
+      TYPE(pw_grid_type), INTENT(IN), POINTER            :: pw_grid
+      INTEGER, INTENT(IN)                                :: i, j, k
+      INTEGER, INTENT(OUT)                               :: owner, local_index
+
+      INTEGER                                            :: ic, jc, kc, nlocal_x, nlocal_y, xlo, ylo
+      INTEGER, DIMENSION(2)                              :: cart_pos
+
+      CPASSERT(ALLOCATED(pw_grid%para%bo))
+      CPASSERT(ALLOCATED(pw_grid%para%part_of_x))
+      CPASSERT(ALLOCATED(pw_grid%para%part_of_y))
+
+      ! Compact 1..npts indexing, matching pw_grid%para%bo and the axis lookups.
+      ic = i - pw_grid%bounds(1, 1) + 1
+      jc = j - pw_grid%bounds(1, 2) + 1
+      kc = k - pw_grid%bounds(1, 3) + 1
+      CPASSERT(ic >= 1 .AND. ic <= SIZE(pw_grid%para%part_of_x))
+      CPASSERT(jc >= 1 .AND. jc <= SIZE(pw_grid%para%part_of_y))
+
+      cart_pos = [pw_grid%para%part_of_x(ic), pw_grid%para%part_of_y(jc)]
+      CALL pw_grid%para%group%rank_cart(cart_pos, owner)
+
+      xlo = pw_grid%para%bo(1, 1, owner, 1)
+      ylo = pw_grid%para%bo(1, 2, owner, 1)
+      nlocal_x = pw_grid%para%bo(2, 1, owner, 1) - xlo + 1
+      nlocal_y = pw_grid%para%bo(2, 2, owner, 1) - ylo + 1
+      ! Layout 1 (xyZ) keeps z undistributed, so bo(1,3,owner,1) is always 1.
+      local_index = 1 + (ic - xlo) + nlocal_x*((jc - ylo) + nlocal_y*(kc - 1))
+
+   END SUBROUTINE pw_grid_map_global_point
 
 END MODULE pw_grids

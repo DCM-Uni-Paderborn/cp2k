@@ -39,8 +39,11 @@ MODULE nlo
                                               mu_perm
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
    USE qs_moments,                      ONLY: build_local_moment_matrix_rs_img
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE scf_control_types,               ONLY: scf_control_type
 #include "../base/base_uses.f90"
 
@@ -48,7 +51,7 @@ MODULE nlo
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'nlo'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'nlo'
 
    PUBLIC :: create_nonlinear_optics_section, run_nlo
 
@@ -144,17 +147,28 @@ CONTAINS
    SUBROUTINE run_nlo(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'run_nlo'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'run_nlo'
 
       INTEGER                                            :: handle
       LOGICAL                                            :: nlo_present
       TYPE(nlo_type)                                     :: nlo_env
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(section_vals_type), POINTER                   :: input, nlo_section
 
       CALL get_qs_env(qs_env, input=input)
       nlo_section => section_vals_get_subs_vals(input, 'PROPERTIES%NONLINEAR_OPTICS')
       CALL section_vals_val_get(nlo_section, '_SECTION_PARAMETERS_', l_val=nlo_present)
       IF (.NOT. nlo_present) RETURN
+
+      CALL get_qs_env(qs_env, ks_env=ks_env)
+      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      IF (ASSOCIATED(inverse)) THEN
+         IF (inverse%enabled) THEN
+            ! Native image matrices omit the complete UPF operators and position response.
+            CPABORT('NONLINEAR_OPTICS for USPP/PAW is not implemented yet')
+         END IF
+      END IF
 
       CALL timeset(routineN, handle)
 
@@ -188,7 +202,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(nlo_type), INTENT(INOUT)                      :: nlo_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'nlo_prepare_environment'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'nlo_prepare_environment'
 
       INTEGER                                            :: handle, ik, iw
       LOGICAL                                            :: scf_has_kpoints
@@ -278,11 +292,11 @@ CONTAINS
    SUBROUTINE nlo_write_susceptibility(nlo_env)
       TYPE(nlo_type), INTENT(INOUT)                      :: nlo_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'nlo_write_susceptibility'
-      CHARACTER(len=3), PARAMETER :: &
-         omega_subscript(5) = [CHARACTER(len=3) :: '₁', '₂', '₃', '₄', '₅']
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'nlo_write_susceptibility'
+      CHARACTER(LEN=3), PARAMETER :: &
+         omega_subscript(5) = [CHARACTER(LEN=3) :: '₁', '₂', '₃', '₄', '₅']
 
-      CHARACTER(len=80)                                  :: heading_2d, heading_3d
+      CHARACTER(LEN=80)                                  :: heading_2d, heading_3d
       COMPLEX(dp), ALLOCATABLE                           :: chi_flat(:, :), current_flat_sum(:, :)
       INTEGER                                            :: a, c, code, handle, i_case, iw
       LOGICAL                                            :: zero_output
@@ -371,9 +385,9 @@ CONTAINS
 ! **************************************************************************************************
    PURE FUNCTION nlo_tensor_indices(order, output_direction, code) RESULT(indices)
       INTEGER, INTENT(IN)                                :: order, output_direction, code
-      CHARACTER(len=6)                                   :: indices
+      CHARACTER(LEN=6)                                   :: indices
 
-      CHARACTER(len=*), PARAMETER                        :: axes = 'XYZ'
+      CHARACTER(LEN=*), PARAMETER                        :: axes = 'XYZ'
 
       INTEGER                                            :: field, input_direction, remaining_code
 

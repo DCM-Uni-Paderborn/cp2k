@@ -14,21 +14,22 @@
 ! **************************************************************************************************
 MODULE mathlib
 
-   USE kinds, ONLY: default_string_length, &
-                    dp
-   USE mathconstants, ONLY: euler, &
-                            fac, &
-                            oorootpi, &
-                            pi, &
-                            z_one, &
-                            z_zero
+   USE kinds,                           ONLY: default_string_length,&
+                                              dp
+   USE mathconstants,                   ONLY: euler,&
+                                              fac,&
+                                              oorootpi,&
+                                              pi,&
+                                              z_one,&
+                                              z_zero
 #include "../base/base_uses.f90"
+
    #:include 'expint.fypp'
 
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'mathlib'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'mathlib'
    REAL(KIND=dp), PARAMETER             :: eps_geo = 1.0E-6_dp
 
    ! Public subroutines
@@ -37,6 +38,7 @@ MODULE mathlib
              jacobi, &
              diamat_all, &
              invmat, &
+             invcmat, &
              invmat_symm, &
              invert_matrix, &
              get_pseudo_inverse_svd, &
@@ -385,7 +387,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: eigval
       LOGICAL, INTENT(IN), OPTIONAL                      :: dac
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'diamat_all'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'diamat_all'
 
       INTEGER                                            :: handle, info, liwork, lwork, n, nb
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: iwork
@@ -1565,7 +1567,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: d
       REAL(KIND=dp), DIMENSION(:, :), INTENT(OUT)        :: v
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'diag'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'diag'
       INTEGER, PARAMETER                                 :: maxit = 100
       REAL(KIND=dp), PARAMETER                           :: a_eps = 1.0E-10_dp, d_eps = 1.0E-3_dp
 
@@ -1754,15 +1756,15 @@ CONTAINS
 !> \author Hossein Banihashemian
 ! **************************************************************************************************
    SUBROUTINE erfc_cutoff(eps, omg, r_cutoff)
-      REAL(dp), INTENT(in)  :: eps, omg
-      REAL(dp), INTENT(out) :: r_cutoff
+      REAL(dp), INTENT(IN)                               :: eps, omg
+      REAL(dp), INTENT(OUT)                              :: r_cutoff
 
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'erfc_cutoff'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'erfc_cutoff'
 
-      REAL(dp), PARAMETER :: abstol = 1E-10_dp, soltol = 1E-16_dp
-      REAL(dp) :: r0, f0, fprime0, delta_r
-      INTEGER :: iter, handle
-      INTEGER, PARAMETER :: iterMAX = 1000
+      REAL(dp), PARAMETER                                :: abstol = 1E-10_dp, soltol = 1E-16_dp
+      REAL(dp)                                           :: r0, f0, fprime0, delta_r
+      INTEGER                                            :: iter, handle
+      INTEGER, PARAMETER                                 :: iterMAX = 1000
 
       CALL timeset(routineN, handle)
 
@@ -1790,8 +1792,8 @@ CONTAINS
 !> \param df ...
 ! **************************************************************************************************
       ELEMENTAL SUBROUTINE eval_transc_func(r, eps, omega, fn, df)
-         REAL(dp), INTENT(in)                               :: r, eps, omega
-         REAL(dp), INTENT(out)                              :: fn, df
+         REAL(dp), INTENT(IN)                               :: r, eps, omega
+         REAL(dp), INTENT(OUT)                              :: fn, df
 
          REAL(dp)                                           :: qr
 
@@ -1813,7 +1815,7 @@ CONTAINS
       COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(OUT)     :: eigenvectors
       REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: eigenvalues
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'diag_complex'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'diag_complex'
 
       COMPLEX(KIND=dp), DIMENSION(:), ALLOCATABLE        :: work
       INTEGER                                            :: handle, info, liwork, lrwork, lwork, n
@@ -1875,9 +1877,9 @@ CONTAINS
       n = SIZE(matrix, 1)
       ALLOCATE (matrix_c(n, n), eigenvalues(n))
 
-      matrix_c(:, :) = CMPLX(0.0_dp, -matrix, kind=dp)
+      matrix_c(:, :) = CMPLX(0.0_dp, -matrix, KIND=dp)
       CALL diag_complex(matrix_c, evecs, eigenvalues)
-      evals = CMPLX(0.0_dp, eigenvalues, kind=dp)
+      evals = CMPLX(0.0_dp, eigenvalues, KIND=dp)
 
       DEALLOCATE (matrix_c, eigenvalues)
    END SUBROUTINE diag_antisym
@@ -1892,13 +1894,13 @@ CONTAINS
 !>    11.2025 created [Stepan Marek]
 ! **************************************************************************************************
    SUBROUTINE zgemm_square_2(A_in, A_trans, B_in, B_trans, C_out)
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(IN)      :: A_in
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(IN)      :: A_in
       CHARACTER, INTENT(IN)                              :: A_trans
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(IN)      :: B_in
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(IN)      :: B_in
       CHARACTER, INTENT(IN)                              :: B_trans
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(INOUT)   :: C_out
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(INOUT)   :: C_out
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'zgemm_square_2'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'zgemm_square_2'
 
       INTEGER                                            :: handle, n
 
@@ -1937,13 +1939,13 @@ CONTAINS
 !>    11.2025 created [Stepan Marek]
 ! **************************************************************************************************
    SUBROUTINE dgemm_square_2(A_in, A_trans, B_in, B_trans, C_out)
-      REAL(kind=dp), DIMENSION(:, :), INTENT(IN)         :: A_in
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: A_in
       CHARACTER, INTENT(IN)                              :: A_trans
-      REAL(kind=dp), DIMENSION(:, :), INTENT(IN)         :: B_in
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: B_in
       CHARACTER, INTENT(IN)                              :: B_trans
-      REAL(kind=dp), DIMENSION(:, :), INTENT(INOUT)      :: C_out
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: C_out
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dgemm_square_2'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dgemm_square_2'
 
       INTEGER                                            :: handle, n
 
@@ -1984,17 +1986,17 @@ CONTAINS
 !>    11.2025 created [Stepan Marek]
 ! **************************************************************************************************
    SUBROUTINE zgemm_square_3(A_in, A_trans, B_in, B_trans, C_in, C_trans, D_out)
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(IN)      :: A_in
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(IN)      :: A_in
       CHARACTER, INTENT(IN)                              :: A_trans
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(IN)      :: B_in
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(IN)      :: B_in
       CHARACTER, INTENT(IN)                              :: B_trans
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(IN)      :: C_in
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(IN)      :: C_in
       CHARACTER, INTENT(IN)                              :: C_trans
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(INOUT)   :: D_out
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(INOUT)   :: D_out
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'zgemm_square_3'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'zgemm_square_3'
 
-      COMPLEX(kind=dp), ALLOCATABLE, DIMENSION(:, :)     :: work
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: work
       INTEGER                                            :: handle, n
 
       n = SIZE(A_in, 1)
@@ -2046,18 +2048,18 @@ CONTAINS
 !>    11.2025 created [Stepan Marek]
 ! **************************************************************************************************
    SUBROUTINE dgemm_square_3(A_in, A_trans, B_in, B_trans, C_in, C_trans, D_out)
-      REAL(kind=dp), DIMENSION(:, :), INTENT(IN)         :: A_in
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: A_in
       CHARACTER, INTENT(IN)                              :: A_trans
-      REAL(kind=dp), DIMENSION(:, :), INTENT(IN)         :: B_in
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: B_in
       CHARACTER, INTENT(IN)                              :: B_trans
-      REAL(kind=dp), DIMENSION(:, :), INTENT(IN)         :: C_in
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: C_in
       CHARACTER, INTENT(IN)                              :: C_trans
-      REAL(kind=dp), DIMENSION(:, :), INTENT(INOUT)      :: D_out
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: D_out
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dgemm_square_3'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dgemm_square_3'
 
       INTEGER                                            :: handle, n
-      REAL(kind=dp), ALLOCATABLE, DIMENSION(:, :)        :: work
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: work
 
       n = SIZE(A_in, 1)
       IF (n /= SIZE(A_in, 2)) CPABORT("Non-square array 1 (A).")
@@ -2095,6 +2097,39 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE dgemm_square_3
+! **************************************************************************************************
+!> \brief returns inverse of complex matrix using the lapack routines ZGETRF and ZGETRI, inplace
+!> \param a ...
+!> \param info ...
+! **************************************************************************************************
+   SUBROUTINE invcmat(a, info)
+      COMPLEX(KIND=dp), INTENT(INOUT)                    :: a(:, :)
+      INTEGER, INTENT(OUT)                               :: info
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'invcmat'
+
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: work(:)
+      INTEGER                                            :: handle, lwork, n
+      INTEGER, ALLOCATABLE                               :: ipiv(:)
+
+      CALL timeset(routineN, handle)
+
+      n = SIZE(a, 1)
+      lwork = 20*n
+      ALLOCATE (ipiv(n))
+      ALLOCATE (work(lwork))
+      ipiv = 0
+      work = 0._dp
+      info = 0
+      CALL zgetrf(n, n, a, n, ipiv, info)
+      IF (info == 0) THEN
+         CALL zgetri(n, a, n, ipiv, work, lwork, info)
+      END IF
+      DEALLOCATE (ipiv, work)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE invcmat
 
 ! **************************************************************************************************
 !> \brief Solve the generalized eigenvalue equation for complex matrices A*v = B*v*λ
@@ -2105,16 +2140,14 @@ CONTAINS
 !> \author Shridhar Shanbhag
 ! **************************************************************************************************
    SUBROUTINE geeig_right(A_in, B_in, eigenvalues, eigenvectors)
-      COMPLEX(kind=dp), DIMENSION(:, :), INTENT(IN)      :: A_in, B_in
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(IN)      :: A_in, B_in
       REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: eigenvalues
       COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(OUT)     :: eigenvectors
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'geeig_right'
-      COMPLEX(KIND=dp), PARAMETER :: cone = CMPLX(1.0_dp, 0.0_dp, KIND=dp), &
-                                     czero = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'geeig_right'
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: cevals
-      COMPLEX(kind=dp), ALLOCATABLE, DIMENSION(:, :)     :: A, B, work
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: A, B, work
       INTEGER                                            :: handle, i, icol, irow, lda, ldb, ldc, &
                                                             nao, nc, ncol, nmo, nx
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: evals
@@ -2151,7 +2184,7 @@ CONTAINS
          ! Set NULL space in eigenvector matrix of S to zero
          DO icol = nc + 1, nao
             DO irow = 1, nao
-               work(irow, icol) = czero
+               work(irow, icol) = z_zero
             END DO
          END DO
          ! Set small eigenvalues to a dummy save value
@@ -2168,7 +2201,7 @@ CONTAINS
       IF (nc /= nao) THEN
          ! set diagonal values to save large value
          DO icol = nc + 1, nao
-            A(icol, icol) = 10000*cone
+            A(icol, icol) = 10000*z_one
          END DO
       END IF
       ! Diagonalize
@@ -2179,8 +2212,8 @@ CONTAINS
       lda = SIZE(work, 1)
       ldb = SIZE(B, 1)
       ldc = SIZE(eigenvectors, 1)
-      CALL ZGEMM("N", "N", nao, nx, nc, cone, work, &
-                 lda, B, ldb, czero, eigenvectors, ldc)
+      CALL ZGEMM("N", "N", nao, nx, nc, z_one, work, &
+                 lda, B, ldb, z_zero, eigenvectors, ldc)
 
       DEALLOCATE (evals, cevals, work, B, A)
 

@@ -13,6 +13,7 @@
 MODULE rt_propagation_utils
    USE atomic_kind_types,               ONLY: atomic_kind_type
    USE cell_types,                      ONLY: cell_type
+   USE cp_array_utils,                  ONLY: cp_1d_r_p_type
    USE cp_blacs_env,                    ONLY: cp_blacs_env_type
    USE cp_control_types,                ONLY: dft_control_type,&
                                               rtp_control_type
@@ -81,6 +82,13 @@ MODULE rt_propagation_utils
    USE qs_kind_types,                   ONLY: qs_kind_type
    USE qs_ks_types,                     ONLY: qs_ks_did_change,&
                                               qs_ks_env_type
+   USE qs_loc_states,                   ONLY: get_localization_info
+   USE qs_loc_types,                    ONLY: qs_loc_env_create,&
+                                              qs_loc_env_release,&
+                                              qs_loc_env_type
+   USE qs_loc_utils,                    ONLY: loc_set_mo_coeff,&
+                                              qs_loc_control_init,&
+                                              qs_loc_init
    USE qs_mo_io,                        ONLY: read_mo_set_from_restart,&
                                               read_rt_mos_from_restart,&
                                               write_mo_set_to_output_unit
@@ -107,6 +115,7 @@ MODULE rt_propagation_utils
    PRIVATE
 
    PUBLIC :: get_restart_wfn, &
+             rt_localize_initial_mos, &
              calc_S_derivs, &
              calc_update_rho, &
              calc_update_rho_sparse, &
@@ -117,9 +126,91 @@ MODULE rt_propagation_utils
              read_moments, &
              recalculate_fields
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'rt_propagation_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'rt_propagation_utils'
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Replaces the occupied orbitals of the initial wavefunction by the localized orbitals
+!>        defined in DFT%LOCALIZE (REAL_TIME_PROPAGATION%LOCALIZE_INITIAL_WFN).
+!>        The density matrix is unchanged, only the orbital representation differs.
+!> \param qs_env ...
+!> \param mo_array the MOs of qs_env, overwritten by the localized ones
+! **************************************************************************************************
+   SUBROUTINE rt_localize_initial_mos(qs_env, mo_array)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(mo_set_type), DIMENSION(:), INTENT(INOUT)     :: mo_array
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'rt_localize_initial_mos'
+
+      INTEGER                                            :: handle, ispin, output_unit
+      INTEGER, DIMENSION(:, :, :), POINTER               :: marked_states
+      TYPE(cp_1d_r_p_type), DIMENSION(:), POINTER        :: occupied_evals
+      TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:)        :: mo_localized, occupied_orbs
+      TYPE(cp_logger_type), POINTER                      :: logger
+      TYPE(particle_list_type), POINTER                  :: particles
+      TYPE(pw_c1d_gs_type)                               :: wf_g
+      TYPE(pw_env_type), POINTER                         :: pw_env
+      TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
+      TYPE(pw_r3d_rs_type)                               :: wf_r
+      TYPE(qs_loc_env_type), POINTER                     :: qs_loc_env
+      TYPE(qs_subsys_type), POINTER                      :: subsys
+      TYPE(section_vals_type), POINTER                   :: input, loc_section
+
+      CALL timeset(routineN, handle)
+
+      NULLIFY (auxbas_pw_pool, input, loc_section, marked_states, occupied_evals, particles, &
+               pw_env, qs_loc_env, subsys)
+      logger => cp_get_default_logger()
+      output_unit = cp_logger_get_default_io_unit(logger)
+
+      CALL get_qs_env(qs_env, input=input, pw_env=pw_env, subsys=subsys)
+      CALL qs_subsys_get(subsys, particles=particles)
+      loc_section => section_vals_get_subs_vals(input, "DFT%LOCALIZE")
+
+      IF (output_unit > 0) THEN
+         WRITE (UNIT=output_unit, FMT="(/,T2,A)") &
+            "RTP| Localizing the occupied orbitals of the initial wavefunction"
+      END IF
+
+      ALLOCATE (occupied_orbs(SIZE(mo_array)), mo_localized(SIZE(mo_array)))
+      ALLOCATE (occupied_evals(SIZE(mo_array)))
+      DO ispin = 1, SIZE(mo_array)
+         occupied_orbs(ispin) = mo_array(ispin)%mo_coeff
+         occupied_evals(ispin)%array => mo_array(ispin)%eigenvalues
+         CALL cp_fm_create(mo_localized(ispin), mo_array(ispin)%mo_coeff%matrix_struct)
+         CALL cp_fm_to_fm(mo_array(ispin)%mo_coeff, mo_localized(ispin))
+      END DO
+
+      ALLOCATE (qs_loc_env)
+      CALL qs_loc_env_create(qs_loc_env)
+      CALL qs_loc_control_init(qs_loc_env, loc_section, do_homo=.TRUE.)
+      IF (.NOT. qs_loc_env%do_localize) THEN
+         CALL cp_abort(__LOCATION__, "LOCALIZE_INITIAL_WFN requires the DFT%LOCALIZE section "// &
+                       "with a localization METHOD")
+      END IF
+      CALL qs_loc_init(qs_env, qs_loc_env, loc_section, mo_localized, do_homo=.TRUE., &
+                       do_mo_cubes=.FALSE.)
+
+      CALL pw_env_get(pw_env, auxbas_pw_pool=auxbas_pw_pool)
+      CALL auxbas_pw_pool%create_pw(wf_r)
+      CALL auxbas_pw_pool%create_pw(wf_g)
+      CALL get_localization_info(qs_env, qs_loc_env, loc_section, mo_localized, wf_r, wf_g, &
+                                 particles, occupied_orbs, occupied_evals, marked_states)
+      CALL auxbas_pw_pool%give_back_pw(wf_r)
+      CALL auxbas_pw_pool%give_back_pw(wf_g)
+
+      CALL loc_set_mo_coeff(qs_env, qs_loc_env, mo_array, mo_localized)
+
+      CALL cp_fm_release(mo_localized)
+      DEALLOCATE (occupied_orbs, occupied_evals)
+      CALL qs_loc_env_release(qs_loc_env)
+      DEALLOCATE (qs_loc_env)
+      IF (ASSOCIATED(marked_states)) DEALLOCATE (marked_states)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE rt_localize_initial_mos
 
 ! **************************************************************************************************
 !> \brief Calculates dS/dR respectily the velocity weighted derivatves
@@ -304,6 +395,11 @@ CONTAINS
                                        dft_section=dft_section)
          CALL set_uniform_occupation_mo_array(mo_array, nspin)
 
+         ! localize before WFN_MIX, which then acts on the localized orbitals
+         IF (dft_control%rtp_control%localize_initial_wfn .AND. .NOT. rtp%linear_scaling) THEN
+            CALL rt_localize_initial_mos(qs_env, mo_array)
+         END IF
+
          IF (dft_control%rtp_control%apply_wfn_mix_init_restart) THEN
             CALL wfn_mix(mo_array, particle_set, dft_section, qs_kind_set, para_env, output_unit, &
                          for_rtp=.TRUE.)
@@ -430,7 +526,7 @@ CONTAINS
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'calc_update_rho'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'calc_update_rho'
       REAL(KIND=dp), PARAMETER                           :: one = 1.0_dp, zero = 0.0_dp
 
       INTEGER                                            :: handle, i, im, ncol, re
@@ -522,7 +618,7 @@ CONTAINS
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calc_update_rho_sparse'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calc_update_rho_sparse'
       REAL(KIND=dp), PARAMETER                           :: zero = 0.0_dp
 
       INTEGER                                            :: handle, ispin
@@ -621,7 +717,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(rt_prop_type), POINTER                        :: rtp
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'write_rtp_mos_to_output_unit'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'write_rtp_mos_to_output_unit'
 
       CHARACTER(LEN=10)                                  :: spin
       CHARACTER(LEN=2*default_string_length)             :: name
@@ -884,7 +980,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE warn_section_unused(section, subsection_name, error_message)
       TYPE(section_vals_type), POINTER                   :: section
-      CHARACTER(len=*)                                   :: subsection_name, error_message
+      CHARACTER(LEN=*)                                   :: subsection_name, error_message
 
       LOGICAL                                            :: explicit
       TYPE(section_vals_type), POINTER                   :: target_section
@@ -906,15 +1002,15 @@ CONTAINS
    SUBROUTINE read_moments(moments_section, orig_start, current_start, moments, times, mom_read)
       TYPE(section_vals_type), POINTER                   :: moments_section
       INTEGER                                            :: orig_start, current_start
-      COMPLEX(kind=dp), DIMENSION(:, :, :), POINTER      :: moments
-      REAL(kind=dp), DIMENSION(:), OPTIONAL, POINTER     :: times
+      COMPLEX(KIND=dp), DIMENSION(:, :, :), POINTER      :: moments
+      REAL(KIND=dp), DIMENSION(:), OPTIONAL, POINTER     :: times
       LOGICAL, OPTIONAL                                  :: mom_read
 
-      CHARACTER(len=14), DIMENSION(4)                    :: file_extensions
-      CHARACTER(len=default_path_length)                 :: save_name_im, save_name_re
+      CHARACTER(LEN=14), DIMENSION(4)                    :: file_extensions
+      CHARACTER(LEN=default_path_length)                 :: save_name_im, save_name_re
       INTEGER                                            :: i, k, max_n, n, n_spin, unit_im, unit_re
-      REAL(kind=dp)                                      :: time
-      REAL(kind=dp), DIMENSION(3)                        :: moments_im, moments_re
+      REAL(KIND=dp)                                      :: time
+      REAL(KIND=dp), DIMENSION(3)                        :: moments_im, moments_re
       TYPE(cp_logger_type), POINTER                      :: logger
 
 ! Whether at least some moments where extracted from the files
@@ -952,7 +1048,7 @@ CONTAINS
                READ (unit_im, '(E20.8E3,E20.8E3,E20.8E3,E20.8E3,E20.8E3)') time, &
                   moments_im(1), moments_im(2), moments_im(3)
                DO k = 1, 3
-                  moments(i, k, n) = CMPLX(moments_re(k), moments_im(k), kind=dp)
+                  moments(i, k, n) = CMPLX(moments_re(k), moments_im(k), KIND=dp)
                END DO
                IF (PRESENT(times)) THEN
                   times(n) = time/femtoseconds
@@ -962,7 +1058,7 @@ CONTAINS
             CALL close_file(unit_re)
             CALL close_file(unit_im)
          ELSE
-            moments(i, :, 1:max_n) = CMPLX(0.0, 0.0, kind=dp)
+            moments(i, :, 1:max_n) = CMPLX(0.0, 0.0, KIND=dp)
             CPWARN("Could not read at least one moments file - missing trace is set to zero.")
          END IF
       END DO
@@ -980,13 +1076,13 @@ CONTAINS
 !> \author Stepan Marek
 ! **************************************************************************************************
    SUBROUTINE recalculate_fields(fields, times, orig_start, i_start, dft_control)
-      COMPLEX(kind=dp), DIMENSION(:, :), POINTER         :: fields
-      REAL(kind=dp), DIMENSION(:), POINTER               :: times
+      COMPLEX(KIND=dp), DIMENSION(:, :), POINTER         :: fields
+      REAL(KIND=dp), DIMENSION(:), POINTER               :: times
       INTEGER                                            :: orig_start, i_start
       TYPE(dft_control_type), POINTER                    :: dft_control
 
       INTEGER                                            :: i, max_n
-      REAL(kind=dp), DIMENSION(3)                        :: field
+      REAL(KIND=dp), DIMENSION(3)                        :: field
 
       max_n = i_start - orig_start + 1
 

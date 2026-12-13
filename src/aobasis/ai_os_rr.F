@@ -7,22 +7,28 @@
 
 MODULE ai_os_rr
 
-   USE gamma, ONLY: fgamma => fgamma_0
-   USE kinds, ONLY: dp
-   USE orbital_pointers, ONLY: coset, indco, ncoset
+   USE gamma,                           ONLY: fgamma => fgamma_0
+   USE kinds,                           ONLY: dp
+   USE orbital_pointers,                ONLY: coset,&
+                                              indco,&
+                                              ncoset
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'ai_os_rr'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ai_os_rr'
    PRIVATE
 
    ! *** Public subroutines ***
 
-   PUBLIC :: os_rr_ovlp, os_rr_ovlp3, os_rr_coul, os_rr_radial, os_rr_coulomb3
+   PUBLIC :: os_rr_ovlp, os_rr_ovlp_1d, os_rr_ovlp3, os_rr_coul, os_rr_radial, os_rr_coulomb3
 
    INTERFACE os_rr_ovlp
       MODULE PROCEDURE os_rr_ovlp_real, os_rr_ovlp_complex
    END INTERFACE os_rr_ovlp
+
+   INTERFACE os_rr_ovlp_1d
+      MODULE PROCEDURE os_rr_ovlp_1d_real, os_rr_ovlp_1d_complex
+   END INTERFACE os_rr_ovlp_1d
 
    INTERFACE os_rr_ovlp3
       MODULE PROCEDURE os_rr_ovlp3_real, os_rr_ovlp3_complex
@@ -51,13 +57,14 @@ CONTAINS
 !> \version 1.0
 ! **************************************************************************************************
       SUBROUTINE os_rr_ovlp_${suffix}$ (rap, la_max, rbp, lb_max, zet, ldrr, rr)
-         ${integral_type}$ (dp), DIMENSION(3), INTENT(IN)     :: rap
+         ${integral_type}$ (dp), DIMENSION(3), INTENT(IN)    :: rap
          INTEGER, INTENT(IN)                                :: la_max
-         ${integral_type}$ (dp), DIMENSION(3), INTENT(IN)     :: rbp
+         ${integral_type}$ (dp), DIMENSION(3), INTENT(IN)    :: rbp
          INTEGER, INTENT(IN)                                :: lb_max
          REAL(dp), INTENT(IN)                               :: zet
          INTEGER, INTENT(IN)                                :: ldrr
-         ${integral_type}$ (dp), DIMENSION(0:ldrr - 1, 0:ldrr - 1, 3) :: rr
+         ${integral_type}$ (dp), &
+            DIMENSION(0:ldrr - 1, 0:ldrr - 1, 3)                :: rr
 
          INTEGER                                            :: idir
 
@@ -76,12 +83,14 @@ CONTAINS
 !> \param rr normalized moments with zeroth-degree value one
 ! **************************************************************************************************
       PURE SUBROUTINE os_rr_ovlp_1d_${suffix}$ (rap, la_max, rbp, lb_max, zet, rr)
-         ${integral_type}$ (dp), INTENT(IN) :: rap, rbp
-         INTEGER, INTENT(IN) :: la_max, lb_max
-         REAL(dp), INTENT(IN) :: zet
-         ${integral_type}$ (dp), INTENT(INOUT) :: rr(0:, 0:)
+         ${integral_type}$ (dp), INTENT(IN)                  :: rap
+         INTEGER, INTENT(IN)                                :: la_max
+         ${integral_type}$ (dp), INTENT(IN)                  :: rbp
+         INTEGER, INTENT(IN)                                :: lb_max
+         REAL(dp), INTENT(IN)                               :: zet
+         ${integral_type}$ (dp), INTENT(INOUT)               :: rr(0:, 0:)
 
-         INTEGER :: la, lam1, lap1, lb, lbm1, lbp1
+         INTEGER                                            :: la, lam1, lap1, lb, lbm1, lbp1
          REAL(dp)                                           :: g
 
          g = 0.5_dp/zet
@@ -128,13 +137,17 @@ CONTAINS
 !> \param rr normalized tables indexed by A/B/C degrees and Cartesian axis
 ! **************************************************************************************************
       SUBROUTINE os_rr_ovlp3_${suffix}$ (rap, la_max, rbp, lb_max, rcp, lc_max, zet, rr)
-         ${integral_type}$ (dp), INTENT(IN) :: rap(3), rbp(3), rcp(3)
-         INTEGER, INTENT(IN) :: la_max, lb_max, lc_max
-         REAL(dp), INTENT(IN) :: zet
-         ${integral_type}$ (dp), INTENT(INOUT) :: rr(0:, 0:, 0:, :)
+         ${integral_type}$ (dp), INTENT(IN)                  :: rap(3)
+         INTEGER, INTENT(IN)                                :: la_max
+         ${integral_type}$ (dp), INTENT(IN)                  :: rbp(3)
+         INTEGER, INTENT(IN)                                :: lb_max
+         ${integral_type}$ (dp), INTENT(IN)                  :: rcp(3)
+         INTEGER, INTENT(IN)                                :: lc_max
+         REAL(dp), INTENT(IN)                               :: zet
+         ${integral_type}$ (dp), INTENT(INOUT)               :: rr(0:, 0:, 0:, :)
 
-         INTEGER :: a, b, c, idir
-         REAL(dp) :: g
+         INTEGER                                            :: a, b, c, idir
+         REAL(dp)                                           :: g
 
          g = 0.5_dp/zet
          DO idir = 1, 3
@@ -173,13 +186,15 @@ CONTAINS
 !> \param rr caller-initialized s/s seeds and resulting angular table
 ! **************************************************************************************************
       SUBROUTINE os_rr_radial_${layout}$ (rap, la_max, rbp, lb_max, rpw, zetp, eta, mmax, rr)
-         REAL(dp), INTENT(IN) :: rap(3), rbp(3), rpw(3), zetp, eta
-         INTEGER, INTENT(IN) :: la_max, lb_max, mmax
-         REAL(dp), INTENT(INOUT) :: rr(${bounds}$)
+         REAL(dp), INTENT(IN)                               :: rap(3), rbp(3), rpw(3), zetp, eta
+         INTEGER, INTENT(IN)                                :: la_max, lb_max, mmax
+         REAL(dp), INTENT(INOUT)                            :: rr(${bounds}$)
 
-         INTEGER :: axis, degree, ia, ia1, ia2, ib, ib1, ib2, ico, iinner, iouter, la, lb, m, power(3)
+         INTEGER                                            :: axis, degree, ia, ia1, ia2, ib, &
+                                                               ib1, ib2, ico, iinner, iouter, la, &
+                                                               lb, m, power(3)
          INTEGER :: lowered(3, ncoset(MAX(la_max, lb_max)))
-         REAL(dp) :: g
+         REAL(dp)                                           :: g
 
          g = 0.5_dp*zetp
          DO ico = 1, ncoset(MAX(la_max, lb_max))
@@ -255,13 +270,18 @@ CONTAINS
 !> \param rr caller-initialized seeds and angular table, with radial order last
 ! **************************************************************************************************
    SUBROUTINE os_rr_coulomb3(rap, la_max, rbp, lb_max, rcp, lc_max, zetp, zetq, zetw, rr)
-      REAL(dp), INTENT(IN) :: rap(3), rbp(3), rcp(3), zetp, zetq, zetw
-      INTEGER, INTENT(IN) :: la_max, lb_max, lc_max
-      REAL(dp), INTENT(INOUT) :: rr(:, :, :, 0:)
+      REAL(dp), INTENT(IN)                               :: rap(3)
+      INTEGER, INTENT(IN)                                :: la_max
+      REAL(dp), INTENT(IN)                               :: rbp(3)
+      INTEGER, INTENT(IN)                                :: lb_max
+      REAL(dp), INTENT(IN)                               :: rcp(3)
+      INTEGER, INTENT(IN)                                :: lc_max
+      REAL(dp), INTENT(IN)                               :: zetp, zetq, zetw
+      REAL(dp), INTENT(INOUT)                            :: rr(:, :, :, 0:)
 
-      INTEGER :: axis, ia, ia1, ib, ib1, ic, ic1, ic2, ico, la, lb, lc, m, mmax, power(3)
-      INTEGER :: lowered(3, ncoset(MAX(la_max, lb_max, lc_max)))
-      REAL(dp) :: eta, eta_c, g, g_c, rcw(3), rpw(3)
+      INTEGER :: axis, ia, ia1, ib, ib1, ic, ic1, ic2, ico, la, lb, lc, m, mmax, power(3), &
+                 lowered(3, ncoset(MAX(la_max, lb_max, lc_max)))
+      REAL(dp)                                           :: eta, eta_c, g, g_c, rcw(3), rpw(3)
 
       mmax = la_max + lb_max + lc_max
       eta = zetw/zetq
@@ -341,8 +361,8 @@ CONTAINS
       REAL(dp), DIMENSION(0:ldrr1 - 1, ldrr2, *), &
          INTENT(INOUT)                                   :: rr
 
-      INTEGER :: mmax
-      REAL(dp) :: t
+      INTEGER                                            :: mmax
+      REAL(dp)                                           :: t
 
       mmax = la_max + lb_max
       t = zet*DOT_PRODUCT(rcp, rcp)

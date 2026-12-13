@@ -38,8 +38,8 @@ MODULE bibliography
                             Lippert1997, Lippert1999, Krack2000, Krack2002, Iannuzzi2005, &
                             Iannuzzi2006, Iannuzzi2007, Toukmaji1996, Martyna1999, &
                             VandeVondele2005b, Perdew1981, Avezac2005, Porezag1995, &
-                            Seifert1996, Elstner1998, Zhechkov2005, Henkelman1999, Henkelman2014, &
-                            Frigo2005, Nose1984a, Nose1984b, Brelaz1979, Bussi2007, &
+                            Seifert1996, Elstner1998, Zhechkov2005, Henkelman1999, Henkelman2014, Xiao2014, &
+                            Frigo2005, McGrath2005, Nose1984a, Nose1984b, Brelaz1979, Bussi2007, &
                             Genovese2006, Genovese2007, Evans1983, Minary2003, Byrd1995, &
                             VandeVondele2007, Ortiz1994, Becke1988, Perdew1996, Zhang1998, &
                             Perdew2008, Lee1988, Heyd2006, Vydrov2006, Heyd2003, Heyd2004, &
@@ -69,9 +69,9 @@ MODULE bibliography
                             Khaliullin2007, Khaliullin2008, Merlot2014, Lin2009, Lin2013, Lin2016ACE, &
                             Batzner2022, Batatia2022, DelBen2015, Souza2002, Umari2002, Stengel2009, &
                             Luber2014, Berghold2011, DelBen2015b, Campana2009, &
-                            Schiffmann2015, Bruck2014, Rappe1992, Ceriotti2012, &
+                            Schiffmann2015, Bruck2014, Rappe1992, Witt2009, Ceriotti2012, &
                             Ceriotti2010, Walewski2014, Monkhorst1976, MacDonald1978, Worlton1972, &
-                            Quan2026, &
+                            Quan2026, Reed2003, &
                             Gilbert2008, Schonherr2014, Ceriotti2014, BaniHashemian2016, &
                             Kapil2016, Heinzmann1976, Ehrhardt1985, Rybkin2016, West2006, &
                             Bates2013, Andermatt2016, Zhu2016, Schuett2016, Lu2004, &
@@ -96,16 +96,17 @@ MODULE bibliography
                             Schambeck2024, Mewes2018, Sertcan2024, Drautz2019, Lysogorskiy2021, Bochkarev2024, &
                             VazdaCruz2021, Chen2025, Hernandez2025, Marek2025, Hehn2022, Hehn2024, Pasquier2025, &
                             Hedin1965, Hybertsen1986, Tyagi2024, Tyagi2026, &
-                            Hanasaki2025, Graml2026, Tan2025, Broyden1965, Johnson1988, Kerker1981, &
+                            Hanasaki2025, Graml2026, Graml2026b, Tan2025, Broyden1965, Johnson1988, Kerker1981, &
                             FuHo1983, MethfesselPaxton1989, Marzari1999, dosSantos2023, Mermin1965, &
-                            KuhneHeskeProdan2020, Schreder2021, Schreder2024_1, Schreder2024_2, &
+                            KuhneHeskeProdan2020, Schreder2021, Schreder2024_1, &
                             Shiga2022, Lindh1995, Chai2024a, Rullan2026, Sundararaman2017, Andreussi2019, &
                             Chai2025a, Neugebauer2023, Chai2024b, Moynihan2017, Cococcioni2005, &
                             Cances2000, Herbst2022, Zhang2025, Zhang2026, Gresch2017, Soluyanov2011, Dixon2023, Doll2025, &
                             Wong2026, Loring2015, EsteveParedes2023, Cerjan2023, Bairnsfather2026, Davidson1975, &
                             Olsen1988, Stratmann1998, Vecharynski2017, Stathopoulos1998, Bai2012, &
                             Fukaya2014, Schreder2024_3, Pizzi2020, Marzari1997, Souza2001, &
-                            Hummel2017, Cheng2015, Fei2021
+                            Hummel2017, Cheng2015, Fei2021, Bitzek2006, Guenole2020, Kaltak2020, &
+                            Douglas1974, Hess1986, vanLenthe1993, vanLenthe1994, vanWullen1998
 
 CONTAINS
 
@@ -126,6 +127,13 @@ CONTAINS
 !>                the article number)
 ! **************************************************************************************************
    SUBROUTINE add_all_references()
+      CALL add_reference(key=Witt2009, &
+                         authors=s2a("A. Witt", "S. D. Ivanov", "M. Shiga", "H. Forbert", "D. Marx"), &
+                         title="On the applicability of centroid and ring polymer path integral "// &
+                         "molecular dynamics for vibrational spectroscopy", &
+                         source="J. Chem. Phys.", volume="130", pages="194510", &
+                         year=2009, doi="10.1063/1.3125009")
+
       CALL add_reference(key=Ceriotti2012, &
                          authors=s2a("M. Ceriotti", "D. Manolopoulos"), &
                          title="Efficient First-Principles Calculation "// &
@@ -341,6 +349,12 @@ CONTAINS
                          source="J. Chem. Phys.", volume="111", pages="7010-7022", &
                          year=1999, doi="10.1063/1.480097")
 
+      CALL add_reference(key=Xiao2014, &
+                         authors=s2a("P. Xiao", "D. Sheppard", "J. Rogal", "G. Henkelman"), &
+                         title="Solid-state dimer method for calculating solid-solid phase transitions", &
+                         source="J. Chem. Phys.", volume="140", pages="174104", &
+                         year=2014, doi="10.1063/1.4873437")
+
       CALL add_reference(key=Henkelman2014, &
                          authors=s2a("P. Xiao", "Q. Wu", "G. Henkelman"), &
                          title="Basin constrained k-dimer method for saddle point finding", &
@@ -409,6 +423,14 @@ CONTAINS
                          title="Optimization and parallelization of a force field for silicon using OpenMP", &
                          source="Comput. Phys. Commun.", volume="148", pages="124-135", &
                          year=2002, doi="10.1016/S0010-4655(02)00466-6")
+
+      CALL add_reference(key=McGrath2005, &
+                         authors=s2a("M. J. McGrath", "J. I. Siepmann", "I-F. W. Kuo", "C. J. Mundy", &
+                                     "J. VandeVondele", "J. Hutter", "F. Mohamed", "M. Krack"), &
+                         title="Isobaric–Isothermal Monte Carlo Simulations from First Principles: "// &
+                         "Application to Liquid Water at Ambient Conditions", &
+                         source="ChemPhysChem", volume="6", pages="1894-1901", &
+                         year=2005, doi="10.1002/cphc.200400580")
 
       CALL add_reference(key=Siepmann1995, &
                          authors=s2a("J. I. Siepmann", "M. Sprik"), &
@@ -621,6 +643,19 @@ CONTAINS
                          title="A Limited Memory Algorithm for Bound Constrained Optimization", &
                          source="SIAM J. Sci. Comput.", volume="16", pages="1190-1208", &
                          year=1995, doi="10.1137/0916069")
+
+      CALL add_reference(key=Bitzek2006, &
+                         authors=s2a("E. Bitzek", "P. Koskinen", "F. Gahler", "M. Moseler", "P. Gumbsch"), &
+                         title="Structural relaxation made simple", source="Phys. Rev. Lett.", &
+                         volume="97", pages="170201", year=2006, doi="10.1103/PhysRevLett.97.170201")
+
+      CALL add_reference(key=Guenole2020, &
+                         authors=s2a("J. Guenole", "W. G. Nohring", "A. Vaid", "F. Houlle", &
+                                     "Z. Xie", "A. Prakash", "E. Bitzek"), &
+                         title="Assessment and optimization of the fast inertial relaxation engine (FIRE) "// &
+                         "for energy minimization in atomistic simulations and its implementation in LAMMPS", &
+                         source="Comput. Mater. Sci.", volume="175", pages="109584", &
+                         year=2020, doi="10.1016/j.commatsci.2020.109584")
 
       CALL add_reference(key=VandeVondele2007, &
                          authors=s2a("J. VandeVondele", "J. Hutter"), &
@@ -1663,6 +1698,13 @@ CONTAINS
                          source="Phys. Rev. B", volume="88", pages="035120", &
                          year=2013, doi="10.1103/PhysRevB.88.035120")
 
+      CALL add_reference(key=Reed2003, &
+                         authors=s2a("E. J. Reed", "L. E. Fried", "J. D. Joannopoulos"), &
+                         title="A Method for Tractable Dynamical Studies "// &
+                         "of Single and Double Shock Compression", &
+                         source="Phys. Rev. Lett.", volume="90", pages="235503", &
+                         year=2003, doi="10.1103/PhysRevLett.90.235503")
+
       CALL add_reference(key=Martin2003, &
                          authors=s2a("R. L. Martin"), &
                          title="Natural transition orbitals", &
@@ -2262,6 +2304,12 @@ CONTAINS
                          source="Phys. Rev. B", volume="113", pages="205152", &
                          year=2026, doi="10.1103/38k2-d55h")
 
+      CALL add_reference(key=Graml2026b, &
+                         authors=s2a("M. Graml", "R. Tyagi", "R. Pasquier", "Š. Marek", "J. Wilhelm"), &
+                         title="Optical absorption spectra from the GW-Bethe-Salpeter framework for thousands of atoms", &
+                         source="arXiv", pages="2610.11767", &
+                         year=2026, doi="10.48550/arXiv.2610.11767")
+
       CALL add_reference(key=Hanasaki2025, &
                          authors=s2a("K. Hanasaki", "T. Futaii de Jong", "K. Komarov", "R. Kumar", "M. Malis", &
                                      "J. Mattiat", "L. I. Hernandez-Segura", "L. Schreder", "A. Sinyavskiy", "S. Luber"), &
@@ -2345,13 +2393,6 @@ CONTAINS
                          "Orbitals", &
                          source="J. Chem. Theory Comput.", volume="20", pages="3894", &
                          year=2024, doi="10.1021/acs.jctc.4c00235")
-
-      CALL add_reference(key=Schreder2024_2, &
-                         authors=s2a("L. Schreder", "S. Luber"), &
-                         title="Propagated (fragment) Pipek–Mezey Wannier functions in "// &
-                         "real-time time-dependent density functional theory", &
-                         source="J. Chem. Phys.", volume="160", pages="214117", &
-                         year=2024, doi="10.1063/5.0203442")
 
       CALL add_reference(key=Lindh1995, &
                          authors=s2a("R. Lindh", "A. Bernhardsson", "G. Karlström", "P.-Å. Malmqvist"), &
@@ -2550,6 +2591,46 @@ CONTAINS
                          title="Nevanlinna Analytical Continuation", &
                          source="Phys. Rev. Lett.", volume="126", pages="056402", &
                          year=2021, doi="10.1103/PhysRevLett.126.056402")
+
+      CALL add_reference(key=Kaltak2020, &
+                         authors=s2a("M. Kaltak", "G. Kresse"), &
+                         title="Minimax isometry method: A compressive sensing approach for Matsubara "// &
+                         "summation in many-body perturbation theory", &
+                         source="Phys. Rev. B", volume="101", pages="205145", &
+                         year=2020, doi="10.1103/PhysRevB.101.205145")
+
+      CALL add_reference(key=Douglas1974, &
+                         authors=s2a("M. Douglas", "N. M. Kroll"), &
+                         title="Quantum electrodynamical corrections to the fine structure of helium", &
+                         source="Ann. Phys.", volume="82", pages="89-155", &
+                         year=1974, doi="10.1016/0003-4916(74)90333-9")
+
+      CALL add_reference(key=Hess1986, &
+                         authors=s2a("B. A. Hess"), &
+                         title="Relativistic electronic-structure calculations employing a two-component "// &
+                         "no-pair formalism with external-field projection operators", &
+                         source="Phys. Rev. A", volume="33", pages="3742-3748", &
+                         year=1986, doi="10.1103/PhysRevA.33.3742")
+
+      CALL add_reference(key=vanLenthe1993, &
+                         authors=s2a("E. van Lenthe", "E. J. Baerends", "J. G. Snijders"), &
+                         title="Relativistic regular two-component Hamiltonians", &
+                         source="J. Chem. Phys.", volume="99", pages="4597-4610", &
+                         year=1993, doi="10.1063/1.466059")
+
+      CALL add_reference(key=vanLenthe1994, &
+                         authors=s2a("E. van Lenthe", "E. J. Baerends", "J. G. Snijders"), &
+                         title="Relativistic total energy using regular approximations", &
+                         source="J. Chem. Phys.", volume="101", pages="9783-9792", &
+                         year=1994, doi="10.1063/1.467943")
+
+      CALL add_reference(key=vanWullen1998, &
+                         authors=s2a("C. van Wüllen"), &
+                         title="Molecular density functional calculations in the regular relativistic "// &
+                         "approximation: Method, application to coinage metal diatomics, hydrides, "// &
+                         "fluorides and chlorides, and comparison with first-order relativistic calculations", &
+                         source="J. Chem. Phys.", volume="109", pages="392-399", &
+                         year=1998, doi="10.1063/1.476576")
 
    END SUBROUTINE add_all_references
 

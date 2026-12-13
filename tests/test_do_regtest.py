@@ -21,6 +21,26 @@ class StopBeforeRunningTests(Exception):
     pass
 
 
+class TbliteReferenceTests(unittest.TestCase):
+    def test_select_provider_before_matching(self) -> None:
+        spec = {"matcher": "E_total", "ref": -2.0, "ref_save": -3.0, "tol": 1.0e-10}
+        for flags, ref in [(["tblite"], -2.0), (["tblite", "tblite_gxtb"], -3.0)]:
+            selected = do_regtest.tblite_reference(spec, flags)
+            self.assertEqual(
+                selected, {"matcher": "E_total", "ref": ref, "tol": 1.0e-10}
+            )
+        self.assertEqual(spec["ref"], -2.0)
+        self.assertIn("ref_save", spec)
+
+    def test_single_reference(self) -> None:
+        spec = {"matcher": "N_special_kpoints", "tol": 0.0, "ref": 4}
+        self.assertEqual(do_regtest.tblite_reference(spec, ["tblite_gxtb"]), spec)
+
+    def test_missing_default(self) -> None:
+        with self.assertRaises(ValueError):
+            do_regtest.tblite_reference({"ref_save": 1.0}, ["tblite_gxtb"])
+
+
 class CpuCountTests(unittest.TestCase):
     def test_restricted_affinity(self) -> None:
         host_count = Mock(return_value=128)

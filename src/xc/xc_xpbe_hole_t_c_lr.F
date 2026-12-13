@@ -15,26 +15,27 @@
 ! **************************************************************************************************
 
 MODULE xc_xpbe_hole_t_c_lr
-   USE input_section_types, ONLY: section_vals_type, &
-                                  section_vals_val_get
-   USE kinds, ONLY: dp
-   USE mathconstants, ONLY: euler, &
-                            pi, &
-                            rootpi
-   USE xc_derivative_desc, ONLY: deriv_norm_drho, &
-                                 deriv_norm_drhoa, &
-                                 deriv_norm_drhob, &
-                                 deriv_rho, &
-                                 deriv_rhoa, &
-                                 deriv_rhob
-   USE xc_derivative_set_types, ONLY: xc_derivative_set_type, &
-                                      xc_dset_get_derivative
-   USE xc_derivative_types, ONLY: xc_derivative_get, &
-                                  xc_derivative_type
-   USE xc_rho_cflags_types, ONLY: xc_rho_cflags_type
-   USE xc_rho_set_types, ONLY: xc_rho_set_get, &
-                               xc_rho_set_type
+   USE input_section_types,             ONLY: section_vals_type,&
+                                              section_vals_val_get
+   USE kinds,                           ONLY: dp
+   USE mathconstants,                   ONLY: euler,&
+                                              pi,&
+                                              rootpi
+   USE xc_derivative_desc,              ONLY: deriv_norm_drho,&
+                                              deriv_norm_drhoa,&
+                                              deriv_norm_drhob,&
+                                              deriv_rho,&
+                                              deriv_rhoa,&
+                                              deriv_rhob
+   USE xc_derivative_set_types,         ONLY: xc_derivative_set_type,&
+                                              xc_dset_get_derivative
+   USE xc_derivative_types,             ONLY: xc_derivative_get,&
+                                              xc_derivative_type
+   USE xc_rho_cflags_types,             ONLY: xc_rho_cflags_type
+   USE xc_rho_set_types,                ONLY: xc_rho_set_get,&
+                                              xc_rho_set_type
 #include "../base/base_uses.f90"
+
    #:include '../common/expint.fypp'
 
    IMPLICIT NONE
@@ -73,7 +74,7 @@ MODULE xc_xpbe_hole_t_c_lr
 
    REAL(KIND=dp), PARAMETER :: EPS_RHO = 0.00000001_dp
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'xc_xpbe_hole_t_c_lr'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xc_xpbe_hole_t_c_lr'
 
 CONTAINS
 
@@ -90,8 +91,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE xpbe_hole_t_c_lr_lda_info(reference, shortform, needs, max_deriv)
       CHARACTER(LEN=*), INTENT(OUT), OPTIONAL            :: reference, shortform
-      TYPE(xc_rho_cflags_type), INTENT(inout), OPTIONAL  :: needs
-      INTEGER, INTENT(out), OPTIONAL                     :: max_deriv
+      TYPE(xc_rho_cflags_type), INTENT(INOUT), OPTIONAL  :: needs
+      INTEGER, INTENT(OUT), OPTIONAL                     :: max_deriv
 
       IF (PRESENT(reference)) THEN
          reference = "{LDA version}"
@@ -120,8 +121,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE xpbe_hole_t_c_lr_lsd_info(reference, shortform, needs, max_deriv)
       CHARACTER(LEN=*), INTENT(OUT), OPTIONAL            :: reference, shortform
-      TYPE(xc_rho_cflags_type), INTENT(inout), OPTIONAL  :: needs
-      INTEGER, INTENT(out), OPTIONAL                     :: max_deriv
+      TYPE(xc_rho_cflags_type), INTENT(INOUT), OPTIONAL  :: needs
+      INTEGER, INTENT(OUT), OPTIONAL                     :: max_deriv
 
       IF (PRESENT(reference)) THEN
          reference = "{LSD version}"
@@ -156,12 +157,12 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: order
       TYPE(section_vals_type), POINTER                   :: params
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'xpbe_hole_t_c_lr_lda_eval'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'xpbe_hole_t_c_lr_lda_eval'
 
       INTEGER                                            :: handle, npoints
       INTEGER, DIMENSION(2, 3)                           :: bo
-      REAL(kind=dp)                                      :: epsilon_rho, R, sx
-      REAL(kind=dp), CONTIGUOUS, DIMENSION(:, :, :), &
+      REAL(KIND=dp)                                      :: epsilon_drho, epsilon_rho, R, sx
+      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :, :), &
          POINTER                                         :: dummy, e_0, e_ndrho, e_rho, norm_drho, &
                                                             rho
       TYPE(xc_derivative_type), POINTER                  :: deriv
@@ -172,7 +173,8 @@ CONTAINS
       CALL section_vals_val_get(params, "CUTOFF_RADIUS", r_val=R)
 
       CALL xc_rho_set_get(rho_set, rho=rho, &
-                          norm_drho=norm_drho, local_bounds=bo, rho_cutoff=epsilon_rho)
+                          norm_drho=norm_drho, local_bounds=bo, rho_cutoff=epsilon_rho, &
+                          drho_cutoff=epsilon_drho)
       npoints = (bo(2, 1) - bo(1, 1) + 1)*(bo(2, 2) - bo(1, 2) + 1)*(bo(2, 3) - bo(1, 3) + 1)
 
       dummy => rho
@@ -202,12 +204,12 @@ CONTAINS
 
 !$OMP     PARALLEL DEFAULT(NONE) &
 !$OMP              SHARED(npoints, order, rho, norm_drho, e_0, e_rho) &
-!$OMP              SHARED(e_ndrho, epsilon_rho) &
+!$OMP              SHARED(e_ndrho, epsilon_rho, epsilon_drho) &
 !$OMP              SHARED(sx, r)
 
       CALL xpbe_hole_t_c_lr_lda_calc(npoints, order, rho=rho, norm_drho=norm_drho, &
                                      e_0=e_0, e_rho=e_rho, e_ndrho=e_ndrho, &
-                                     epsilon_rho=epsilon_rho, &
+                                     epsilon_rho=epsilon_rho, epsilon_drho=epsilon_drho, &
                                      sx=sx, R=R)
 
 !$OMP     END PARALLEL
@@ -226,7 +228,8 @@ CONTAINS
 !> \param e_0 derivatives of the energy on the grid
 !> \param e_rho derivatives of the energy on the grid
 !> \param e_ndrho derivatives of the energy on the grid
-!> \param epsilon_rho cutoffs
+!> \param epsilon_rho density cutoff
+!> \param epsilon_drho lower bound for the gradient norm (GRADIENT_CUTOFF)
 !> \param sx functional parameters
 !> \param R functional parameters
 !> \par History
@@ -236,11 +239,11 @@ CONTAINS
 !>
 ! **************************************************************************************************
    SUBROUTINE xpbe_hole_t_c_lr_lda_calc(npoints, order, rho, norm_drho, e_0, e_rho, e_ndrho, &
-                                        epsilon_rho, sx, R)
+                                        epsilon_rho, epsilon_drho, sx, R)
 
-      INTEGER, INTENT(in)                                :: npoints, order
-      REAL(kind=dp), DIMENSION(1:npoints), INTENT(inout) :: rho, norm_drho, e_0, e_rho, e_ndrho
-      REAL(kind=dp), INTENT(in)                          :: epsilon_rho, sx, R
+      INTEGER, INTENT(IN)                                :: npoints, order
+      REAL(KIND=dp), DIMENSION(1:npoints), INTENT(INOUT) :: rho, norm_drho, e_0, e_rho, e_ndrho
+      REAL(KIND=dp), INTENT(IN)                          :: epsilon_rho, epsilon_drho, sx, R
 
       INTEGER                                            :: ip
       REAL(dp)                                           :: my_ndrho, my_rho
@@ -252,7 +255,7 @@ CONTAINS
       DO ip = 1, npoints
          my_rho = MAX(rho(ip), 0.0_dp)
          IF (my_rho > epsilon_rho) THEN
-            my_ndrho = MAX(norm_drho(ip), EPSILON(0.0_dp)*1.e4_dp)
+            my_ndrho = MAX(norm_drho(ip), epsilon_drho)
             ! *** Do some precalculation in order to catch the correct branch afterwards
             sscale = 1.0_dp
             t1 = pi**2
@@ -302,12 +305,12 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: order
       TYPE(section_vals_type), POINTER                   :: params
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'xpbe_hole_t_c_lr_lsd_eval'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'xpbe_hole_t_c_lr_lsd_eval'
 
       INTEGER                                            :: handle, npoints
       INTEGER, DIMENSION(2, 3)                           :: bo
-      REAL(kind=dp)                                      :: epsilon_rho, R, sx
-      REAL(kind=dp), CONTIGUOUS, DIMENSION(:, :, :), &
+      REAL(KIND=dp)                                      :: epsilon_drho, epsilon_rho, R, sx
+      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :, :), &
          POINTER                                         :: dummy, e_0, e_ndrhoa, e_ndrhob, e_rhoa, &
                                                             e_rhob, norm_drhoa, norm_drhob, rhoa, &
                                                             rhob
@@ -319,7 +322,8 @@ CONTAINS
       CALL section_vals_val_get(params, "CUTOFF_RADIUS", r_val=R)
 
       CALL xc_rho_set_get(rho_set, rhoa=rhoa, rhob=rhob, &
-                          norm_drhoa=norm_drhoa, norm_drhob=norm_drhob, local_bounds=bo, rho_cutoff=epsilon_rho)
+                          norm_drhoa=norm_drhoa, norm_drhob=norm_drhob, local_bounds=bo, rho_cutoff=epsilon_rho, &
+                          drho_cutoff=epsilon_drho)
       npoints = (bo(2, 1) - bo(1, 1) + 1)*(bo(2, 2) - bo(1, 2) + 1)*(bo(2, 3) - bo(1, 3) + 1)
 
       dummy => rhoa
@@ -357,15 +361,15 @@ CONTAINS
 
 !$OMP     PARALLEL DEFAULT(NONE) &
 !$OMP              SHARED(npoints, order, rhoa, norm_drhoa, e_0, e_rhoa) &
-!$OMP              SHARED(epsilon_rho, sx, r) &
+!$OMP              SHARED(epsilon_rho, epsilon_drho, sx, r) &
 !$OMP              SHARED(rhob, norm_drhob, e_rhob, e_ndrhoa, e_ndrhob)
 
       CALL xpbe_hole_t_c_lr_lsd_calc(npoints, order, rho=rhoa, norm_drho=norm_drhoa, &
                                      e_0=e_0, e_rho=e_rhoa, e_ndrho=e_ndrhoa, &
-                                     epsilon_rho=epsilon_rho, sx=sx, R=R)
+                                     epsilon_rho=epsilon_rho, epsilon_drho=epsilon_drho, sx=sx, R=R)
       CALL xpbe_hole_t_c_lr_lsd_calc(npoints, order, rho=rhob, norm_drho=norm_drhob, &
                                      e_0=e_0, e_rho=e_rhob, e_ndrho=e_ndrhob, &
-                                     epsilon_rho=epsilon_rho, sx=sx, R=R)
+                                     epsilon_rho=epsilon_rho, epsilon_drho=epsilon_drho, sx=sx, R=R)
 
 !$OMP     END PARALLEL
 
@@ -383,7 +387,8 @@ CONTAINS
 !> \param e_0 derivatives of the energy on the grid
 !> \param e_rho derivatives of the energy on the grid
 !> \param e_ndrho derivatives of the energy on the grid
-!> \param epsilon_rho cutoffs
+!> \param epsilon_rho density cutoff
+!> \param epsilon_drho lower bound for the gradient norm (GRADIENT_CUTOFF)
 !> \param sx functional parameters
 !> \param R functional parameters
 !> \par History
@@ -393,11 +398,11 @@ CONTAINS
 !>       the lda version applying spin scaling relations
 ! **************************************************************************************************
    SUBROUTINE xpbe_hole_t_c_lr_lsd_calc(npoints, order, rho, norm_drho, e_0, e_rho, e_ndrho, &
-                                        epsilon_rho, sx, R)
+                                        epsilon_rho, epsilon_drho, sx, R)
 
-      INTEGER, INTENT(in)                                :: npoints, order
-      REAL(kind=dp), DIMENSION(1:npoints), INTENT(inout) :: rho, norm_drho, e_0, e_rho, e_ndrho
-      REAL(kind=dp), INTENT(in)                          :: epsilon_rho, sx, R
+      INTEGER, INTENT(IN)                                :: npoints, order
+      REAL(KIND=dp), DIMENSION(1:npoints), INTENT(INOUT) :: rho, norm_drho, e_0, e_rho, e_ndrho
+      REAL(KIND=dp), INTENT(IN)                          :: epsilon_rho, epsilon_drho, sx, R
 
       INTEGER                                            :: ip
       REAL(dp)                                           :: my_ndrho, my_rho
@@ -409,7 +414,7 @@ CONTAINS
       DO ip = 1, npoints
          my_rho = MAX(2.0_dp*rho(ip), 0.0_dp)
          IF (my_rho > epsilon_rho) THEN
-            my_ndrho = MAX(2.0_dp*norm_drho(ip), 0.0_dp)
+            my_ndrho = MAX(2.0_dp*norm_drho(ip), epsilon_drho)
 
             ! *** Do some precalculation in order to catch the correct branch afterwards
             sscale = 1.0_dp

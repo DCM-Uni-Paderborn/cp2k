@@ -9,7 +9,7 @@
 !> \brief calculate the orbitals for a given atomic kind type
 ! **************************************************************************************************
 MODULE atom_kind_orbitals
-   USE ai_onecenter,                    ONLY: sg_erfc
+   USE ai_onecenter,                    ONLY: sg_nuclear
    USE atom_electronic_structure,       ONLY: calculate_atom
    USE atom_fit,                        ONLY: atom_fit_density
    USE atom_operators,                  ONLY: atom_int_release,&
@@ -31,6 +31,7 @@ MODULE atom_kind_orbitals
                                               get_atomic_kind
    USE basis_set_types,                 ONLY: get_gto_basis_set,&
                                               gto_basis_set_type
+   USE cp_log_handling,                 ONLY: cp_to_string
    USE external_potential_types,        ONLY: all_potential_type,&
                                               get_potential,&
                                               gth_potential_type,&
@@ -39,12 +40,13 @@ MODULE atom_kind_orbitals
         barrier_conf, do_analytic, do_dkh0_atom, do_dkh1_atom, do_dkh2_atom, do_dkh3_atom, &
         do_gapw_log, do_nonrel_atom, do_numeric, do_rks_atom, do_sczoramp_atom, do_uks_atom, &
         do_zoramp_atom, ecp_pseudo, gth_pseudo, no_pseudo, poly_conf, rel_dkh, rel_none, &
-        rel_sczora_mp, rel_zora, rel_zora_full, rel_zora_mp, sgp_pseudo, upf_pseudo
+        rel_sczora_mp, rel_zora, rel_zora_mp, sgp_pseudo, upf_pseudo
    USE input_section_types,             ONLY: section_vals_type
    USE kinds,                           ONLY: dp
    USE mathconstants,                   ONLY: dfac,&
                                               fourpi,&
                                               pi
+   USE orbital_symbols,                 ONLY: l_sym
    USE periodic_table,                  ONLY: ptable
    USE physcon,                         ONLY: bohr
    USE qs_grid_atom,                    ONLY: allocate_grid_atom,&
@@ -61,7 +63,7 @@ MODULE atom_kind_orbitals
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'atom_kind_orbitals'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'atom_kind_orbitals'
 
    ! Default values for optimization in an atomic guess
    ! Commented values are the defaults in create_optimization_section
@@ -263,8 +265,14 @@ CONTAINS
       DO l = 0, lmat
          k = 0
          DO i = 1, 7
-            IF (ncalc(l, i) > 0) THEN
+            IF (ncalc(l, i) > 0 .OR. edelta(l, i, 1) > 0.0_dp .OR. edelta(l, i, 2) > 0.0_dp) THEN
                k = k + 1
+               IF (ncalc(l, i) == 0 .AND. k > atom%basis%nbas(l)) THEN
+                  CALL cp_abort(__LOCATION__, "Atomic guess of kind "//TRIM(atomic_kind%name)// &
+                                ": the orbital basis set has no function for the "// &
+                                TRIM(ADJUSTL(cp_to_string(i + l)))//l_sym(l)// &
+                                " level, into which MAGNETIZATION or &BS puts electrons. Use a larger basis set.")
+               END IF
                IF (uks) THEN
                   atom%state%occupation(l, k) = REAL(ncalc(l, i), dp) + &
                                                 edelta(l, i, 1) + edelta(l, i, 2)
@@ -878,7 +886,7 @@ CONTAINS
       INTEGER, DIMENSION(0:lmat, 100)                    :: set_index, shell_index
       INTEGER, DIMENSION(:), POINTER                     :: lmax, lmin, npgf, nshell
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgf, last_sgf, ls
-      REAL(KIND=dp)                                      :: al, alpha, ear, prefac, rk, zeff
+      REAL(KIND=dp)                                      :: al, ear, prefac, rk, zeff
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: omat
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: zet
       REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: gcc
@@ -907,7 +915,6 @@ CONTAINS
          NULLIFY (atom%xc_section)
          NULLIFY (atom%orbitals)
          atom%z = z
-         alpha = SQRT(all_potential%alpha_core_charge)
 
          ! set the method flag
          SELECT CASE (rel_control%rel_method)
@@ -930,8 +937,6 @@ CONTAINS
             SELECT CASE (rel_control%rel_zora_type)
             CASE DEFAULT
                CPABORT("Unknown ZORA type for calculate_atomic_relkin")
-            CASE (rel_zora_full)
-               CPABORT("ZORA full not yet implemented in calculate_atomic_relkin")
             CASE (rel_zora_mp)
                relativistic = do_zoramp_atom
             CASE (rel_sczora_mp)
@@ -1116,25 +1121,26 @@ CONTAINS
          CALL atom_ppint_setup(integrals, basis, potential=atom%potential)
          ! relativistic correction terms
          NULLIFY (integrals%tzora, integrals%hdkh)
-         CALL atom_relint_setup(integrals, basis, atom%relativistic, zcore=REAL(atom%zcore, dp), &
-                                alpha=alpha)
+         CALL atom_relint_setup(integrals, basis, atom%relativistic, zcore=REAL(atom%zcore, dp))
          CALL set_atom(atom, integrals=integrals)
 
-         ! for DKH we need erfc integrals to correct non-relativistic
+         ! for DKH the non-relativistic attraction to the nucleus is subtracted from the transformed Hamiltonian
          integrals%core = 0.0_dp
          DO l = 0, lmat
             n = integrals%n(l)
             m = basis%nprim(l)
             ALLOCATE (omat(m, m))
 
-            CALL sg_erfc(omat(1:m, 1:m), l, alpha, basis%am(1:m, l), basis%am(1:m, l))
+            CALL sg_nuclear(omat(1:m, 1:m), l, basis%am(1:m, l), basis%am(1:m, l))
             integrals%core(1:n, 1:n, l) = MATMUL(TRANSPOSE(basis%cm(1:m, 1:n, l)), &
                                                  MATMUL(omat(1:m, 1:m), basis%cm(1:m, 1:n, l)))
 
             DEALLOCATE (omat)
          END DO
 
-         ! recover relativistic kinetic matrix in CP2K/GPW order and normalization
+         ! recover relativistic kinetic matrix in CP2K/GPW order and normalization;
+         ! the contracted functions of the atomic code are not normalized when the contraction
+         ! coefficients of the basis set file are not, the Quickstep basis functions always are
          IF (ASSOCIATED(rtmat)) THEN
             DEALLOCATE (rtmat)
          END IF
@@ -1151,12 +1157,14 @@ CONTAINS
                      CPABORT("Unknown relativistic type for calculate_atomic_relkin")
                   CASE (do_zoramp_atom, do_sczoramp_atom)
                      DO m = 0, ll
-                        rtmat(i + m, j + m) = integrals%tzora(k1, k2, l)
+                        rtmat(i + m, j + m) = integrals%tzora(k1, k2, l)/ &
+                                              SQRT(integrals%ovlp(k1, k1, l)*integrals%ovlp(k2, k2, l))
                      END DO
                   CASE (do_dkh0_atom, do_dkh1_atom, do_dkh2_atom, do_dkh3_atom)
                      DO m = 0, ll
-                        rtmat(i + m, j + m) = integrals%hdkh(k1, k2, l) - integrals%kin(k1, k2, l) + &
-                                              atom%zcore*integrals%core(k1, k2, l)
+                        rtmat(i + m, j + m) = (integrals%hdkh(k1, k2, l) - integrals%kin(k1, k2, l) + &
+                                               atom%zcore*integrals%core(k1, k2, l))/ &
+                                              SQRT(integrals%ovlp(k1, k1, l)*integrals%ovlp(k2, k2, l))
                      END DO
                   END SELECT
                END DO

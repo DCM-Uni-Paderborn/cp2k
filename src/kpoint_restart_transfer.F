@@ -70,7 +70,7 @@ MODULE kpoint_restart_transfer
 
    CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_restart_transfer'
    CHARACTER(len=32), PARAMETER         :: restart_magic = "CP2K_KPOINT_RESTART_V2"
-   INTEGER, PARAMETER, PUBLIC           :: kpoint_restart_v2_version = 2
+   INTEGER, PARAMETER, PUBLIC           :: kpoint_restart_v2_version = 2, kpoint_restart_transfer_version = 3
    REAL(KIND=dp), PARAMETER             :: metadata_tol = 1.0e-10_dp
    REAL(KIND=dp), PARAMETER             :: hermiticity_tol = 1.0e-10_dp
    REAL(KIND=dp), PARAMETER             :: electron_tol = 1.0e-10_dp
@@ -713,7 +713,7 @@ CONTAINS
       END IF
 
       IF (ires > 0) THEN
-         WRITE (ires) kpoint_restart_v2_version
+         WRITE (ires) kpoint_restart_transfer_version
          WRITE (ires) natom, nao, nset_max, nshell_max
          WRITE (ires) nset_info
          WRITE (ires) nshell_info
@@ -742,6 +742,8 @@ CONTAINS
                END DO
             END DO
          END DO
+         WRITE (ires) (kpoints%kp_env(1)%mos(ispin)%kTS, &
+                       kpoints%kp_env(1)%mos(ispin)%mu, ispin=1, nspin)
       END IF
 
       DEALLOCATE (canonical_r, canonical_i, cells, positions, kind_index)
@@ -1564,6 +1566,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_kpoint_restart_v2'
 
+      REAL(KIND=dp) :: kts_mu(2, SIZE(denmat, 1))
+      INTEGER :: ikp
       CHARACTER(LEN=32)                                  :: magic_file
       CHARACTER(LEN=default_string_length)               :: kp_scheme_file, kp_scheme_target
       INTEGER :: charge_file, handle, iatom, ios, irecord, ispin, j, multiplicity_file, &
@@ -1594,6 +1598,7 @@ CONTAINS
       accepted = .FALSE.
       reason = ""
       io_ok = .TRUE.
+      kts_mu = 0.0_dp
       version_file = -1
       natom_file = -1
       nao_file = -1
@@ -1612,7 +1617,7 @@ CONTAINS
       CALL para_env%bcast(io_ok)
       CALL para_env%bcast(version_file)
       IF (.NOT. io_ok) GOTO 900
-      IF (version_file /= kpoint_restart_v2_version) THEN
+      IF (version_file /= kpoint_restart_v2_version .AND. version_file /= kpoint_restart_transfer_version) THEN
          reason = "not a version-2 k-point restart"
          GOTO 900
       END IF
@@ -1892,6 +1897,10 @@ CONTAINS
             END DO
             IF (ios /= 0) EXIT
          END DO
+         IF (ios == 0 .AND. version_file == kpoint_restart_transfer_version) THEN
+            READ (rst_unit, IOSTAT=ios) kts_mu
+            IF (ios == 0 .AND. .NOT. ALL(ieee_is_finite(kts_mu))) ios = 1
+         END IF
          IF (ios == 0) THEN
             ! A version-2 restart is a closed transaction.  Reject appended records instead of
             ! silently accepting a valid prefix of a corrupted or concatenated file.
@@ -1957,6 +1966,16 @@ CONTAINS
       CALL apply_bvk_transfer(denmat, kpoints, fmwork, para_env, overlap_rs, scf_env, &
                               nkp_grid_file, cells, payload_r, payload_i, nelectron_spin, &
                               accepted, reason)
+
+      IF (accepted .AND. version_file == kpoint_restart_transfer_version .AND. ALL(nkp_grid_file == nkp_grid_target)) THEN
+         CALL para_env%bcast(kts_mu)
+         DO ikp = 1, SIZE(kpoints%kp_env)
+            DO ispin = 1, SIZE(denmat, 1)
+               kpoints%kp_env(ikp)%mos(ispin)%kTS = kts_mu(1, ispin)
+               kpoints%kp_env(ikp)%mos(ispin)%mu = kts_mu(2, ispin)
+            END DO
+         END DO
+      END IF
 
 900   CONTINUE
       IF (.NOT. accepted) CALL para_env%bcast(reason)
@@ -2141,7 +2160,7 @@ CONTAINS
 
       ! First pass: diagonalize S^(1/2) P S^(1/2) and collect each irreducible k point once.
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          overlap = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
          DO ic = 1, nimages_full
             phase = CMPLX(COS(twopi*DOT_PRODUCT(kp%xkp, REAL(full_index_to_cell(:, ic), dp))), &
@@ -2199,7 +2218,7 @@ CONTAINS
       ! already-temporary P(k) transaction.
       failure_code = metric_projection_success
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          overlap = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
          DO ic = 1, nimages_full
             phase = CMPLX(COS(twopi*DOT_PRODUCT(kp%xkp, REAL(full_index_to_cell(:, ic), dp))), &
@@ -2365,7 +2384,7 @@ CONTAINS
       END IF
 
       kplocal = SIZE(kpoints%kp_env)
-      kp => kpoints%kp_env(1)%kpoint_env
+      kp => kpoints%kp_env(1)
       CPASSERT(ASSOCIATED(kp%pmat))
       nc = SIZE(kp%pmat, 1)
       IF (nc < 1 .OR. nc > 2 .OR. SIZE(kp%pmat, 2) /= nspin) THEN
@@ -2375,7 +2394,7 @@ CONTAINS
 
       ALLOCATE (pmat_tmp(kplocal, nc, nspin))
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             DO ic = 1, nc
                CALL cp_fm_get_info(kp%pmat(ic, ispin), matrix_struct=matrix_struct)
@@ -2389,7 +2408,7 @@ CONTAINS
       imag_error = 0.0_dp
       dense_nonfinite = 0
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             dense = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
             DO irecord = 1, nrecords
@@ -2562,7 +2581,7 @@ CONTAINS
 
       ! Commit only after all validations. Both representations are replaced together.
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             DO ic = 1, nc
                CALL cp_fm_to_fm(pmat_tmp(ikp, ic, ispin), kp%pmat(ic, ispin))

@@ -1,3 +1,4 @@
+# ref_save selects the SAVE periodic model. The default reference is for tblite 0.8.
 # runs are executed in the same order as in this file
 # the second field tells which test should be run in order to compare with the last available output
 # e.g. 0 means do not compare anything, running is enough
@@ -11,11 +12,11 @@
 "H2SO4_gfn1_force.inp"             = [{matcher = "M082", tol = 1.0E-6, ref = 0.0000000}]
 "Hg2Cl2_gfn1_force.inp"            = [{matcher = "M082", tol = 1.0E-6, ref = 0.0000000}]
 "Si_gfn1_ot_kp.inp"                = [
-  {matcher = "E_total", tol = 1.0E-8, ref = -14.70124102717558},
+  {matcher = "E_total", tol = 1.0E-8, ref = -14.70124102717558, ref_save = -14.73730905000092},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 4}
 ]
 "Si_gfn1_ot_kp_lbfgs_rotation.inp" = [
-  {matcher = "E_total", tol = 1.0E-8, ref = -14.70124106525265},
+  {matcher = "E_total", tol = 1.0E-8, ref = -14.70124106525265, ref_save = -14.737309088134},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 4}
 ]
 #EOF

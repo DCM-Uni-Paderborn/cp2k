@@ -14,8 +14,8 @@
 ! **************************************************************************************************
 MODULE atom_operators
    USE ai_onecenter,                    ONLY: &
-        sg_coulomb, sg_erf, sg_erfc, sg_exchange, sg_gpot, sg_kinetic, sg_kinnuc, sg_nuclear, &
-        sg_overlap, sg_proj_ol, sto_kinetic, sto_nuclear, sto_overlap
+        sg_coulomb, sg_erf, sg_exchange, sg_gpot, sg_kinetic, sg_kinnuc, sg_nuclear, sg_overlap, &
+        sg_proj_ol, sto_kinetic, sto_nuclear, sto_overlap
    USE atom_types,                      ONLY: &
         atom_basis_gridrep, atom_basis_type, atom_compare_grids, atom_integrals, &
         atom_potential_type, atom_state, cgto_basis, ecp_pseudo, gth_pseudo, gto_basis, lmat, &
@@ -40,7 +40,7 @@ MODULE atom_operators
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'atom_operators'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'atom_operators'
 
    PUBLIC :: atom_int_setup, atom_ppint_setup, atom_int_release, atom_ppint_release
    PUBLIC :: atom_relint_setup, atom_relint_release, atom_basis_projection_overlap
@@ -65,7 +65,7 @@ CONTAINS
       TYPE(atom_potential_type), INTENT(IN), OPTIONAL    :: potential
       LOGICAL, INTENT(IN), OPTIONAL                      :: eri_coulomb, eri_exchange, all_nu
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'atom_int_setup'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'atom_int_setup'
 
       INTEGER                                            :: handle, i, ii, info, ipiv(1000), l, l1, &
                                                             l2, ll, lwork, m, m1, m2, mm1, mm2, n, &
@@ -337,7 +337,7 @@ CONTAINS
       TYPE(atom_basis_type), INTENT(INOUT)               :: basis
       TYPE(atom_potential_type), INTENT(IN)              :: potential
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'atom_ppint_setup'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'atom_ppint_setup'
 
       INTEGER                                            :: handle, i, ii, j, k, l, m, n
       REAL(KIND=dp)                                      :: al, alpha, rc
@@ -663,7 +663,7 @@ CONTAINS
       TYPE(atom_basis_type), INTENT(INOUT)               :: basis
       TYPE(atom_potential_type), INTENT(IN)              :: potential
 
-      CHARACTER(len=4)                                   :: ptype
+      CHARACTER(LEN=4)                                   :: ptype
       INTEGER                                            :: i, j, k1, k2, la, lb, m, n
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: spot
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: spmat
@@ -677,7 +677,7 @@ CONTAINS
       CALL numpot_matrix(integrals%core, potential%upf_pot%vlocal, gbasis, 0)
 
       ptype = ADJUSTL(TRIM(potential%upf_pot%pseudo_type))
-      IF (ptype(1:2) == "NC" .OR. ptype(1:2) == "US") THEN
+      IF (ptype(1:2) == "NC" .OR. ptype(1:2) == "US" .OR. ptype(1:2) == "PA") THEN
          ! non local pseudopotential
          n = MAXVAL(integrals%n(:))
          m = potential%upf_pot%number_of_proj
@@ -811,16 +811,14 @@ CONTAINS
 !> \param basis ...
 !> \param reltyp ...
 !> \param zcore ...
-!> \param alpha ...
 ! **************************************************************************************************
-   SUBROUTINE atom_relint_setup(integrals, basis, reltyp, zcore, alpha)
+   SUBROUTINE atom_relint_setup(integrals, basis, reltyp, zcore)
       TYPE(atom_integrals), INTENT(INOUT)                :: integrals
       TYPE(atom_basis_type), INTENT(INOUT)               :: basis
       INTEGER, INTENT(IN)                                :: reltyp
       REAL(dp), INTENT(IN)                               :: zcore
-      REAL(dp), INTENT(IN), OPTIONAL                     :: alpha
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'atom_relint_setup'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'atom_relint_setup'
 
       INTEGER                                            :: dkhorder, handle, i, k1, k2, l, m, n, nl
       REAL(dp)                                           :: ascal
@@ -959,11 +957,7 @@ CONTAINS
                   IF (m > 0) THEN
                      CALL sg_kinetic(tp(1:m, 1:m, l), l, basis%am(1:m, l), basis%am(1:m, l))
                      CALL sg_overlap(sp(1:m, 1:m, l), l, basis%am(1:m, l), basis%am(1:m, l))
-                     IF (PRESENT(alpha)) THEN
-                        CALL sg_erfc(vp(1:m, 1:m, l), l, alpha, basis%am(1:m, l), basis%am(1:m, l))
-                     ELSE
-                        CALL sg_nuclear(vp(1:m, 1:m, l), l, basis%am(1:m, l), basis%am(1:m, l))
-                     END IF
+                     CALL sg_nuclear(vp(1:m, 1:m, l), l, basis%am(1:m, l), basis%am(1:m, l))
                      CALL sg_kinnuc(pvp(1:m, 1:m, l), l, basis%am(1:m, l), basis%am(1:m, l))
                      vp(1:m, 1:m, l) = -zcore*vp(1:m, 1:m, l)
                      pvp(1:m, 1:m, l) = -zcore*pvp(1:m, 1:m, l)

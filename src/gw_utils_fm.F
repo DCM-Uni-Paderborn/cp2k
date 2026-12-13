@@ -15,10 +15,12 @@ MODULE gw_utils_fm
                                               cp_cfm_get_info,&
                                               cp_cfm_release,&
                                               cp_cfm_type
-   USE cp_fm_basic_linalg,              ONLY: cp_fm_uplo_to_full
+   USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale,&
+                                              cp_fm_uplo_to_full
    USE cp_fm_cholesky,                  ONLY: cp_fm_cholesky_decompose,&
                                               cp_fm_cholesky_invert
-   USE cp_fm_diag,                      ONLY: cp_fm_power
+   USE cp_fm_diag,                      ONLY: cp_fm_power,&
+                                              cp_fm_syevd
    USE cp_fm_struct,                    ONLY: cp_fm_struct_equivalent
    USE cp_fm_types,                     ONLY: cp_fm_create,&
                                               cp_fm_get_info,&
@@ -36,10 +38,11 @@ MODULE gw_utils_fm
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils_fm'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils_fm'
 
-   PUBLIC :: cfm_contract_ABA, fm_contract_ABA, fm_invert, fm_sqrt, &
-             local_add_on_diag, local_complex_power
+   PUBLIC :: cfm_contract_ABA, fm_contract_ABA, fm_invert, fm_regularized_metric_inverse, &
+             fm_sqrt, local_add_on_diag, local_complex_power, regularized_inverse_eigenvalues, &
+             regularized_metric_inverse
 
    INTERFACE fm_contract_ABA
       MODULE PROCEDURE fm_contract_ABA, fm_contract_ABA_set
@@ -136,7 +139,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: cond_nr, min_ev, max_ev
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: relative_eps
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'local_complex_power'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'local_complex_power'
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: eigenvectors
       INTEGER                                            :: handle, i, n
@@ -158,7 +161,7 @@ CONTAINS
       eigenvalue_cutoff = eps
       IF (PRESENT(relative_eps)) eigenvalue_cutoff = MAX(eps, relative_eps*MAXVAL(eigenvalues))
 
-      ! Reconstruct matrix**exponent as X*X^H, where
+      ! Reconstruct matrix**exponent as X X^H, where
       ! X = U*diag(eigenvalues**(exponent/2)).
       DO i = 1, n
          IF (eigenvalue_cutoff < eigenvalues(i)) THEN
@@ -169,7 +172,7 @@ CONTAINS
          eigenvectors(:, i) = eigenvectors(:, i)*sqrt_power_eval
       END DO
 
-      ! X*X^H = U*diag(eigenvalues**exponent)*U^H.
+      ! X X^H = U*diag(eigenvalues**exponent)*U^H.
       CALL gemm_square(eigenvectors, 'N', eigenvectors, 'C', matrix)
 
       DEALLOCATE (eigenvalues, eigenvectors)
@@ -177,6 +180,60 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE local_complex_power
+
+! **************************************************************************************************
+!> \brief Smoothly regularized inverse M^+ = Σ_i f(λ_i) u_i u_i^H of the Hermitian RI metric M = U λ U^H with
+!>        f(λ) of regularized_inverse_eigenvalues.
+!> \param matrix Hermitian M
+!> \param relative_eps ε
+!> \param inverse M^+
+!> \param vectors eigenvectors U of M (optional)
+!> \param eigenvalues eigenvalues λ of M (optional)
+! **************************************************************************************************
+   SUBROUTINE regularized_metric_inverse(matrix, relative_eps, inverse, vectors, eigenvalues)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: matrix(:, :)
+      REAL(KIND=dp), INTENT(IN)                          :: relative_eps
+      COMPLEX(KIND=dp), INTENT(OUT)                      :: inverse(:, :)
+      COMPLEX(KIND=dp), INTENT(OUT), OPTIONAL            :: vectors(:, :)
+      REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: eigenvalues(:)
+
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: U(:, :), work(:, :)
+      INTEGER                                            :: j, n
+      REAL(KIND=dp), ALLOCATABLE                         :: f(:), lambda(:)
+
+      n = SIZE(matrix, 1)
+      ALLOCATE (work(n, n), U(n, n), lambda(n), f(n))
+      work(:, :) = 0.5_dp*(matrix + CONJG(TRANSPOSE(matrix)))
+      CALL diag_complex(work, U, lambda)
+      f(:) = regularized_inverse_eigenvalues(lambda, relative_eps)
+      DO j = 1, n
+         work(:, j) = U(:, j)*f(j)
+      END DO
+      inverse(:, :) = MATMUL(work, CONJG(TRANSPOSE(U)))
+      IF (PRESENT(vectors)) vectors(:, :) = U
+      IF (PRESENT(eigenvalues)) eigenvalues(:) = lambda
+      DEALLOCATE (work, U, lambda, f)
+
+   END SUBROUTINE regularized_metric_inverse
+
+! **************************************************************************************************
+!> \brief Eigenvalues f(λ) = λ/(λ² + μ²), μ = ε Tr(M)/n, of the smoothly regularized inverse of the RI metric.
+!>        f is 1/λ for λ >> μ and goes to 0 without a step for λ << μ, so E(geometry) has no jumps when
+!>        an eigenvalue crosses a hard cutoff. μ follows Tr(M), which is smooth also where λ_max is degenerate.
+!> \param eigenvalues λ of M
+!> \param relative_eps ε
+!> \return f(λ)
+! **************************************************************************************************
+   PURE FUNCTION regularized_inverse_eigenvalues(eigenvalues, relative_eps) RESULT(inverse_eigenvalues)
+      REAL(KIND=dp), INTENT(IN)                          :: eigenvalues(:), relative_eps
+      REAL(KIND=dp) :: inverse_eigenvalues(SIZE(eigenvalues))
+
+      REAL(KIND=dp)                                      :: mu
+
+      mu = relative_eps*SUM(eigenvalues)/REAL(SIZE(eigenvalues), dp)
+      inverse_eigenvalues(:) = eigenvalues/(eigenvalues**2 + mu**2)
+
+   END FUNCTION regularized_inverse_eigenvalues
 
 ! **************************************************************************************************
 !> \brief Inverts a symmetric matrix. First, Cholesky decomposition is tried.
@@ -353,5 +410,55 @@ CONTAINS
       CALL cp_fm_release(work)
 
    END SUBROUTINE fm_contract_ABA_set
+
+! **************************************************************************************************
+!> \brief Smoothly regularized inverse of the real symmetric RI metric M = U diag(λ_i) Uᵀ, in place:
+!>          M⁺ = U diag(f(λ_i)) Uᵀ,   f(λ) = λ/(λ² + μ²),   μ = ε Tr(M)/n (regularized_inverse_eigenvalues).
+!>        Optionally a second inverse M⁺_c with ε_c from the same eigenvectors.
+!> \param matrix symmetric matrix M on input, M⁺ on output
+!> \param relative_eps ε
+!> \param relative_eps_corr optional ε_c of the second inverse
+!> \param matrix_corr M⁺_c, created here if relative_eps_corr is present
+! **************************************************************************************************
+   SUBROUTINE fm_regularized_metric_inverse(matrix, relative_eps, relative_eps_corr, matrix_corr)
+      TYPE(cp_fm_type), INTENT(IN)                       :: matrix
+      REAL(KIND=dp), INTENT(IN)                          :: relative_eps
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: relative_eps_corr
+      TYPE(cp_fm_type), INTENT(INOUT), OPTIONAL          :: matrix_corr
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'fm_regularized_metric_inverse'
+
+      INTEGER                                            :: handle, n
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigval
+      TYPE(cp_fm_type)                                   :: fm_U, fm_U_scaled
+
+      CALL timeset(routineN, handle)
+
+      CALL cp_fm_get_info(matrix, nrow_global=n)
+      ALLOCATE (eigval(n))
+      CALL cp_fm_create(fm_U, matrix%matrix_struct)
+      CALL cp_fm_create(fm_U_scaled, matrix%matrix_struct)
+
+      ! M = U diag(λ_i) Uᵀ (cp_fm_syevd destroys M)
+      CALL cp_fm_syevd(matrix, fm_U, eigval)
+      ! M⁺ = (U diag(f)) Uᵀ
+      CALL cp_fm_to_fm(fm_U, fm_U_scaled)
+      CALL cp_fm_column_scale(fm_U_scaled, regularized_inverse_eigenvalues(eigval, relative_eps))
+      CALL parallel_gemm("N", "T", n, n, n, 1.0_dp, fm_U_scaled, fm_U, 0.0_dp, matrix)
+
+      IF (PRESENT(relative_eps_corr)) THEN
+         CALL cp_fm_create(matrix_corr, matrix%matrix_struct)
+         CALL cp_fm_to_fm(fm_U, fm_U_scaled)
+         CALL cp_fm_column_scale(fm_U_scaled, regularized_inverse_eigenvalues(eigval, relative_eps_corr))
+         CALL parallel_gemm("N", "T", n, n, n, 1.0_dp, fm_U_scaled, fm_U, 0.0_dp, matrix_corr)
+      END IF
+
+      CALL cp_fm_release(fm_U)
+      CALL cp_fm_release(fm_U_scaled)
+      DEALLOCATE (eigval)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE fm_regularized_metric_inverse
 
 END MODULE gw_utils_fm

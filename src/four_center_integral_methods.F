@@ -17,6 +17,8 @@ MODULE four_center_integral_methods
    USE four_center_integral_preparation,ONLY: min_image_gap_sq,&
                                               prepare_eri4_pair
    USE four_center_integral_types,      ONLY: eri4_cell_type,&
+                                              eri4_contraction_type,&
+                                              eri4_pgf_image_type,&
                                               eri4_pgf_pair_type,&
                                               eri4_screen_coeff_type
    USE integral_library_types,          ONLY: coulomb_operator_type
@@ -29,7 +31,7 @@ MODULE four_center_integral_methods
    IMPLICIT NONE
    PRIVATE
 
-   PUBLIC :: coulomb4, forces4, min_image_gap_sq
+   PUBLIC :: coulomb4, forces4, min_image_gap_sq, accumulate_eri4_shell, screen_eri4_pair
 
 CONTAINS
 
@@ -75,8 +77,8 @@ CONTAINS
       REAL(dp), PARAMETER                                :: min_img_eps = 1.0E-12_dp
 
       INTEGER                                            :: element_counter, i, i_max, ipgf, j, jpgf
-      REAL(dp)                                           :: AB(3), im_B(3), min_img_delta, pgf_max, &
-                                                            rab2
+      LOGICAL                                            :: keep
+      REAL(dp)                                           :: AB(3), im_B(3), min_img_delta, rab2
 
       i_max = SIZE(neighbor_cells)
       IF (do_periodic) THEN
@@ -114,21 +116,12 @@ CONTAINS
          DO ipgf = 1, npgfa
             DO jpgf = 1, npgfb
                element_counter = element_counter + 1
-               pgf_max = pgf(jpgf, ipgf)%x(1)*rab2 + pgf(jpgf, ipgf)%x(2)
-               IF (pgf_max + screen2(2) + log10_pmax < log10_eps_schwarz) THEN
-                  CYCLE
-               END IF
-               nimages(element_counter) = nimages(element_counter) + 1
-               list(element_counter)%image_list(nimages(element_counter))%pgf_max = pgf_max
-               CALL prepare_eri4_pair(ra, im_B, zeta(ipgf), zetb(jpgf), rab2, &
-                                      list(element_counter), list(element_counter)%image_list(nimages(element_counter)))
-               IF (nimages(element_counter) == 1) THEN
-                  list(element_counter)%ipgf = ipgf
-                  list(element_counter)%jpgf = jpgf
-               END IF
-
-               list(element_counter)%image_list(nimages(element_counter))%R = &
-                  MAX(0.0_dp, R_pgf(jpgf, ipgf)%x(1)*rab2 + R_pgf(jpgf, ipgf)%x(2))
+               ASSOCIATE (pair => list(element_counter), n => nimages(element_counter))
+                  CALL screen_eri4_pair(ra, im_B, rab2, ipgf, jpgf, zeta(ipgf), zetb(jpgf), pgf(jpgf, ipgf)%x, &
+                                        R_pgf(jpgf, ipgf)%x, screen2(2), log10_pmax, log10_eps_schwarz, &
+                                        pair, pair%image_list(n + 1), keep)
+                  IF (keep) n = n + 1
+               END ASSOCIATE
             END DO
          END DO
          nelements = MAX(nelements, element_counter)
@@ -159,6 +152,45 @@ CONTAINS
    END SUBROUTINE build_pair_list_pgf
 
 ! **************************************************************************************************
+!> \brief Screen one primitive pair image and prepare the retained Gaussian product.
+!> \param ra first center
+!> \param rb second center in the selected image
+!> \param rab2 squared center distance
+!> \param ipgf first primitive index
+!> \param jpgf second primitive index
+!> \param zeta first Gaussian exponent
+!> \param zetb second Gaussian exponent
+!> \param screen primitive-pair screening coefficients
+!> \param radius coefficients for the pair-distribution radius
+!> \param partner maximum screening intercept of a partner shell pair
+!> \param log_pmax logarithm of the density bound
+!> \param eps logarithmic screening threshold
+!> \param pair exponent data for a retained pair
+!> \param image geometry and screening data for a retained image
+!> \param keep true when the pair image passes screening
+! **************************************************************************************************
+   SUBROUTINE screen_eri4_pair(ra, rb, rab2, ipgf, jpgf, zeta, zetb, screen, radius, partner, log_pmax, eps, pair, image, keep)
+      REAL(dp), INTENT(IN)                               :: ra(3), rb(3), rab2
+      INTEGER, INTENT(IN)                                :: ipgf, jpgf
+      REAL(dp), INTENT(IN)                               :: zeta, zetb, screen(2), radius(2), &
+                                                            partner, log_pmax, eps
+      TYPE(eri4_pgf_pair_type), INTENT(INOUT)            :: pair
+      TYPE(eri4_pgf_image_type), INTENT(INOUT)           :: image
+      LOGICAL, INTENT(OUT)                               :: keep
+
+      REAL(dp)                                           :: pgf_max
+
+      pgf_max = screen(1)*rab2 + screen(2)
+      keep = pgf_max + partner + log_pmax >= eps
+      IF (.NOT. keep) RETURN
+      pair%ipgf = ipgf
+      pair%jpgf = jpgf
+      CALL prepare_eri4_pair(ra, rb, zeta, zetb, rab2, pair, image)
+      image%pgf_max = pgf_max
+      image%R = MAX(0.0_dp, radius(1)*rab2 + radius(2))
+   END SUBROUTINE screen_eri4_pair
+
+! **************************************************************************************************
 !> \brief calculates two-electron integrals of a quartet/shell using the library
 !>      lib_int in the periodic case
 !> \param context four-center integral context
@@ -182,18 +214,6 @@ CONTAINS
 !> \param nsgfb ...
 !> \param nsgfc ...
 !> \param nsgfd ...
-!> \param sphi_a_u1 ...
-!> \param sphi_a_u2 ...
-!> \param sphi_a_u3 ...
-!> \param sphi_b_u1 ...
-!> \param sphi_b_u2 ...
-!> \param sphi_b_u3 ...
-!> \param sphi_c_u1 ...
-!> \param sphi_c_u2 ...
-!> \param sphi_c_u3 ...
-!> \param sphi_d_u1 ...
-!> \param sphi_d_u2 ...
-!> \param sphi_d_u3 ...
 !> \param zeta ...
 !> \param zetb ...
 !> \param zetc ...
@@ -216,18 +236,13 @@ CONTAINS
 !> \param pgf2 schwarz coefficients pgf basid
 !> \param pgf_list_ij ...
 !> \param pgf_list_kl ...
-!> \param nsgfl_a ...
-!> \param nsgfl_b ...
-!> \param nsgfl_c ...
-!> \param nsgfl_d ...
-!> \param sphi_a_ext ...
-!> \param sphi_b_ext ...
-!> \param sphi_c_ext ...
-!> \param sphi_d_ext ...
+!> \param contraction_a angular transforms and radial weights for the shell set on A
+!> \param contraction_b angular transforms and radial weights for the shell set on B
+!> \param contraction_c angular transforms and radial weights for the shell set on C
+!> \param contraction_d angular transforms and radial weights for the shell set on D
 !> \param ee_work2 ...
 !> \param ee_buffer1 ...
 !> \param ee_buffer2 ...
-!> \param ee_primitives_tmp ...
 !> \param nimages ...
 !> \param do_periodic ...
 !> \par History
@@ -238,10 +253,6 @@ CONTAINS
    SUBROUTINE coulomb4(context, ra, rb, rc, rd, npgfa, npgfb, npgfc, npgfd, &
                        la_min, la_max, lb_min, lb_max, &
                        lc_min, lc_max, ld_min, ld_max, nsgfa, nsgfb, nsgfc, nsgfd, &
-                       sphi_a_u1, sphi_a_u2, sphi_a_u3, &
-                       sphi_b_u1, sphi_b_u2, sphi_b_u3, &
-                       sphi_c_u1, sphi_c_u2, sphi_c_u3, &
-                       sphi_d_u1, sphi_d_u2, sphi_d_u3, &
                        zeta, zetb, zetc, zetd, &
                        primitive_integrals, &
                        potential_parameter, neighbor_cells, &
@@ -249,19 +260,17 @@ CONTAINS
                        cart_estimate, cell, neris_tmp, log10_pmax, &
                        log10_eps_schwarz, R1_pgf, R2_pgf, pgf1, pgf2, &
                        pgf_list_ij, pgf_list_kl, &
-                       nsgfl_a, nsgfl_b, nsgfl_c, &
-                       nsgfl_d, &
-                       sphi_a_ext, sphi_b_ext, sphi_c_ext, sphi_d_ext, &
-                       ee_work2, ee_buffer1, ee_buffer2, ee_primitives_tmp, &
+                       contraction_a, contraction_b, contraction_c, contraction_d, &
+                       ee_work2, ee_buffer1, ee_buffer2, &
                        nimages, do_periodic)
 
       TYPE(four_center_integral_context_type), &
          INTENT(INOUT)                                   :: context
       REAL(dp), INTENT(IN)                               :: ra(3), rb(3), rc(3), rd(3)
-      INTEGER, INTENT(IN) :: npgfa, npgfb, npgfc, npgfd, la_min, la_max, lb_min, lb_max, lc_min, &
-         lc_max, ld_min, ld_max, nsgfa, nsgfb, nsgfc, nsgfd, sphi_a_u1, sphi_a_u2, sphi_a_u3, &
-         sphi_b_u1, sphi_b_u2, sphi_b_u3, sphi_c_u1, sphi_c_u2, sphi_c_u3, sphi_d_u1, sphi_d_u2, &
-         sphi_d_u3
+      INTEGER, INTENT(IN)                                :: npgfa, npgfb, npgfc, npgfd, la_min, &
+                                                            la_max, lb_min, lb_max, lc_min, &
+                                                            lc_max, ld_min, ld_max, nsgfa, nsgfb, &
+                                                            nsgfc, nsgfd
       REAL(dp), DIMENSION(1:npgfa), INTENT(IN)           :: zeta
       REAL(dp), DIMENSION(1:npgfb), INTENT(IN)           :: zetb
       REAL(dp), DIMENSION(1:npgfc), INTENT(IN)           :: zetc
@@ -278,19 +287,15 @@ CONTAINS
       TYPE(eri4_screen_coeff_type), DIMENSION(:, :), &
          POINTER                                         :: R1_pgf, R2_pgf, pgf1, pgf2
       TYPE(eri4_pgf_pair_type), DIMENSION(*)             :: pgf_list_ij, pgf_list_kl
-      INTEGER, DIMENSION(0:), INTENT(IN)                 :: nsgfl_a, nsgfl_b, nsgfl_c, nsgfl_d
-      REAL(dp), INTENT(IN) :: sphi_a_ext(sphi_a_u1, sphi_a_u2, sphi_a_u3), &
-         sphi_b_ext(sphi_b_u1, sphi_b_u2, sphi_b_u3), sphi_c_ext(sphi_c_u1, sphi_c_u2, sphi_c_u3), &
-         sphi_d_ext(sphi_d_u1, sphi_d_u2, sphi_d_u3)
-      REAL(dp), DIMENSION(*)                             :: ee_work2, ee_buffer1, ee_buffer2, &
-                                                            ee_primitives_tmp
+      TYPE(eri4_contraction_type), INTENT(IN)            :: contraction_a(0:), contraction_b(0:), &
+                                                            contraction_c(0:), contraction_d(0:)
+      REAL(dp), DIMENSION(*)                             :: ee_work2, ee_buffer1, ee_buffer2
       INTEGER, DIMENSION(*)                              :: nimages
       LOGICAL, INTENT(IN)                                :: do_periodic
 
-      INTEGER :: ipgf, jpgf, kpgf, la, lb, lc, ld, list_ij, list_kl, lpgf, max_l, ncoa, ncob, &
-         ncoc, ncod, nelements_ij, nelements_kl, nproducts, nsgfla, nsgflb, nsgflc, nsgfld, nsoa, &
-         nsob, nsoc, nsod, s_offset_a, s_offset_b, s_offset_c, s_offset_d
-      REAL(dp)                                           :: tmp_max
+      INTEGER                                            :: list_ij, list_kl, lmax(4), lmin(4), &
+                                                            max_l, nelements_ij, nelements_kl, &
+                                                            nproducts
 
       cart_estimate = 0.0_dp
       neris_tmp = 0
@@ -307,73 +312,115 @@ CONTAINS
                                neighbor_cells, nimages, do_periodic, cell)
       IF (nelements_kl == 0) RETURN
 
-      max_l = la_max + lb_max + lc_max + ld_max
+      lmin = [la_min, lb_min, lc_min, ld_min]
+      lmax = [la_max, lb_max, lc_max, ld_max]
+      max_l = SUM(lmax)
 
       DO list_ij = 1, nelements_ij
-         ipgf = pgf_list_ij(list_ij)%ipgf
-         jpgf = pgf_list_ij(list_ij)%jpgf
-
          DO list_kl = 1, nelements_kl
-            kpgf = pgf_list_kl(list_kl)%ipgf
-            lpgf = pgf_list_kl(list_kl)%jpgf
-
             CALL prepare_four_center_batch(context, pgf_list_ij(list_ij), pgf_list_kl(list_kl), &
                                            nproducts, log10_pmax, log10_eps_schwarz, neighbor_cells, cell, &
-                                           potential_parameter, max_l, do_periodic)
+                                           potential_parameter, max_l, do_periodic, group_images=.TRUE.)
             IF (nproducts == 0) CYCLE
 
-            s_offset_a = 0
-            DO la = la_min, la_max
-               s_offset_b = 0
-               ncoa = nco(la)
-               nsgfla = nsgfl_a(la)
-               nsoa = nso(la)
-
-               DO lb = lb_min, lb_max
-                  s_offset_c = 0
-                  ncob = nco(lb)
-                  nsgflb = nsgfl_b(lb)
-                  nsob = nso(lb)
-
-                  DO lc = lc_min, lc_max
-                     s_offset_d = 0
-                     ncoc = nco(lc)
-                     nsgflc = nsgfl_c(lc)
-                     nsoc = nso(lc)
-
-                     DO ld = ld_min, ld_max
-                        ncod = nco(ld)
-                        nsgfld = nsgfl_d(ld)
-                        nsod = nso(ld)
-
-                        tmp_max = 0.0_dp
-                        CALL evaluate_eri(context, &
-                                          la, lb, lc, ld, &
-                                          ncoa, ncob, ncoc, ncod, &
-                                          nsgfa, nsgfb, nsgfc, nsgfd, &
-                                          primitive_integrals, &
-                                          max_contraction_val, tmp_max, eps_schwarz, &
-                                          neris_tmp, &
-                                          s_offset_a, s_offset_b, s_offset_c, s_offset_d, &
-                                          nsgfla, nsgflb, nsgflc, nsgfld, nsoa, nsob, nsoc, nsod, &
-                                          sphi_a_ext(1, la + 1, ipgf), &
-                                          sphi_b_ext(1, lb + 1, jpgf), &
-                                          sphi_c_ext(1, lc + 1, kpgf), &
-                                          sphi_d_ext(1, ld + 1, lpgf), &
-                                          ee_work2, ee_buffer1, ee_buffer2, ee_primitives_tmp)
-                        cart_estimate = MAX(tmp_max, cart_estimate)
-                        s_offset_d = s_offset_d + nsod*nsgfld
-                     END DO !ld
-                     s_offset_c = s_offset_c + nsoc*nsgflc
-                  END DO !lc
-                  s_offset_b = s_offset_b + nsob*nsgflb
-               END DO !lb
-               s_offset_a = s_offset_a + nsoa*nsgfla
-            END DO !la
+            CALL accumulate_eri4_shell(context, lmin, lmax, primitive_integrals, &
+                                       contraction_a, contraction_b, contraction_c, contraction_d, &
+                                       pgf_list_ij(list_ij), pgf_list_kl(list_kl), &
+                                       max_contraction_val, eps_schwarz, cart_estimate, neris_tmp, ee_work2, ee_buffer1, ee_buffer2)
          END DO
       END DO
 
    END SUBROUTINE coulomb4
+
+! **************************************************************************************************
+!> \brief Accumulate a prepared quartet over the angular momenta of four shell sets.
+!> \param context thread-local backend workspace
+!> \param lmin lowest angular momentum on each center, in A,B,C,D order
+!> \param lmax highest angular momentum on each center
+!> \param primitive_integrals accumulated spherical shell quartet
+!> \param contraction_a angular transforms and radial weights on A
+!> \param contraction_b angular transforms and radial weights on B
+!> \param contraction_c angular transforms and radial weights on C
+!> \param contraction_d angular transforms and radial weights on D
+!> \param bra primitive pair identifying the radial weights on A and B
+!> \param ket primitive pair identifying the radial weights on C and D
+!> \param max_contraction_val Cartesian-to-spherical contraction bound
+!> \param eps_schwarz screening threshold
+!> \param cart_estimate largest weighted Cartesian estimate encountered
+!> \param neris_tmp Cartesian integral counter
+!> \param ee_work2 thread-local contraction workspace
+!> \param ee_buffer1 thread-local Cartesian integral buffer
+!> \param ee_buffer2 thread-local contraction buffer
+! **************************************************************************************************
+   SUBROUTINE accumulate_eri4_shell(context, lmin, lmax, primitive_integrals, &
+                                    contraction_a, contraction_b, contraction_c, contraction_d, bra, ket, &
+                                    max_contraction_val, eps_schwarz, cart_estimate, neris_tmp, ee_work2, ee_buffer1, ee_buffer2)
+      TYPE(four_center_integral_context_type), &
+         INTENT(INOUT)                                   :: context
+      INTEGER, INTENT(IN)                                :: lmin(4), lmax(4)
+      REAL(dp), CONTIGUOUS, INTENT(INOUT) :: primitive_integrals(:, :, :, :)
+      TYPE(eri4_contraction_type), INTENT(IN)            :: contraction_a(0:), contraction_b(0:), &
+                                                            contraction_c(0:), contraction_d(0:)
+      TYPE(eri4_pgf_pair_type), INTENT(IN)               :: bra, ket
+      REAL(dp), INTENT(IN)                               :: max_contraction_val, eps_schwarz
+      REAL(dp), INTENT(INOUT)                            :: cart_estimate
+      INTEGER(int_8), INTENT(INOUT)                      :: neris_tmp
+      REAL(dp), INTENT(INOUT)                            :: ee_work2(*), ee_buffer1(*), ee_buffer2(*)
+
+      INTEGER :: la, lb, lc, ld, ncoa, ncob, ncoc, ncod, nsgf(4), nsgfla, nsgflb, nsgflc, nsgfld, &
+         nsoa, nsob, nsoc, nsod, s_offset_a, s_offset_b, s_offset_c, s_offset_d
+      REAL(dp)                                           :: tmp_max
+
+      nsgf = SHAPE(primitive_integrals)
+      s_offset_a = 0
+      DO la = lmin(1), lmax(1)
+         s_offset_b = 0
+         ncoa = nco(la)
+         nsgfla = SIZE(contraction_a(la)%weights, 1)
+         nsoa = nso(la)
+
+         DO lb = lmin(2), lmax(2)
+            s_offset_c = 0
+            ncob = nco(lb)
+            nsgflb = SIZE(contraction_b(lb)%weights, 1)
+            nsob = nso(lb)
+
+            DO lc = lmin(3), lmax(3)
+               s_offset_d = 0
+               ncoc = nco(lc)
+               nsgflc = SIZE(contraction_c(lc)%weights, 1)
+               nsoc = nso(lc)
+
+               DO ld = lmin(4), lmax(4)
+                  ncod = nco(ld)
+                  nsgfld = SIZE(contraction_d(ld)%weights, 1)
+                  nsod = nso(ld)
+
+                  tmp_max = 0.0_dp
+                  CALL evaluate_eri(context, &
+                                    la, lb, lc, ld, &
+                                    ncoa, ncob, ncoc, ncod, &
+                                    nsgf(1), nsgf(2), nsgf(3), nsgf(4), &
+                                    primitive_integrals, &
+                                    max_contraction_val, tmp_max, eps_schwarz, &
+                                    neris_tmp, &
+                                    s_offset_a, s_offset_b, s_offset_c, s_offset_d, &
+                                    nsgfla, nsgflb, nsgflc, nsgfld, nsoa, nsob, nsoc, nsod, &
+                                    contraction_a(la)%angular, contraction_b(lb)%angular, &
+                                    contraction_c(lc)%angular, contraction_d(ld)%angular, &
+                                    contraction_a(la)%weights(:, bra%ipgf), contraction_b(lb)%weights(:, bra%jpgf), &
+                                    contraction_c(lc)%weights(:, ket%ipgf), contraction_d(ld)%weights(:, ket%jpgf), &
+                                    ee_work2, ee_buffer1, ee_buffer2)
+                  cart_estimate = MAX(tmp_max, cart_estimate)
+                  s_offset_d = s_offset_d + nsod*nsgfld
+               END DO !ld
+               s_offset_c = s_offset_c + nsoc*nsgflc
+            END DO !lc
+            s_offset_b = s_offset_b + nsob*nsgflb
+         END DO !lb
+         s_offset_a = s_offset_a + nsoa*nsgfla
+      END DO !la
+   END SUBROUTINE accumulate_eri4_shell
 
 ! **************************************************************************************************
 !> \brief ...
@@ -398,18 +445,6 @@ CONTAINS
 !> \param nsgfb ...
 !> \param nsgfc ...
 !> \param nsgfd ...
-!> \param sphi_a_u1 ...
-!> \param sphi_a_u2 ...
-!> \param sphi_a_u3 ...
-!> \param sphi_b_u1 ...
-!> \param sphi_b_u2 ...
-!> \param sphi_b_u3 ...
-!> \param sphi_c_u1 ...
-!> \param sphi_c_u2 ...
-!> \param sphi_c_u3 ...
-!> \param sphi_d_u1 ...
-!> \param sphi_d_u2 ...
-!> \param sphi_d_u3 ...
 !> \param zeta ...
 !> \param zetb ...
 !> \param zetc ...
@@ -432,36 +467,26 @@ CONTAINS
 !> \param pgf2 ...
 !> \param pgf_list_ij ...
 !> \param pgf_list_kl ...
-!> \param nsgfl_a ...
-!> \param nsgfl_b ...
-!> \param nsgfl_c ...
-!> \param nsgfl_d ...
-!> \param sphi_a_ext ...
-!> \param sphi_b_ext ...
-!> \param sphi_c_ext ...
-!> \param sphi_d_ext ...
+!> \param contraction_a angular transforms and radial weights for the shell set on A
+!> \param contraction_b angular transforms and radial weights for the shell set on B
+!> \param contraction_c angular transforms and radial weights for the shell set on C
+!> \param contraction_d angular transforms and radial weights for the shell set on D
 !> \param ede_work ...
 !> \param ede_work2 ...
 !> \param ede_work_forces ...
 !> \param ede_buffer1 ...
 !> \param ede_buffer2 ...
-!> \param ede_primitives_tmp ...
 !> \param nimages ...
 !> \param do_periodic ...
 !> \param use_virial ...
 !> \param ede_work_virial ...
 !> \param ede_work2_virial ...
-!> \param ede_primitives_tmp_virial ...
 !> \param primitive_integrals_virial ...
 !> \param cart_estimate_virial ...
 ! **************************************************************************************************
    SUBROUTINE forces4(context, ra, rb, rc, rd, npgfa, npgfb, npgfc, npgfd, &
                       la_min, la_max, lb_min, lb_max, &
                       lc_min, lc_max, ld_min, ld_max, nsgfa, nsgfb, nsgfc, nsgfd, &
-                      sphi_a_u1, sphi_a_u2, sphi_a_u3, &
-                      sphi_b_u1, sphi_b_u2, sphi_b_u3, &
-                      sphi_c_u1, sphi_c_u2, sphi_c_u3, &
-                      sphi_d_u1, sphi_d_u2, sphi_d_u3, &
                       zeta, zetb, zetc, zetd, &
                       primitive_integrals, &
                       potential_parameter, neighbor_cells, &
@@ -469,22 +494,20 @@ CONTAINS
                       cart_estimate, cell, neris_tmp, log10_pmax, &
                       log10_eps_schwarz, R1_pgf, R2_pgf, pgf1, pgf2, &
                       pgf_list_ij, pgf_list_kl, &
-                      nsgfl_a, nsgfl_b, nsgfl_c, &
-                      nsgfl_d, &
-                      sphi_a_ext, sphi_b_ext, sphi_c_ext, sphi_d_ext, &
+                      contraction_a, contraction_b, contraction_c, contraction_d, &
                       ede_work, ede_work2, ede_work_forces, &
-                      ede_buffer1, ede_buffer2, ede_primitives_tmp, &
+                      ede_buffer1, ede_buffer2, &
                       nimages, do_periodic, use_virial, ede_work_virial, &
-                      ede_work2_virial, ede_primitives_tmp_virial, primitive_integrals_virial, &
+                      ede_work2_virial, primitive_integrals_virial, &
                       cart_estimate_virial)
 
       TYPE(four_center_integral_context_type), &
          INTENT(INOUT)                                   :: context
       REAL(dp), INTENT(IN)                               :: ra(3), rb(3), rc(3), rd(3)
-      INTEGER, INTENT(IN) :: npgfa, npgfb, npgfc, npgfd, la_min, la_max, lb_min, lb_max, lc_min, &
-         lc_max, ld_min, ld_max, nsgfa, nsgfb, nsgfc, nsgfd, sphi_a_u1, sphi_a_u2, sphi_a_u3, &
-         sphi_b_u1, sphi_b_u2, sphi_b_u3, sphi_c_u1, sphi_c_u2, sphi_c_u3, sphi_d_u1, sphi_d_u2, &
-         sphi_d_u3
+      INTEGER, INTENT(IN)                                :: npgfa, npgfb, npgfc, npgfd, la_min, &
+                                                            la_max, lb_min, lb_max, lc_min, &
+                                                            lc_max, ld_min, ld_max, nsgfa, nsgfb, &
+                                                            nsgfc, nsgfd
       REAL(dp), DIMENSION(1:npgfa), INTENT(IN)           :: zeta
       REAL(dp), DIMENSION(1:npgfb), INTENT(IN)           :: zetb
       REAL(dp), DIMENSION(1:npgfc), INTENT(IN)           :: zetc
@@ -502,17 +525,13 @@ CONTAINS
       TYPE(eri4_screen_coeff_type), DIMENSION(:, :), &
          POINTER                                         :: R1_pgf, R2_pgf, pgf1, pgf2
       TYPE(eri4_pgf_pair_type), DIMENSION(*)             :: pgf_list_ij, pgf_list_kl
-      INTEGER, DIMENSION(0:), INTENT(IN)                 :: nsgfl_a, nsgfl_b, nsgfl_c, nsgfl_d
-      REAL(dp), INTENT(IN) :: sphi_a_ext(sphi_a_u1, sphi_a_u2, sphi_a_u3), &
-         sphi_b_ext(sphi_b_u1, sphi_b_u2, sphi_b_u3), sphi_c_ext(sphi_c_u1, sphi_c_u2, sphi_c_u3), &
-         sphi_d_ext(sphi_d_u1, sphi_d_u2, sphi_d_u3)
+      TYPE(eri4_contraction_type), INTENT(IN)            :: contraction_a(0:), contraction_b(0:), &
+                                                            contraction_c(0:), contraction_d(0:)
       REAL(dp), DIMENSION(*)                             :: ede_work, ede_work2, ede_work_forces, &
-                                                            ede_buffer1, ede_buffer2, &
-                                                            ede_primitives_tmp
+                                                            ede_buffer1, ede_buffer2
       INTEGER, DIMENSION(*)                              :: nimages
       LOGICAL, INTENT(IN)                                :: do_periodic, use_virial
-      REAL(dp), DIMENSION(*)                             :: ede_work_virial, ede_work2_virial, &
-                                                            ede_primitives_tmp_virial
+      REAL(dp), DIMENSION(*)                             :: ede_work_virial, ede_work2_virial
       REAL(dp), &
          DIMENSION(nsgfa, nsgfb, nsgfc, nsgfd, 12, 3)    :: primitive_integrals_virial
       REAL(dp)                                           :: cart_estimate_virial
@@ -552,30 +571,30 @@ CONTAINS
 
             CALL prepare_four_center_batch(context, pgf_list_ij(list_ij), pgf_list_kl(list_kl), &
                                            nproducts, log10_pmax, log10_eps_schwarz, neighbor_cells, cell, &
-                                           potential_parameter, max_l, do_periodic)
+                                           potential_parameter, max_l, do_periodic, group_images=.NOT. use_virial)
             IF (nproducts == 0) CYCLE
             s_offset_a = 0
             DO la = la_min, la_max
                s_offset_b = 0
                ncoa = nco(la)
-               nsgfla = nsgfl_a(la)
+               nsgfla = SIZE(contraction_a(la)%weights, 1)
                nsoa = nso(la)
 
                DO lb = lb_min, lb_max
                   s_offset_c = 0
                   ncob = nco(lb)
-                  nsgflb = nsgfl_b(lb)
+                  nsgflb = SIZE(contraction_b(lb)%weights, 1)
                   nsob = nso(lb)
 
                   DO lc = lc_min, lc_max
                      s_offset_d = 0
                      ncoc = nco(lc)
-                     nsgflc = nsgfl_c(lc)
+                     nsgflc = SIZE(contraction_c(lc)%weights, 1)
                      nsoc = nso(lc)
 
                      DO ld = ld_min, ld_max
                         ncod = nco(ld)
-                        nsgfld = nsgfl_d(ld)
+                        nsgfld = SIZE(contraction_d(ld)%weights, 1)
                         nsod = nso(ld)
                         tmp_max = 0.0_dp
                         tmp_max_virial = 0.0_dp
@@ -587,13 +606,13 @@ CONTAINS
                                                 max_contraction_val, tmp_max, eps_schwarz, neris_tmp, &
                                                 s_offset_a, s_offset_b, s_offset_c, s_offset_d, &
                                                 nsgfla, nsgflb, nsgflc, nsgfld, nsoa, nsob, nsoc, nsod, &
-                                                sphi_a_ext(1, la + 1, ipgf), &
-                                                sphi_b_ext(1, lb + 1, jpgf), &
-                                                sphi_c_ext(1, lc + 1, kpgf), &
-                                                sphi_d_ext(1, ld + 1, lpgf), &
+                                                contraction_a(la)%angular, contraction_b(lb)%angular, &
+                                                contraction_c(lc)%angular, contraction_d(ld)%angular, &
+                                                contraction_a(la)%weights(:, ipgf), contraction_b(lb)%weights(:, jpgf), &
+                                                contraction_c(lc)%weights(:, kpgf), contraction_d(ld)%weights(:, lpgf), &
                                                 ede_work, ede_work2, ede_work_forces, &
-                                                ede_buffer1, ede_buffer2, ede_primitives_tmp, use_virial, &
-                                                ede_work_virial, ede_work2_virial, ede_primitives_tmp_virial, &
+                                                ede_buffer1, ede_buffer2, use_virial, &
+                                                ede_work_virial, ede_work2_virial, &
                                                 primitive_integrals_virial, cell, tmp_max_virial)
                         cart_estimate = MAX(tmp_max, cart_estimate)
                         IF (use_virial) cart_estimate_virial = MAX(tmp_max_virial, cart_estimate_virial)

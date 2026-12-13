@@ -15,8 +15,7 @@
 MODULE atom_utils
    USE ai_onecenter,                    ONLY: sg_overlap,&
                                               sto_overlap
-   USE ai_overlap,                      ONLY: overlap_ab_s,&
-                                              overlap_ab_sp
+   USE ai_overlap,                      ONLY: overlap_ab_periodic
    USE ao_util,                         ONLY: exp_radius
    USE atom_types,                      ONLY: &
         CGTO_BASIS, GTO_BASIS, NUM_BASIS, STO_BASIS, atom_basis_type, atom_gthpot_type, &
@@ -57,7 +56,7 @@ MODULE atom_utils
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'atom_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'atom_utils'
 
    PUBLIC :: atom_condnumber, atom_completeness, atom_basis_condnum
    PUBLIC :: atom_set_occupation, get_maxl_occ, get_maxn_occ
@@ -101,14 +100,14 @@ CONTAINS
    SUBROUTINE atom_set_occupation(ostring, occupation, wfnocc, multiplicity)
       CHARACTER(LEN=default_string_length), &
          DIMENSION(:), POINTER                           :: ostring
-      REAL(Kind=dp), DIMENSION(0:lmat, 10)               :: occupation, wfnocc
+      REAL(KIND=dp), DIMENSION(0:lmat, 10)               :: occupation, wfnocc
       INTEGER, INTENT(OUT), OPTIONAL                     :: multiplicity
 
-      CHARACTER(len=2)                                   :: elem
+      CHARACTER(LEN=2)                                   :: elem
       CHARACTER(LEN=default_string_length)               :: pstring
       INTEGER                                            :: i, i1, i2, ielem, is, jd, jf, jp, js, k, &
                                                             l, mult, n, no
-      REAL(Kind=dp)                                      :: e0, el, oo
+      REAL(KIND=dp)                                      :: e0, el, oo
 
       occupation = 0._dp
 
@@ -277,7 +276,7 @@ CONTAINS
 !>    * 08.2008 created [Juerg Hutter]
 ! **************************************************************************************************
    PURE FUNCTION get_maxl_occ(occupation) RESULT(maxl)
-      REAL(Kind=dp), DIMENSION(0:lmat, 10), INTENT(IN)   :: occupation
+      REAL(KIND=dp), DIMENSION(0:lmat, 10), INTENT(IN)   :: occupation
       INTEGER                                            :: maxl
 
       INTEGER                                            :: l
@@ -297,7 +296,7 @@ CONTAINS
 !>    * 08.2008 created [Juerg Hutter]
 ! **************************************************************************************************
    PURE FUNCTION get_maxn_occ(occupation) RESULT(maxn)
-      REAL(Kind=dp), DIMENSION(0:lmat, 10), INTENT(IN)   :: occupation
+      REAL(KIND=dp), DIMENSION(0:lmat, 10), INTENT(IN)   :: occupation
       INTEGER, DIMENSION(0:lmat)                         :: maxn
 
       INTEGER                                            :: k, l
@@ -2505,15 +2504,13 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: rad
       REAL(KIND=dp), INTENT(OUT)                         :: cnum
 
-      INTEGER                                            :: ia, ib, imax, info, ix, iy, iz, ja, jb, &
-                                                            ka, kb, l, la, lb, lwork, na, nb, &
-                                                            nbas, nna, nnb
+      INTEGER                                            :: ia, ib, imax, info, ja, jb, ka, kb, l, &
+                                                            la, lb, lwork, na, nb, nbas, nna, nnb
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: ibptr
       REAL(KIND=dp)                                      :: r1, r2, reps, rmax
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: weig, work
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: smat
       REAL(KIND=dp), DIMENSION(2*lmat+1, 2*lmat+1)       :: sab
-      REAL(KIND=dp), DIMENSION(3)                        :: rab
       REAL(KIND=dp), DIMENSION(:), POINTER               :: zeta, zetb
 
       ! Number of spherical Gaussian orbitals with angular momentum lmat: nso(lmat) = 2*lmat+1
@@ -2558,47 +2555,18 @@ CONTAINS
                         rmax = MAX(2._dp*r1, 2._dp*r2)
                         imax = INT(rmax/rad) + 1
                      END IF
-                     IF (imax > 1) THEN
-                        CALL overlap_ab_sp(la, zeta(ia), lb, zetb(ib), rad, sab)
-                        IF (basis%basis_type == GTO_BASIS) THEN
-                           ja = ibptr(ia, la)
-                           jb = ibptr(ib, lb)
-                           smat(ja:ja + nna - 1, jb:jb + nnb - 1) = smat(ja:ja + nna - 1, jb:jb + nnb - 1) + sab(1:nna, 1:nnb)
-                        ELSE IF (basis%basis_type == CGTO_BASIS) THEN
-                           DO ka = 1, basis%nbas(la)
-                              DO kb = 1, basis%nbas(lb)
-                                 ja = ibptr(ka, la)
-                                 jb = ibptr(kb, lb)
-                                 smat(ja:ja + nna - 1, jb:jb + nnb - 1) = smat(ja:ja + nna - 1, jb:jb + nnb - 1) + &
-                                                                         sab(1:nna, 1:nnb)*basis%cm(ia, ka, la)*basis%cm(ib, kb, lb)
-                              END DO
-                           END DO
-                        END IF
-                     ELSE
-                        DO ix = -imax, imax
-                           rab(1) = rad*ix
-                           DO iy = -imax, imax
-                              rab(2) = rad*iy
-                              DO iz = -imax, imax
-                                 rab(3) = rad*iz
-                                 CALL overlap_ab_s(la, zeta(ia), lb, zetb(ib), rab, sab)
-                                 IF (basis%basis_type == GTO_BASIS) THEN
-                                    ja = ibptr(ia, la)
-                                    jb = ibptr(ib, lb)
-                                    smat(ja:ja + nna - 1, jb:jb + nnb - 1) = smat(ja:ja + nna - 1, jb:jb + nnb - 1) &
-                                                                             + sab(1:nna, 1:nnb)
-                                 ELSE IF (basis%basis_type == CGTO_BASIS) THEN
-                                    DO ka = 1, basis%nbas(la)
-                                       DO kb = 1, basis%nbas(lb)
-                                          ja = ibptr(ka, la)
-                                          jb = ibptr(kb, lb)
-                                          smat(ja:ja + nna - 1, jb:jb + nnb - 1) = &
-                                             smat(ja:ja + nna - 1, jb:jb + nnb - 1) + &
-                                             sab(1:nna, 1:nnb)*basis%cm(ia, ka, la)*basis%cm(ib, kb, lb)
-                                       END DO
-                                    END DO
-                                 END IF
-                              END DO
+                     CALL overlap_ab_periodic(la, zeta(ia), lb, zetb(ib), rad, imax, sab)
+                     IF (basis%basis_type == GTO_BASIS) THEN
+                        ja = ibptr(ia, la)
+                        jb = ibptr(ib, lb)
+                        smat(ja:ja + nna - 1, jb:jb + nnb - 1) = smat(ja:ja + nna - 1, jb:jb + nnb - 1) + sab(1:nna, 1:nnb)
+                     ELSE IF (basis%basis_type == CGTO_BASIS) THEN
+                        DO ka = 1, basis%nbas(la)
+                           DO kb = 1, basis%nbas(lb)
+                              ja = ibptr(ka, la)
+                              jb = ibptr(kb, lb)
+                              smat(ja:ja + nna - 1, jb:jb + nnb - 1) = smat(ja:ja + nna - 1, jb:jb + nnb - 1) + &
+                                                                       sab(1:nna, 1:nnb)*basis%cm(ia, ka, la)*basis%cm(ib, kb, lb)
                            END DO
                         END DO
                      END IF
@@ -2637,7 +2605,7 @@ CONTAINS
       REAL(dp), DIMENSION(:, :), INTENT(INOUT)           :: int
       REAL(dp), DIMENSION(:, :), INTENT(IN)              :: omat, cm
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'contract2'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'contract2'
 
       INTEGER                                            :: handle, m, n
 
@@ -2663,7 +2631,7 @@ CONTAINS
       REAL(dp), DIMENSION(:, :), INTENT(INOUT)           :: int
       REAL(dp), DIMENSION(:, :), INTENT(IN)              :: omat, cm
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'contract2add'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'contract2add'
 
       INTEGER                                            :: handle, m, n
 
@@ -2689,7 +2657,7 @@ CONTAINS
       REAL(dp), DIMENSION(:, :), INTENT(INOUT)           :: eri
       REAL(dp), DIMENSION(:, :), INTENT(IN)              :: omat, cm1, cm2
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'contract4'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'contract4'
 
       INTEGER                                            :: handle, i1, i2, m1, m2, mm1, mm2, n1, &
                                                             n2, nn1, nn2

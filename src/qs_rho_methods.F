@@ -35,7 +35,6 @@ MODULE qs_rho_methods
                                               pw_env_type
    USE pw_methods,                      ONLY: pw_axpy,&
                                               pw_copy,&
-                                              pw_scale,&
                                               pw_transfer,&
                                               pw_zero
    USE pw_pool_types,                   ONLY: pw_pool_type
@@ -60,6 +59,9 @@ MODULE qs_rho_methods
                                               qs_rho_get,&
                                               qs_rho_set,&
                                               qs_rho_type
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_collocate
+   USE qs_uspp_methods,                 ONLY: qs_uspp_init_ao_matrix
    USE ri_environment_methods,          ONLY: calculate_ri_densities
    USE task_list_types,                 ONLY: task_list_type
 #include "./base/base_uses.f90"
@@ -68,7 +70,7 @@ MODULE qs_rho_methods
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_rho_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_rho_methods'
 
    PUBLIC :: qs_rho_update_rho, qs_rho_update_tddfpt, &
              qs_rho_rebuild, qs_rho_copy, qs_rho_scale_and_add, &
@@ -99,7 +101,7 @@ CONTAINS
    SUBROUTINE qs_rho_rebuild(rho, qs_env, rebuild_ao, rebuild_grids, admm, pw_env_external)
       TYPE(qs_rho_type), INTENT(INOUT)                   :: rho
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      LOGICAL, INTENT(in), OPTIONAL                      :: rebuild_ao, rebuild_grids, admm
+      LOGICAL, INTENT(IN), OPTIONAL                      :: rebuild_ao, rebuild_grids, admm
       TYPE(pw_env_type), OPTIONAL, POINTER               :: pw_env_external
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_rho_rebuild'
@@ -206,6 +208,7 @@ CONTAINS
                CALL dbcsr_create(matrix=tmatrix, template=refmatrix, name=TRIM(headline), &
                                  matrix_type=dbcsr_type_symmetric)
                CALL cp_dbcsr_alloc_block_from_nbl(tmatrix, sab_orb)
+               IF (.NOT. my_admm) CALL qs_uspp_init_ao_matrix(qs_env%ks_env, tmatrix)
                CALL dbcsr_set(tmatrix, 0.0_dp)
             END DO
          END DO
@@ -483,7 +486,7 @@ CONTAINS
                                                             task_list_external_soft
       TYPE(mp_para_env_type), OPTIONAL, POINTER          :: para_env_external
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_rho_update_rho_low'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_rho_update_rho_low'
 
       INTEGER                                            :: handle, img, ispin, nimg, nspins
       LOGICAL                                            :: gapw, gapw_xc
@@ -517,7 +520,16 @@ CONTAINS
       CALL get_qs_env(qs_env, &
                       ks_env=ks_env, &
                       dft_control=dft_control, &
-                      atomic_kind_set=atomic_kind_set)
+                      atomic_kind_set=atomic_kind_set, qs_kind_set=qs_kind_set)
+
+      IF (qs_upf_inverse_scf_active(ks_env)) THEN
+         CPASSERT(.NOT. PRESENT(pw_env_external))
+         CPASSERT(.NOT. PRESENT(task_list_external))
+         CPASSERT(.NOT. PRESENT(rho_xc_external))
+         CALL qs_upf_inverse_scf_collocate(ks_env, rho_struct)
+         CALL timestop(handle)
+         RETURN
+      END IF
 
       CALL qs_rho_get(rho_struct, &
                       rho_r=rho_r, &
@@ -687,7 +699,7 @@ CONTAINS
       TYPE(lri_environment_type), OPTIONAL, POINTER      :: tddfpt_lri_env
       TYPE(lri_density_type), OPTIONAL, POINTER          :: tddfpt_lri_density
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_rho_update_tddfpt'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_rho_update_tddfpt'
 
       INTEGER                                            :: handle, ispin, nspins
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
@@ -784,7 +796,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: mspin
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: factor
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_rho_copy'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_rho_copy'
 
       INTEGER                                            :: handle, i, img, j, nspins
       LOGICAL :: complex_rho_ao, drho_g_valid_in, drho_r_valid_in, rho_g_valid_in, rho_r_valid_in, &
@@ -875,8 +887,7 @@ CONTAINS
          IF (mspin > nspins) THEN
             DO i = 1, mspin
                CALL auxbas_pw_pool%create_pw(rho_r_out(i))
-               CALL pw_copy(rho_r_in(1), rho_r_out(i))
-               CALL pw_scale(rho_r_out(i), ospin)
+               CALL pw_axpy(rho_r_in(1), rho_r_out(i), alpha=ospin, beta=0.0_dp)
             END DO
          ELSE
             DO i = 1, nspins
@@ -895,8 +906,7 @@ CONTAINS
          IF (mspin > nspins) THEN
             DO i = 1, mspin
                CALL auxbas_pw_pool%create_pw(rho_g_out(i))
-               CALL pw_copy(rho_g_in(1), rho_g_out(i))
-               CALL pw_scale(rho_g_out(i), ospin)
+               CALL pw_axpy(rho_g_in(1), rho_g_out(i), alpha=ospin, beta=0.0_dp)
             END DO
          ELSE
             DO i = 1, nspins
@@ -923,8 +933,7 @@ CONTAINS
             DO j = 1, mspin
                DO i = 1, 3
                   CALL auxbas_pw_pool%create_pw(drho_r_out(i, j))
-                  CALL pw_copy(drho_r_in(i, 1), drho_r_out(i, j))
-                  CALL pw_scale(drho_r_out(i, j), ospin)
+                  CALL pw_axpy(drho_r_in(i, 1), drho_r_out(i, j), alpha=ospin, beta=0.0_dp)
                END DO
             END DO
          ELSE
@@ -947,8 +956,7 @@ CONTAINS
             DO j = 1, mspin
                DO i = 1, 3
                   CALL auxbas_pw_pool%create_pw(drho_g_out(i, j))
-                  CALL pw_copy(drho_g_in(i, 1), drho_g_out(i, j))
-                  CALL pw_scale(drho_g_out(i, j), ospin)
+                  CALL pw_axpy(drho_g_in(i, 1), drho_g_out(i, j), alpha=ospin, beta=0.0_dp)
                END DO
             END DO
          ELSE
@@ -970,8 +978,7 @@ CONTAINS
          IF (mspin > nspins) THEN
             DO i = 1, mspin
                CALL auxbas_pw_pool%create_pw(tau_r_out(i))
-               CALL pw_copy(tau_r_in(1), tau_r_out(i))
-               CALL pw_scale(tau_r_out(i), ospin)
+               CALL pw_axpy(tau_r_in(1), tau_r_out(i), alpha=ospin, beta=0.0_dp)
             END DO
          ELSE
             DO i = 1, nspins
@@ -990,8 +997,7 @@ CONTAINS
          IF (mspin > nspins) THEN
             DO i = 1, mspin
                CALL auxbas_pw_pool%create_pw(tau_g_out(i))
-               CALL pw_copy(tau_g_in(1), tau_g_out(i))
-               CALL pw_scale(tau_g_out(i), ospin)
+               CALL pw_axpy(tau_g_in(1), tau_g_out(i), alpha=ospin, beta=0.0_dp)
             END DO
          ELSE
             DO i = 1, nspins
@@ -1063,7 +1069,7 @@ CONTAINS
       TYPE(qs_rho_type), INTENT(INOUT)                   :: rho_output
       TYPE(pw_pool_type), POINTER                        :: in_pw_pool, out_pw_pool
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_rho_transfer'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_rho_transfer'
 
       INTEGER                                            :: handle, i, img, j, nspins
       LOGICAL :: complex_rho_ao, drho_g_valid_in, drho_r_valid_in, rho_g_valid_in, rho_r_valid_in, &
@@ -1145,7 +1151,7 @@ CONTAINS
          END IF
          DO i = 1, nspins
             CALL out_pw_pool%create_pw(rho_g_out(i))
-            CALL pw_transfer(rho_g_in(i), rho_g_out(i))
+            CALL pw_copy(rho_g_in(i), rho_g_out(i))
             IF (ASSOCIATED(rho_r_in)) THEN
                CALL out_pw_pool%create_pw(rho_r_out(i))
                CALL pw_transfer(rho_g_out(i), rho_r_out(i))
@@ -1162,7 +1168,7 @@ CONTAINS
                CALL in_pw_pool%create_pw(grho_in)
                CALL out_pw_pool%create_pw(grho_out)
                CALL pw_transfer(rho_r_in(i), grho_in)
-               CALL pw_transfer(grho_in, grho_out)
+               CALL pw_copy(grho_in, grho_out)
                CALL pw_transfer(grho_out, rho_r_out(i))
                CALL out_pw_pool%give_back_pw(grho_out)
                CALL in_pw_pool%give_back_pw(grho_in)
@@ -1179,7 +1185,7 @@ CONTAINS
             CALL in_pw_pool%create_pw(grho_in)
             CALL out_pw_pool%create_pw(grho_out)
             CALL pw_transfer(rho_r_sccs_in, grho_in)
-            CALL pw_transfer(grho_in, grho_out)
+            CALL pw_copy(grho_in, grho_out)
             CALL pw_transfer(grho_out, rho_r_sccs_out)
             CALL out_pw_pool%give_back_pw(grho_out)
             CALL in_pw_pool%give_back_pw(grho_in)
@@ -1198,7 +1204,7 @@ CONTAINS
          DO i = 1, nspins
             DO j = 1, 3
                CALL out_pw_pool%create_pw(drho_g_out(j, i))
-               CALL pw_transfer(drho_g_in(j, i), drho_g_out(j, i))
+               CALL pw_copy(drho_g_in(j, i), drho_g_out(j, i))
                IF (ASSOCIATED(drho_r_in)) THEN
                   CALL out_pw_pool%create_pw(drho_r_out(j, i))
                   CALL pw_transfer(drho_g_out(j, i), drho_r_out(j, i))
@@ -1217,7 +1223,7 @@ CONTAINS
                DO j = 1, 3
                   CALL out_pw_pool%create_pw(drho_r_out(j, i))
                   CALL pw_transfer(drho_r_in(j, i), grho_in)
-                  CALL pw_transfer(grho_in, grho_out)
+                  CALL pw_copy(grho_in, grho_out)
                   CALL pw_transfer(grho_out, drho_r_out(j, i))
                END DO
                CALL out_pw_pool%give_back_pw(grho_out)
@@ -1237,7 +1243,7 @@ CONTAINS
          END IF
          DO i = 1, nspins
             CALL out_pw_pool%create_pw(tau_g_out(i))
-            CALL pw_transfer(tau_g_in(i), tau_g_out(i))
+            CALL pw_copy(tau_g_in(i), tau_g_out(i))
             IF (ASSOCIATED(tau_r_in)) THEN
                CALL out_pw_pool%create_pw(tau_r_out(i))
                CALL pw_transfer(tau_g_out(i), tau_r_out(i))
@@ -1254,7 +1260,7 @@ CONTAINS
                CALL in_pw_pool%create_pw(gtau_in)
                CALL out_pw_pool%create_pw(gtau_out)
                CALL pw_transfer(tau_r_in(i), gtau_in)
-               CALL pw_transfer(gtau_in, gtau_out)
+               CALL pw_copy(gtau_in, gtau_out)
                CALL pw_transfer(gtau_out, tau_r_out(i))
                CALL out_pw_pool%give_back_pw(gtau_out)
                CALL in_pw_pool%give_back_pw(gtau_in)
@@ -1309,7 +1315,7 @@ CONTAINS
       TYPE(qs_rho_type), INTENT(IN)                      :: rhoa, rhob
       REAL(KIND=dp), INTENT(IN)                          :: alpha, beta
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_rho_scale_and_add_b'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_rho_scale_and_add_b'
 
       INTEGER                                            :: handle, img
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_g_a, tot_rho_g_b, tot_rho_r_a, &
@@ -1433,7 +1439,7 @@ CONTAINS
       TYPE(qs_rho_type), INTENT(IN)                      :: rhoa, rhob
       REAL(KIND=dp), INTENT(IN)                          :: alpha, beta
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_rho_scale_and_add'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_rho_scale_and_add'
 
       INTEGER                                            :: handle, i, img, j, nspins
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_g_a, tot_rho_g_b, tot_rho_r_a, &
@@ -1595,7 +1601,7 @@ CONTAINS
       TYPE(qs_rho_type), INTENT(INOUT)                   :: rho_input, rho_output
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'duplicate_rho_type'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'duplicate_rho_type'
 
       INTEGER                                            :: handle, i, j, nspins
       LOGICAL :: complex_rho_ao_in, drho_g_valid_in, drho_r_valid_in, rho_g_valid_in, &

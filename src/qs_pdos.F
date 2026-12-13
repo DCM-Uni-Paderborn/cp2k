@@ -90,7 +90,7 @@ MODULE qs_pdos
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_pdos'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_pdos'
 
 ! **************************************************************************************************
    ! *** Public subroutines ***
@@ -167,7 +167,7 @@ CONTAINS
       CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: pdos_print_key
       LOGICAL, INTENT(IN), OPTIONAL                      :: write_pdos, write_pdos_curve
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_projected_dos'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_projected_dos'
 
       CHARACTER(LEN=16)                                  :: energy_label, fmtstr2
       CHARACTER(LEN=27)                                  :: fmtstr1
@@ -1076,7 +1076,7 @@ CONTAINS
       CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: pdos_print_key
       LOGICAL, INTENT(IN), OPTIONAL                      :: write_pdos, write_pdos_curve
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_projected_dos_kp'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_projected_dos_kp'
 
       CHARACTER(LEN=32)                                  :: zero_label
       CHARACTER(LEN=default_string_length)               :: kind_name, my_act, my_mittle, my_pos, &
@@ -1220,7 +1220,7 @@ CONTAINS
       fractional_occupation = .FALSE.
       IF (kpoints%nkp /= 0) THEN
          DO ik = 1, SIZE(kpoints%kp_env)
-            kp => kpoints%kp_env(ik)%kpoint_env
+            kp => kpoints%kp_env(ik)
             DO ispin = 1, nspins
                mo_set => kp%mos(ispin)
                CALL get_mo_set(mo_set=mo_set, nmo=nmo_kp, mu=e_fermi(ispin))
@@ -1271,7 +1271,7 @@ CONTAINS
       CALL diag_kp_smat(matrix_s_kp, kpoints, scf_env%scf_work1)
 
       ! Use the first local k point to construct the AO -> kind/l/component map.
-      kp => kpoints%kp_env(1)%kpoint_env
+      kp => kpoints%kp_env(1)
       mo_set => kp%mos(1)
       CALL get_mo_set(mo_set=mo_set, nao=nao)
       CALL build_pdos_ao_map(qs_kind_set, particle_set, nao, ao_kind, ao_l, ao_comp)
@@ -1280,7 +1280,7 @@ CONTAINS
 
       IF (kpoints%nkp /= 0) THEN
          DO ik = 1, SIZE(kpoints%kp_env)
-            kp => kpoints%kp_env(ik)%kpoint_env
+            kp => kpoints%kp_env(ik)
             wkp = kp%wkp
             DO ispin = 1, nspins
                mo_set => kp%mos(ispin)

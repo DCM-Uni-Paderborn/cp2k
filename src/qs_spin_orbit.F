@@ -11,6 +11,7 @@
 !> \author VW (27.02.2009)
 ! **************************************************************************************************
 MODULE qs_spin_orbit
+   USE ai_moments,                      ONLY: contract_shell_pair
    USE ai_spin_orbit,                   ONLY: pso
    USE basis_set_types,                 ONLY: gto_basis_set_p_type,&
                                               gto_basis_set_type
@@ -51,7 +52,7 @@ MODULE qs_spin_orbit
 
 ! *** Global parameters ***
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_spin_orbit'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_spin_orbit'
 
 ! *** Public subroutines ***
 
@@ -76,7 +77,7 @@ CONTAINS
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_so
       REAL(dp), DIMENSION(3), INTENT(IN)                 :: rc
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'build_pso_matrix'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_pso_matrix'
 
       INTEGER :: after, handle, i, iatom, icol, ikind, inode, irow, iset, iw, jatom, jkind, jset, &
          last_jatom, ldai, maxco, maxlgto, maxsgf, natom, ncoa, ncob, neighbor_list_id, nkind, &
@@ -239,27 +240,9 @@ CONTAINS
 
                DO i = 1, 3
 
-                  CALL dgemm("N", "N", ncoa, nsgfb(jset), ncob, &
-                             1.0_dp, soab(1, 1, i), SIZE(soab, 1), &
-                             sphi_b(1, sgfb), SIZE(sphi_b, 1), &
-                             0.0_dp, work(1, 1), SIZE(work, 1))
-
-                  IF (iatom <= jatom) THEN
-
-                     CALL dgemm("T", "N", nsgfa(iset), nsgfb(jset), ncoa, &
-                                1.0_dp, sphi_a(1, sgfa), SIZE(sphi_a, 1), &
-                                work(1, 1), SIZE(work, 1), &
-                                1.0_dp, soint(i)%block(sgfa, sgfb), &
-                                SIZE(soint(i)%block, 1))
-
-                  ELSE
-
-                     CALL dgemm("T", "N", nsgfb(jset), nsgfa(iset), ncoa, &
-                                -1.0_dp, work(1, 1), SIZE(work, 1), &
-                                sphi_a(1, sgfa), SIZE(sphi_a, 1), &
-                                1.0_dp, soint(i)%block(sgfb, sgfa), &
-                                SIZE(soint(i)%block, 1))
-                  END IF
+                  CALL contract_shell_pair(soab(:, :, i), sphi_a, sphi_b, ncoa, ncob, &
+                                           nsgfa(iset), nsgfb(jset), sgfa, sgfb, work, &
+                                           soint(i)%block, iatom > jatom, MERGE(-1.0_dp, 1.0_dp, iatom > jatom))
 
                END DO
 

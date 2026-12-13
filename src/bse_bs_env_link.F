@@ -52,7 +52,8 @@ MODULE bse_bs_env_link
         dbt_iterator_blocks_left, dbt_iterator_next_block, dbt_iterator_start, dbt_iterator_stop, &
         dbt_iterator_type, dbt_pgrid_create, dbt_pgrid_destroy, dbt_pgrid_type, dbt_type
    USE dbt_matrix_redistribution,       ONLY: cp_fm_to_dbt
-   USE gw_tensor_large_cell_Gamma,      ONLY: compute_3c_integrals
+   USE gw_tensor_Gamma_3c,              ONLY: compute_3c_integrals
+   USE gw_utils,                        ONLY: report_gw_level_marks
    USE gw_utils_fm,                     ONLY: fm_contract_ABA
    USE input_constants,                 ONLY: bse_screening_w0
    USE input_section_types,             ONLY: section_vals_type
@@ -74,7 +75,7 @@ MODULE bse_bs_env_link
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'bse_bs_env_link'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'bse_bs_env_link'
 
    ! block size of the MO index p in the tensors: the AO and RI indices come in atomic blocks, the MO
    ! index has none. A block is the unit the tensor grid distributes and filters, so the size bounds
@@ -96,7 +97,7 @@ CONTAINS
 !>        B_ia,jb =                       α sum_P B^P_ia B^P_jb - w sum_P \bar{B}^P_ib B^P_ja
 !>        V_PQ: bare Coulomb and M_PQ: RI metric in the RI basis, W^c = W - V: the correlation part
 !>        of the GW's static screened interaction. Order: checks, section, window, screening,
-!>        per-spin slabs, seam, solve, release
+!>        per-spin slabs, the GW marks of the window, seam, solve, release
 !> \param qs_env source of bs_env; the slab build reads its blacs context and matrix distribution
 !> \param bse_section PROPERTIES%BSE
 ! **************************************************************************************************
@@ -166,6 +167,11 @@ CONTAINS
          eigenval_dft(:, ispin) = bs_env%eigenval_scf_Gamma(window%first_mo:window%last_mo, ispin)
          homo_full(ispin) = bs_env%n_occ(ispin)
       END DO
+      ! USE_KS_ENERGIES solves on the DFT energies, where the GW levels do not enter
+      IF (.NOT. bse_env%use_ks_energies) THEN
+         CALL report_gw_level_marks(bs_env, window%first_mo, window%last_mo, "BSE|", "active window", &
+                                    "PROPERTIES%BSE", unit_nr)
+      END IF
       CALL cp_fm_release(fm_M_inv_V_sqrt)
       CALL neighbor_list_3c_destroy(bs_env%nl_3c)
 
@@ -236,8 +242,8 @@ CONTAINS
 !>        with the stored W~_PQ = sum_RS [M^-1]_PR W^c_RS(iω=0) [M^-1]_SQ,
 !>        ε^-1_eff,PQ = δ_PQ + sum_RS [V^-1/2]_PR W^c_RS(iω=0) [V^-1/2]_SQ, so that
 !>        sum_PQ B^P_pq ε^-1_eff,PQ B^Q_rs = sum_RS (pq|R) [M^-1 (V + W^c(iω=0)) M^-1]_RS (S|rs),
-!>        the full static W of the GW. The GW builds the same factor M^-1 V^1/2 per frequency from a
-!>        Cholesky factor of V (compute_MinvVsqrt_Vsqrt); the symmetric roots here give V^-1/2 as
+!>        the full static W of the GW. The GW builds the same factor M^-1 V^1/2 from a Cholesky
+!>        factor of V (compute_coulomb_factors); the symmetric roots here give V^-1/2 as
 !>        well, which the stored W~ needs, with the eigenvalue threshold of the GW (eps_eigval_mat_RI).
 !>        The inverse root and the effective dielectric matrix are needed for W0 screening only.
 !> \param qs_env for the 2c RI integrals
@@ -715,13 +721,12 @@ CONTAINS
       INTEGER, PARAMETER                                 :: pair_ab = 3, pair_ia = 2, pair_ij = 1
 
       INTEGER :: col_block, group_handle, handle, i_pair, my_rank, n_atom_batch, n_block_p, &
-         n_RI_batch, npcol, nprow, owner_rank, p_block, q_block, rank, RI_first, row_block
+         n_RI_batch, owner_rank, p_block, q_block, rank, RI_first, row_block
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: cart_coords
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_dist, col_sizes, row_dist, row_sizes
       INTEGER, DIMENSION(3)                              :: blk_index, blk_size, n_col_blocks, &
                                                             n_cols_pair, p_block_offset, &
                                                             q_block_of_pair
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       LOGICAL                                            :: found
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: block_Pqp
       TYPE(cp_fm_struct_type), POINTER                   :: struct_batch
@@ -732,7 +737,7 @@ CONTAINS
 
       CALL timeset(routineN, handle)
 
-      NULLIFY (col_dist, col_sizes, pgrid, row_dist, row_sizes, struct_batch)
+      NULLIFY (col_dist, col_sizes, row_dist, row_sizes, struct_batch)
       RI_first = bs_env%i_RI_start_from_atom(atom_first)
       n_RI_batch = bs_env%i_RI_end_from_atom(atom_last) - RI_first + 1
       n_atom_batch = atom_last - atom_first + 1
@@ -748,12 +753,9 @@ CONTAINS
       ASSOCIATE (cart => t_3c_mo%pgrid%mp_comm_2d)
          my_rank = cart%mepos
          group_handle = cart%get_handle()
-         nprow = cart%num_pe_cart(1)
-         npcol = cart%num_pe_cart(2)
-         ALLOCATE (cart_coords(2, 0:cart%num_pe - 1), pgrid(0:nprow - 1, 0:npcol - 1))
+         ALLOCATE (cart_coords(2, 0:cart%num_pe - 1))
          DO rank = 0, cart%num_pe - 1
             CALL cart%coords(rank, cart_coords(:, rank))
-            pgrid(cart_coords(1, rank), cart_coords(2, rank)) = rank
          END DO
       END ASSOCIATE
       ALLOCATE (row_dist(n_atom_batch), row_sizes(n_atom_batch))
@@ -771,7 +773,7 @@ CONTAINS
             ! the q range of the pair type times the p block
             col_sizes(col_block) = MERGE(n_occ, n_virt, i_pair == pair_ij)*sizes_p(p_block)
          END DO
-         CALL dbcsr_distribution_new(dist_group(i_pair), group=group_handle, pgrid=pgrid, &
+         CALL dbcsr_distribution_new(dist_group(i_pair), group=group_handle, &
                                      row_dist=row_dist, col_dist=col_dist)
          CALL dbcsr_create(mat_group(i_pair), name="(P|qp) batch, group", dist=dist_group(i_pair), &
                            matrix_type=dbcsr_type_no_symmetry, row_blk_size=row_sizes, col_blk_size=col_sizes)
@@ -781,7 +783,7 @@ CONTAINS
          CALL link_matrix_round_robin(dbcsr_dist, row_sizes, col_sizes, "(P|qp) batch", dist_global(i_pair), mat_global(i_pair))
          DEALLOCATE (col_dist, col_sizes)
       END DO
-      DEALLOCATE (pgrid, cart_coords, row_dist, row_sizes)
+      DEALLOCATE (cart_coords, row_dist, row_sizes)
 
       ! the local (P, q, p) blocks as (P, qp) blocks, q fastest, the column order of the slabs; the
       ! iterator needs the full thread team

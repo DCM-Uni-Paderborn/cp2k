@@ -39,12 +39,12 @@ MODULE almo_scf_optimizer
    USE cell_types,                      ONLY: cell_type
    USE cp_blacs_env,                    ONLY: cp_blacs_env_type
    USE cp_dbcsr_api,                    ONLY: &
-        dbcsr_add, dbcsr_copy, dbcsr_create, dbcsr_desymmetrize, dbcsr_distribution_get, &
-        dbcsr_distribution_type, dbcsr_filter, dbcsr_finalize, dbcsr_get_block_p, dbcsr_get_info, &
-        dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, dbcsr_iterator_readonly_start, &
-        dbcsr_iterator_start, dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, &
-        dbcsr_p_type, dbcsr_put_block, dbcsr_release, dbcsr_scale, dbcsr_set, dbcsr_type, &
-        dbcsr_type_no_symmetry, dbcsr_work_create
+        dbcsr_add, dbcsr_clear, dbcsr_copy, dbcsr_create, dbcsr_desymmetrize, &
+        dbcsr_distribution_get, dbcsr_distribution_type, dbcsr_filter, dbcsr_finalize, &
+        dbcsr_get_block_p, dbcsr_get_info, dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, &
+        dbcsr_iterator_readonly_start, dbcsr_iterator_start, dbcsr_iterator_stop, &
+        dbcsr_iterator_type, dbcsr_multiply, dbcsr_p_type, dbcsr_put_block, dbcsr_release, &
+        dbcsr_scale, dbcsr_set, dbcsr_type, dbcsr_type_no_symmetry, dbcsr_work_create
    USE cp_dbcsr_cholesky,               ONLY: cp_dbcsr_cholesky_decompose,&
                                               cp_dbcsr_cholesky_invert,&
                                               cp_dbcsr_cholesky_restore
@@ -110,7 +110,7 @@ MODULE almo_scf_optimizer
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'almo_scf_optimizer'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'almo_scf_optimizer'
 
    PUBLIC :: almo_scf_block_diagonal, &
              almo_scf_xalmo_eigensolver, &
@@ -141,7 +141,7 @@ CONTAINS
       TYPE(almo_scf_env_type), INTENT(INOUT)             :: almo_scf_env
       TYPE(optimizer_options_type), INTENT(IN)           :: optimizer
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'almo_scf_block_diagonal'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'almo_scf_block_diagonal'
 
       INTEGER                                            :: handle, iscf, ispin, nspin, unit_nr
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: local_nocc_of_domain
@@ -442,7 +442,7 @@ CONTAINS
       TYPE(almo_scf_env_type), INTENT(INOUT)             :: almo_scf_env
       TYPE(optimizer_options_type), INTENT(IN)           :: optimizer
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'almo_scf_xalmo_eigensolver'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'almo_scf_xalmo_eigensolver'
 
       INTEGER                                            :: handle, iscf, ispin, nspin, unit_nr
       LOGICAL                                            :: converged, prepare_to_exit, should_stop
@@ -763,7 +763,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: assume_t0_q0x, perturbation_only
       INTEGER, INTENT(IN), OPTIONAL                      :: special_case
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'almo_scf_xalmo_pcg'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'almo_scf_xalmo_pcg'
 
       CHARACTER(LEN=20)                                  :: iter_type
       INTEGER :: cg_iteration, dim_op, fixed_line_search_niter, handle, idim0, ielem, ispin, &
@@ -774,11 +774,11 @@ CONTAINS
          optimize_theta, outer_prepare_to_exit, penalty_occ_local, penalty_occ_vol, &
          prepare_to_exit, reset_conjugator, skip_grad, use_guess
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: reim_diag, weights, z2
-      REAL(kind=dp) :: appr_sec_der, beta, denom, denom2, e0, e1, energy_coeff, energy_diff, &
+      REAL(KIND=dp) :: appr_sec_der, beta, denom, denom2, e0, e1, energy_coeff, energy_diff, &
          energy_new, energy_old, eps_skip_gradients, fval, g0, g1, grad_norm, grad_norm_frob, &
          line_search_error, localiz_coeff, localization_obj_function, next_step_size_guess, &
          penalty_amplitude, penalty_func_new, spin_factor, step_size, t1, t2, tempreal
-      REAL(kind=dp), ALLOCATABLE, DIMENSION(:)           :: grad_norm_spin, &
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: grad_norm_spin, &
                                                             penalty_occ_vol_g_prefactor, &
                                                             penalty_occ_vol_h_prefactor
       TYPE(cell_type), POINTER                           :: cell
@@ -1862,12 +1862,12 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: virtuals
       REAL(KIND=dp), INTENT(IN)                          :: eps_filter
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'almo_scf_construct_nlmos'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'almo_scf_construct_nlmos'
 
       CHARACTER(LEN=30)                                  :: iter_type, print_string
-      INTEGER :: cg_iteration, dim_op, handle, iatom, idim0, isgf, ispin, iteration, &
-         line_search_iteration, linear_search_type, max_iter, natom, ncol, nspins, &
-         outer_iteration, outer_max_iter, prec_type, reim, unit_nr
+      INTEGER :: cg_iteration, csize, dim_op, handle, i1, i2, iatom, icol, idim0, irow, isgf, &
+         ispin, iteration, line_search_iteration, linear_search_type, max_iter, natom, ncol, &
+         nspins, outer_iteration, outer_max_iter, prec_type, reim, roff, rsize, unit_nr
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_sgf, last_sgf, nocc, nsgf
       LOGICAL                                            :: converged, d_bfgs, just_started, l_bfgs, &
                                                             line_search, outer_prepare_to_exit, &
@@ -1880,10 +1880,14 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: diagonal, grad_norm_spin, &
                                                             penalty_vol_prefactor, &
                                                             suggested_vol_penalty, weights
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: block_tmp
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block_p
       TYPE(cell_type), POINTER                           :: cell
       TYPE(cp_logger_type), POINTER                      :: logger
+      TYPE(dbcsr_iterator_type)                          :: iter
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: qs_matrix_s
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: op_sm_set_almo, op_sm_set_qs
+      TYPE(dbcsr_type)                                   :: m_t_atom
       TYPE(dbcsr_type), ALLOCATABLE, DIMENSION(:) :: approx_inv_hessian, bfgs_s, bfgs_y, grad, &
          m_S0, m_sig_sqrti_ii, m_siginv, m_sigma, m_t_mo_local, m_theta, m_theta_normalized, &
          prev_grad, prev_m_theta, prev_minus_prec_grad, prev_step, step, tempNOcc1, tempOccOcc1, &
@@ -2176,39 +2180,45 @@ CONTAINS
 
          CASE (op_loc_pipek)
 
-            ! compute m_B0=T0^t.B.T0
+            ! compute m_B0 = 0.5 * (T0^t.P_A.S.T0 + (S.T0)^t.P_A.T0), where tempNOcc1 = S.T0
+            CALL dbcsr_create(m_t_atom, template=m_t_mo_local(ispin), &
+                              matrix_type=dbcsr_type_no_symmetry)
             DO iatom = 1, natom ! this loop is over "miller" ind
 
                isgf = first_sgf(iatom)
                ncol = nsgf(iatom)
 
-               CALL dbcsr_multiply("N", "N", 1.0_dp, &
-                                   matrix_s, &
-                                   m_t_mo_local(ispin), &
-                                   0.0_dp, tempNOcc1(ispin), &
-                                   filter_eps=eps_filter)
+               CALL dbcsr_clear(m_t_atom)
+               CALL dbcsr_iterator_readonly_start(iter, m_t_mo_local(ispin))
+               DO WHILE (dbcsr_iterator_blocks_left(iter))
+                  CALL dbcsr_iterator_next_block(iter, row=irow, column=icol, block=block_p, &
+                                                 row_size=rsize, col_size=csize, row_offset=roff)
+                  IF (roff + rsize - 1 < isgf .OR. roff > isgf + ncol - 1) CYCLE
+                  ALLOCATE (block_tmp(rsize, csize))
+                  block_tmp(:, :) = 0.0_dp
+                  i1 = MAX(1, isgf - roff + 1)
+                  i2 = MIN(rsize, isgf + ncol - roff)
+                  block_tmp(i1:i2, :) = block_p(i1:i2, :)
+                  CALL dbcsr_put_block(m_t_atom, irow, icol, block_tmp)
+                  DEALLOCATE (block_tmp)
+               END DO
+               CALL dbcsr_iterator_stop(iter)
+               CALL dbcsr_finalize(m_t_atom)
 
                CALL dbcsr_multiply("T", "N", 0.5_dp, &
-                                   m_t_mo_local(ispin), &
+                                   m_t_atom, &
                                    tempNOcc1(ispin), &
                                    0.0_dp, m_B0(1, iatom, ispin), &
-                                   first_k=isgf, last_k=isgf + ncol - 1, &
-                                   filter_eps=eps_filter)
-
-               CALL dbcsr_multiply("N", "N", 1.0_dp, &
-                                   matrix_s, &
-                                   m_t_mo_local(ispin), &
-                                   0.0_dp, tempNOcc1(ispin), &
-                                   first_k=isgf, last_k=isgf + ncol - 1, &
                                    filter_eps=eps_filter)
 
                CALL dbcsr_multiply("T", "N", 0.5_dp, &
-                                   m_t_mo_local(ispin), &
                                    tempNOcc1(ispin), &
+                                   m_t_atom, &
                                    1.0_dp, m_B0(1, iatom, ispin), &
                                    filter_eps=eps_filter)
 
             END DO ! end loop over iatom
+            CALL dbcsr_release(m_t_atom)
 
          END SELECT
 
@@ -2827,7 +2837,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(INOUT)                       :: energy_out
       TYPE(dbcsr_type), DIMENSION(:), INTENT(INOUT)      :: m_eda_out, m_cta_out
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'xalmo_analysis'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'xalmo_analysis'
 
       INTEGER                                            :: handle, ispin, nspins
       REAL(KIND=dp)                                      :: energy_ispin, spin_factor
@@ -2971,7 +2981,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(INOUT)                    :: m_FTsiginv_out, m_siginvTFTsiginv_out, &
                                                             m_ST_out
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_frequently_used_matrices'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_frequently_used_matrices'
 
       INTEGER                                            :: handle
       TYPE(dbcsr_type)                                   :: m_tmp_no_1, m_tmp_oo_1
@@ -3034,12 +3044,12 @@ CONTAINS
 
       TYPE(almo_scf_env_type), INTENT(INOUT)             :: almo_scf_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'split_v_blk'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'split_v_blk'
 
       INTEGER                                            :: discarded_v, handle, iblock_col, &
                                                             iblock_col_size, iblock_row, &
                                                             iblock_row_size, ispin, retained_v
-      REAL(kind=dp), DIMENSION(:, :), POINTER            :: data_p
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: data_p
       TYPE(dbcsr_iterator_type)                          :: iter
 
       CALL timeset(routineN, handle)
@@ -3094,7 +3104,7 @@ CONTAINS
 
       TYPE(almo_scf_env_type), INTENT(INOUT)             :: almo_scf_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'harris_foulkes_correction'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'harris_foulkes_correction'
       INTEGER, PARAMETER                                 :: cayley_transform = 1, dm_ls_step = 2
 
       INTEGER :: algorithm_id, handle, handle1, handle2, handle3, handle4, handle5, handle6, &
@@ -4522,7 +4532,7 @@ CONTAINS
    SUBROUTINE make_triu(matrix)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'make_triu'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'make_triu'
 
       INTEGER                                            :: col, handle, i, j, row
       REAL(dp), DIMENSION(:, :), POINTER                 :: block
@@ -4579,7 +4589,7 @@ CONTAINS
                                                             template_vr_vr_blk, template_n_vr
       REAL(KIND=dp), INTENT(IN)                          :: spin_factor, eps_filter
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'opt_k_create_preconditioner'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'opt_k_create_preconditioner'
 
       INTEGER                                            :: handle, p_nrows, q_nrows
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: p_diagonal, q_diagonal
@@ -4730,7 +4740,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: ispin
       REAL(KIND=dp), INTENT(IN)                          :: spin_factor
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'opt_k_create_preconditioner_blk'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'opt_k_create_preconditioner_blk'
 
       INTEGER                                            :: handle
       REAL(KIND=dp)                                      :: eps_filter
@@ -4944,7 +4954,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: grad
       INTEGER, INTENT(IN)                                :: ispin
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'opt_k_apply_preconditioner_blk'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'opt_k_apply_preconditioner_blk'
 
       INTEGER                                            :: handle
       REAL(KIND=dp)                                      :: eps_filter
@@ -5051,7 +5061,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), INTENT(IN), OPTIONAL  :: weights
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: energy_coeff, localiz_coeff
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'compute_gradient'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_gradient'
 
       INTEGER                                            :: dim0, handle, idim0, nao, reim
       LOGICAL                                            :: my_penalty_local
@@ -5320,9 +5330,9 @@ CONTAINS
    SUBROUTINE print_mathematica_matrix(matrix, filename)
 
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
-      CHARACTER(len=*), INTENT(IN)                       :: filename
+      CHARACTER(LEN=*), INTENT(IN)                       :: filename
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'print_mathematica_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'print_mathematica_matrix'
 
       CHARACTER(LEN=20)                                  :: formatstr, Scols
       INTEGER                                            :: col, fiunit, handle, hori_offset, jj, &
@@ -5451,7 +5461,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: just_started
       REAL(KIND=dp), INTENT(IN)                          :: penalty_amplitude, eps_filter
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'compute_obj_nlmos'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_obj_nlmos'
 
       INTEGER                                            :: handle, idim0, ielem, reim
       REAL(KIND=dp)                                      :: det1, fval
@@ -5579,7 +5589,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: penalty_vol_prefactor, eps_filter
       REAL(KIND=dp), INTENT(INOUT)                       :: suggested_vol_penalty
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_gradient_nlmos'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_gradient_nlmos'
 
       INTEGER                                            :: dim0, handle, idim0, reim
       REAL(KIND=dp)                                      :: norm_loc, norm_vol
@@ -5784,7 +5794,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: eps_lanczos
       INTEGER, INTENT(IN)                                :: max_iter_lanczos
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_xalmos_from_main_var'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_xalmos_from_main_var'
 
       INTEGER                                            :: handle, unit_nr
       REAL(KIND=dp)                                      :: t_norm
@@ -5957,7 +5967,7 @@ CONTAINS
          INTENT(INOUT), OPTIONAL                         :: bad_modes_projector_down_out
       LOGICAL, INTENT(IN)                                :: skip_inversion
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_preconditioner'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_preconditioner'
 
       INTEGER                                            :: handle, ndim, precond_domain_projector
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: nn_diagonal
@@ -6172,7 +6182,7 @@ CONTAINS
       TYPE(dbcsr_type), DIMENSION(:), INTENT(INOUT), &
          OPTIONAL                                        :: prev_minus_prec_grad
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'compute_cg_beta'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_cg_beta'
 
       INTEGER                                            :: handle, i, nsize, unit_nr
       REAL(KIND=dp)                                      :: den, kappa, my_denom, my_numer, &
@@ -6366,7 +6376,7 @@ CONTAINS
                                                             penalty_occ_vol_pf2
       INTEGER, INTENT(IN)                                :: special_case
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'newton_grad_to_step'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'newton_grad_to_step'
 
       CHARACTER(LEN=20)                                  :: iter_type
       INTEGER                                            :: handle, ispin, iteration, max_iter, &
@@ -6865,7 +6875,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: eps_filter
       INTEGER, INTENT(IN)                                :: path_num
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'apply_hessian'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'apply_hessian'
 
       INTEGER                                            :: dim0, handle, ispin, nspins
       REAL(KIND=dp)                                      :: penalty_prefactor_local, spin_factor
@@ -7073,7 +7083,7 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'hessian_diag_apply'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'hessian_diag_apply'
 
       INTEGER :: ao_hori_offset, ao_vert_offset, block_col, block_row, col, H_size, handle, ii, &
          INFO, jj, lev1_hori_offset, lev1_vert_offset, lev2_hori_offset, lev2_vert_offset, LWORK, &
@@ -7524,19 +7534,19 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: perturbation_only
       INTEGER, INTENT(IN), OPTIONAL                      :: special_case
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'almo_scf_xalmo_trustr'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'almo_scf_xalmo_trustr'
 
       INTEGER :: handle, ispin, iteration, iteration_type_to_report, my_special_case, ndomains, &
          nspins, outer_iteration, prec_type, unit_nr
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: nocc
       LOGICAL :: assume_t0_q0x, border_reached, inner_loop_success, normalize_orbitals, &
          optimize_theta, penalty_occ_vol, reset_conjugator, same_position, scf_converged
-      REAL(kind=dp) :: beta, energy_start, energy_trial, eta, expected_reduction, &
+      REAL(KIND=dp) :: beta, energy_start, energy_trial, eta, expected_reduction, &
          fake_step_size_to_report, grad_norm_ratio, grad_norm_ref, loss_change_to_report, &
          loss_start, loss_trial, model_grad_norm, penalty_amplitude, penalty_start, penalty_trial, &
          radius_current, radius_max, real_temp, rho, spin_factor, step_norm, step_size, t1, &
          t1outer, t2, t2outer, y_scalar
-      REAL(kind=dp), ALLOCATABLE, DIMENSION(:)           :: grad_norm_spin, &
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: grad_norm_spin, &
                                                             penalty_occ_vol_g_prefactor, &
                                                             penalty_occ_vol_h_prefactor
       TYPE(cp_logger_type), POINTER                      :: logger
@@ -8714,7 +8724,7 @@ CONTAINS
                                                             perturbation_only, do_penalty
       INTEGER, INTENT(IN)                                :: special_case
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'main_var_to_xalmos_and_loss_func'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'main_var_to_xalmos_and_loss_func'
 
       INTEGER                                            :: handle, ispin, nspins
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: nocc
@@ -9365,7 +9375,7 @@ CONTAINS
       TYPE(dbcsr_type), DIMENSION(:), INTENT(IN)         :: m_xalmo_in, m_quench_in
       REAL(KIND=dp), INTENT(INOUT)                       :: energy_inout
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'wrap_up_xalmo_scf'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'wrap_up_xalmo_scf'
 
       INTEGER                                            :: eda_unit, handle, ispin, nspins, unit_nr
       TYPE(cp_logger_type), POINTER                      :: logger
@@ -9486,12 +9496,12 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE tanh_of_elements(matrix, alpha)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      REAL(kind=dp), INTENT(IN)                          :: alpha
+      REAL(KIND=dp), INTENT(IN)                          :: alpha
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'tanh_of_elements'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'tanh_of_elements'
 
       INTEGER                                            :: handle
-      REAL(kind=dp), DIMENSION(:, :), POINTER            :: block
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
       TYPE(dbcsr_iterator_type)                          :: iter
 
       CALL timeset(routineN, handle)
@@ -9513,12 +9523,12 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE dtanh_of_elements(matrix, alpha)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      REAL(kind=dp), INTENT(IN)                          :: alpha
+      REAL(KIND=dp), INTENT(IN)                          :: alpha
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dtanh_of_elements'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dtanh_of_elements'
 
       INTEGER                                            :: handle
-      REAL(kind=dp), DIMENSION(:, :), POINTER            :: block
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
       TYPE(dbcsr_iterator_type)                          :: iter
 
       CALL timeset(routineN, handle)
@@ -9540,10 +9550,10 @@ CONTAINS
    SUBROUTINE inverse_of_elements(matrix)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'inverse_of_elements'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'inverse_of_elements'
 
       INTEGER                                            :: handle
-      REAL(kind=dp), DIMENSION(:, :), POINTER            :: block
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
       TYPE(dbcsr_iterator_type)                          :: iter
 
       CALL timeset(routineN, handle)
@@ -9566,7 +9576,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       INTEGER, INTENT(IN)                                :: unit_nr
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'print_block_sum'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'print_block_sum'
 
       INTEGER                                            :: col, handle, row
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block

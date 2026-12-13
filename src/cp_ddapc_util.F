@@ -44,8 +44,7 @@ MODULE cp_ddapc_util
    USE pw_env_types,                    ONLY: pw_env_get,&
                                               pw_env_type
    USE pw_methods,                      ONLY: pw_axpy,&
-                                              pw_copy,&
-                                              pw_transfer
+                                              pw_copy
    USE pw_pool_types,                   ONLY: pw_pool_type
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r3d_rs_type
@@ -61,7 +60,7 @@ MODULE cp_ddapc_util
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .FALSE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cp_ddapc_util'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp_ddapc_util'
    PUBLIC :: get_ddapc, &
              restraint_functional_potential, &
              modify_hartree_pot, &
@@ -79,7 +78,7 @@ CONTAINS
    SUBROUTINE cp_ddapc_init(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'cp_ddapc_init'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'cp_ddapc_init'
 
       INTEGER                                            :: handle, i, iw, iw2, n_rep_val, num_gauss
       LOGICAL                                            :: allocate_ddapc_env, unimplemented
@@ -201,7 +200,7 @@ CONTAINS
                                   density_type, qout1, qout2, out_radii, dq_out, ext_rho_tot_g, &
                                   Itype_of_density, iwc)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      LOGICAL, INTENT(in), OPTIONAL                      :: calc_force
+      LOGICAL, INTENT(IN), OPTIONAL                      :: calc_force
       TYPE(section_vals_type), POINTER                   :: density_fit_section
       INTEGER, OPTIONAL                                  :: density_type
       REAL(KIND=dp), DIMENSION(:), OPTIONAL, POINTER     :: qout1, qout2, out_radii
@@ -211,7 +210,7 @@ CONTAINS
       CHARACTER(LEN=*), OPTIONAL                         :: Itype_of_density
       INTEGER, INTENT(IN), OPTIONAL                      :: iwc
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'get_ddapc'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_ddapc'
 
       CHARACTER(LEN=default_string_length)               :: type_of_density
       INTEGER                                            :: handle, handle2, handle3, i, ii, &
@@ -278,7 +277,7 @@ CONTAINS
       CALL auxbas_pool%create_pw(rho_tot_g)
       IF (PRESENT(ext_rho_tot_g)) THEN
          ! If provided use the input density in g-space
-         CALL pw_transfer(ext_rho_tot_g, rho_tot_g)
+         CALL pw_copy(ext_rho_tot_g, rho_tot_g)
          type_of_density = Itype_of_density
       ELSE
          IF (PRESENT(density_type)) THEN
@@ -294,20 +293,19 @@ CONTAINS
                IF (ASSOCIATED(rhoz_cneo_s_gs)) THEN
                   CALL pw_axpy(rhoz_cneo_s_gs, rho0_s_gs)
                END IF
-               CALL pw_transfer(rho0_s_gs, rho_tot_g)
+               CALL pw_copy(rho0_s_gs, rho_tot_g)
                IF (ASSOCIATED(rhoz_cneo_s_gs)) THEN
                   CALL pw_axpy(rhoz_cneo_s_gs, rho0_s_gs, -1.0_dp)
                END IF
             ELSE
-               CALL pw_transfer(rho_core, rho_tot_g)
+               CALL pw_copy(rho_core, rho_tot_g)
             END IF
             DO ispin = 1, SIZE(rho_g)
                CALL pw_axpy(rho_g(ispin), rho_tot_g)
             END DO
             type_of_density = "FULL DENSITY"
          CASE (do_spin_density)
-            CALL pw_copy(rho_g(1), rho_tot_g)
-            CALL pw_axpy(rho_g(2), rho_tot_g, alpha=-1._dp)
+            CALL pw_axpy(rho_tot_g, rho_g(1), rho_g(2), alpha=-1._dp)
             type_of_density = "SPIN DENSITY"
          END SELECT
       END IF
@@ -548,7 +546,7 @@ CONTAINS
       TYPE(ddapc_restraint_type), INTENT(INOUT)          :: ddapc_restraint_control
       REAL(KIND=dp), INTENT(INOUT)                       :: energy_res
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'restraint_functional_potential'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'restraint_functional_potential'
 
       COMPLEX(KIND=dp)                                   :: g_corr, phase
       INTEGER                                            :: handle, idim, ig, igauss, iparticle, &
@@ -623,11 +621,11 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: M, AmI
       REAL(KIND=dp), DIMENSION(:), POINTER               :: radii, charges
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'modify_hartree_pot'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'modify_hartree_pot'
 
       COMPLEX(KIND=dp)                                   :: g_corr, phase
       INTEGER                                            :: handle, idim, ig, igauss, iparticle
-      REAL(kind=dp)                                      :: arg, fac, fac2, g2, gcut, gcut2, gfunc, &
+      REAL(KIND=dp)                                      :: arg, fac, fac2, g2, gcut, gcut2, gfunc, &
                                                             gvec(3), rc, rc2, rvec(3), sfac, Vol, w
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: cv, uv
 
@@ -694,11 +692,11 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), POINTER               :: radii
       TYPE(pw_c1d_gs_type), INTENT(IN)                   :: rho_tot_g
       REAL(KIND=dp), INTENT(IN)                          :: gcut
-      INTEGER, INTENT(in)                                :: iparticle
+      INTEGER, INTENT(IN)                                :: iparticle
       REAL(KIND=dp), INTENT(IN)                          :: Vol
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'debug_der_b_vector'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'debug_der_b_vector'
 
       INTEGER                                            :: handle, i, kk, ndim
       REAL(KIND=dp)                                      :: dx, rvec(3), v0
@@ -769,11 +767,11 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), POINTER               :: radii
       TYPE(pw_c1d_gs_type), INTENT(IN)                   :: rho_tot_g
       REAL(KIND=dp), INTENT(IN)                          :: gcut
-      INTEGER, INTENT(in)                                :: iparticle
+      INTEGER, INTENT(IN)                                :: iparticle
       REAL(KIND=dp), INTENT(IN)                          :: Vol
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'debug_der_A_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'debug_der_A_matrix'
 
       INTEGER                                            :: handle, i, kk, ll, ndim
       REAL(KIND=dp)                                      :: dx, rvec(3), v0
@@ -852,7 +850,7 @@ CONTAINS
       TYPE(pw_c1d_gs_type), INTENT(IN)                   :: rho_tot_g
       CHARACTER(LEN=*)                                   :: type_of_density
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'debug_charge'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'debug_charge'
 
       INTEGER                                            :: handle, i, iparticle, kk, ndim
       REAL(KIND=dp)                                      :: dx, rvec(3)

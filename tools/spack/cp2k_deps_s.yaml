@@ -90,6 +90,15 @@ spack:
         - "+openmp"
         - "+skala skala_version=1.1"
 
+    # The GMP code path of greenX requires the C++ interface of GMP (gmpxx)
+    gmp:
+      require:
+        - "+cxx"
+
+    greenx:
+      require:
+        - "+gmp"
+
     hdf5:
       require:
         - "+fortran"
@@ -133,7 +142,7 @@ spack:
 
   repos:
     builtin:
-      commit: b66745b312b4f34f2ad88d9139eac05b58e9c32a # 2026-11-18
+      commit: 46c83e0d172ca64717d7317f338fa27603cd433c # 2026-12-11
 
   specs:
     # Build tools
@@ -147,7 +156,7 @@ spack:
     - "deepmdkit@3.2.0"
 #   - "dftd4@4.2.0"
     - "fftw@3.3.11"
-    - "gauxc@dev20260717"
+    - "gauxc@dev20260923"
     - "greenx@2.2"
     - "hdf5@2.2.0"
     - "libfci@0.1.1"
@@ -156,9 +165,9 @@ spack:
     - "libvori@220621"
     - "libwignernj@0.8.0"
     - "libxc@7.1.2"
-    - "libxs@git.cc9188afc9422fda96c9fa0199ea89c49fd78995=main"
-    - "libxsmm@git.5fdf801e9c2bf91a929018ade31ebf1c24235f0a=main"
-#   - "libxstream@git.b0481a7f605e216c46b540a09f01ab67680cc150=main"
+    - "libxs@git.de26d29eda689ace57df39c83a9fa9f81ddd5494=main"
+    - "libxsmm@git.3fcab121372a87be7f23f2455429fb661603285d=main"
+#   - "libxstream@git.7247629116ab64859cf748b9b23bca46d423dfb0=main"
     - "openblas@0.3.34"
     - "pace@2025.12.4.1"
     - "py-torch@2.15.0"

@@ -37,7 +37,8 @@ MODULE rpa_gw
         dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, dbcsr_p_type, dbcsr_release, &
         dbcsr_release_p, dbcsr_scale, dbcsr_set, dbcsr_type, dbcsr_type_antisymmetric, &
         dbcsr_type_no_symmetry
-   USE cp_dbcsr_contrib,                ONLY: dbcsr_add_on_diag
+   USE cp_dbcsr_contrib,                ONLY: dbcsr_add_on_diag,&
+                                              dbcsr_scale_by_vector
    USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl
    USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
                                               copy_fm_to_dbcsr,&
@@ -71,12 +72,12 @@ MODULE rpa_gw
         dbt_get_block, dbt_get_info, dbt_iterator_blocks_left, dbt_iterator_next_block, &
         dbt_iterator_start, dbt_iterator_stop, dbt_iterator_type, dbt_nblks_total, &
         dbt_pgrid_create, dbt_pgrid_destroy, dbt_pgrid_type, dbt_type
-   USE gw_nevanlinna,                   ONLY: nevanlinna_create,&
+   USE gw_utils_fm,                     ONLY: cfm_contract_ABA
+   USE gw_utils_nevanlinna,             ONLY: nevanlinna_create,&
                                               nevanlinna_evaluate,&
                                               nevanlinna_evaluate_real_grid,&
                                               nevanlinna_release,&
                                               nevanlinna_type
-   USE gw_utils_fm,                     ONLY: cfm_contract_ABA
    USE hfx_types,                       ONLY: block_ind_type,&
                                               dealloc_containers,&
                                               hfx_compression_type
@@ -115,7 +116,6 @@ MODULE rpa_gw
    USE pw_env_types,                    ONLY: pw_env_get,&
                                               pw_env_type
    USE pw_methods,                      ONLY: pw_axpy,&
-                                              pw_copy,&
                                               pw_scale,&
                                               pw_zero
    USE pw_pool_types,                   ONLY: pw_pool_type
@@ -165,11 +165,12 @@ MODULE rpa_gw
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'rpa_gw'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'rpa_gw'
 
-   PUBLIC :: allocate_matrices_gw_im_time, allocate_matrices_gw, compute_GW_self_energy, compute_QP_energies, &
-             deallocate_matrices_gw_im_time, deallocate_matrices_gw, compute_minus_vxc_kpoints, trafo_to_mo_and_kpoints, &
-             get_fermi_level_offset, compute_W_cubic_GW, continuation_pade
+   PUBLIC :: allocate_matrices_gw_im_time, allocate_matrices_gw, compute_GW_self_energy, &
+             compute_QP_energies, deallocate_matrices_gw_im_time, deallocate_matrices_gw, &
+             compute_minus_vxc_kpoints, trafo_to_mo_and_kpoints, get_fermi_level_offset, &
+             compute_W_cubic_GW, continuation_pade
 
    TYPE exact_rpa_modes_type
       TYPE(cp_fm_type)                                   :: fm_T, fm_U, fm_nm, fm_G, fm_H
@@ -1653,7 +1654,7 @@ CONTAINS
 
       nkp_self_energy = kpoints_Sigma%nkp
 
-      CALL get_mo_set(kpoints_Sigma%kp_env(1)%kpoint_env%mos(1), cmo_coeff=cmos)
+      CALL get_mo_set(kpoints_Sigma%kp_env(1)%mos(1), cmo_coeff=cmos)
 
       CALL create_cfm_double_row_col_size(cmos, cfm_mat_h_double)
       CALL create_cfm_double_row_col_size(cmos, cfm_mat_s_double)
@@ -1691,7 +1692,7 @@ CONTAINS
 
       DO ikp = 1, nkp_self_energy
 
-         CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(1), cmo_coeff=cmos)
+         CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%mos(1), cmo_coeff=cmos)
          CALL cp_cfm_to_cfm(cmos, cfm_mo_coeff)
 
          ! ispin = 1
@@ -2129,7 +2130,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: Eigenval
       INTEGER                                            :: gw_corr_lev_occ, gw_corr_lev_virt, homo
-      CHARACTER(len=*)                                   :: dft_gw_char
+      CHARACTER(LEN=*)                                   :: dft_gw_char
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'print_local_bandgap'
 
@@ -2181,7 +2182,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: Eigenval
       INTEGER                                            :: gw_corr_lev_occ, gw_corr_lev_virt, homo
-      CHARACTER(len=*)                                   :: dft_gw_char
+      CHARACTER(LEN=*)                                   :: dft_gw_char
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_E_gap_rspace'
 
@@ -2266,7 +2267,7 @@ CONTAINS
       END DO
 
       ALLOCATE (fm_work(nimg))
-      matrix_struct => kpoints_Sigma%kp_env(1)%kpoint_env%mos(1)%cmo_coeff%matrix_struct
+      matrix_struct => kpoints_Sigma%kp_env(1)%mos(1)%cmo_coeff%matrix_struct
       DO i_img = 1, nimg
          CALL cp_fm_create(fm_work(i_img), matrix_struct)
       END DO
@@ -2275,7 +2276,7 @@ CONTAINS
 
          ! occupation = weight factor for computing LDOS
          DO ikp = 1, nkp
-            CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(1), &
+            CALL get_mo_set(kpoints_Sigma%kp_env(ikp)%mos(1), &
                             occupation_numbers=occupation)
 
             occupation(:) = 0.0_dp
@@ -2286,7 +2287,7 @@ CONTAINS
 
          END DO
 
-         CALL get_mo_set(kpoints_Sigma%kp_env(1)%kpoint_env%mos(1), &
+         CALL get_mo_set(kpoints_Sigma%kp_env(1)%mos(1), &
                          occupation_numbers=occupation)
 
          ! density matrices
@@ -2360,8 +2361,7 @@ CONTAINS
       CALL pw_scale(E_VBM_rspace, evolt)
       CALL pw_scale(E_CBM_rspace, evolt)
 
-      CALL pw_copy(E_CBM_rspace, E_gap_rspace)
-      CALL pw_axpy(E_VBM_rspace, E_gap_rspace, -1.0_dp)
+      CALL pw_axpy(E_gap_rspace, E_CBM_rspace, E_VBM_rspace, -1.0_dp)
 
       gw_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%WF_CORRELATION%RI_RPA%GW")
       CALL qs_subsys_get(subsys, particles=particles)
@@ -2394,7 +2394,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE print_file(pw_print, middle_name, gw_section, particles, mp2_env)
       TYPE(pw_r3d_rs_type)                               :: pw_print
-      CHARACTER(len=*)                                   :: middle_name
+      CHARACTER(LEN=*)                                   :: middle_name
       TYPE(section_vals_type), POINTER                   :: gw_section
       TYPE(particle_list_type), POINTER                  :: particles
       TYPE(mp2_type), POINTER                            :: mp2_env
@@ -2748,11 +2748,12 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_berry_phase'
 
       INTEGER                                            :: col_index, handle, i_col_local, ikind, &
-                                                            ikp, nao_aux, ncol_local, nkind, nkp, &
-                                                            nmo_for_aux_bas
+                                                            ikp, nao_aux, ncol_local, ncol_total, &
+                                                            nkind, nkp, nmo_for_aux_bas
       INTEGER, DIMENSION(:), POINTER                     :: col_indices
       REAL(dp)                                           :: abs_kpoint, correct_kpoint(3), &
                                                             scale_kpoint
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: col_mask
       REAL(KIND=dp), DIMENSION(:), POINTER               :: evals_P, evals_P_sqrt_inv
       TYPE(cell_type), POINTER                           :: cell
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_aux_aux
@@ -2966,7 +2967,16 @@ CONTAINS
                              filter_eps=1.0E-15_dp)
 
          CALL dbcsr_multiply('N', 'N', 1.0_dp, mat_work_aux_orb, mat_mo_coeff_Gamma_all, 0.0_dp, mat_mo_coeff_aux_2, &
-                             last_column=nmo_for_aux_bas, filter_eps=1.0E-15_dp)
+                             filter_eps=1.0E-15_dp)
+         CALL dbcsr_get_info(mat_mo_coeff_aux_2, nfullcols_total=ncol_total)
+         IF (nmo_for_aux_bas < ncol_total) THEN
+            ALLOCATE (col_mask(ncol_total))
+            col_mask(:) = 0.0_dp
+            col_mask(1:MAX(0, nmo_for_aux_bas)) = 1.0_dp
+            CALL dbcsr_scale_by_vector(mat_mo_coeff_aux_2, col_mask, side='right')
+            CALL dbcsr_filter(mat_mo_coeff_aux_2, 1.0E-15_dp)
+            DEALLOCATE (col_mask)
+         END IF
 
          CALL dbcsr_multiply('N', 'N', 1.0_dp, matrix_s_aux_aux(1)%matrix, mat_mo_coeff_aux_2, 0.0_dp, mat_work_aux_orb, &
                              filter_eps=1.0E-15_dp)
@@ -3119,9 +3129,9 @@ CONTAINS
          ELSE
 
             ! get mo coeff at the ikp
-            CALL cp_fm_create(fm_mo_coeff_re, kpoints%kp_env(ikp)%kpoint_env%mos(1)%cmo_coeff%matrix_struct)
-            CALL cp_fm_create(fm_mo_coeff_im, kpoints%kp_env(ikp)%kpoint_env%mos(1)%cmo_coeff%matrix_struct)
-            CALL cp_cfm_to_fm(kpoints%kp_env(ikp)%kpoint_env%mos(1)%cmo_coeff, &
+            CALL cp_fm_create(fm_mo_coeff_re, kpoints%kp_env(ikp)%mos(1)%cmo_coeff%matrix_struct)
+            CALL cp_fm_create(fm_mo_coeff_im, kpoints%kp_env(ikp)%mos(1)%cmo_coeff%matrix_struct)
+            CALL cp_cfm_to_fm(kpoints%kp_env(ikp)%mos(1)%cmo_coeff, &
                               fm_mo_coeff_re, fm_mo_coeff_im)
             CALL copy_fm_to_dbcsr(fm_mo_coeff_re, mat_mo_coeff_re, keep_sparsity=.FALSE.)
             CALL copy_fm_to_dbcsr(fm_mo_coeff_im, mat_mo_coeff_im, keep_sparsity=.FALSE.)
@@ -4231,8 +4241,13 @@ CONTAINS
 !> \param qp_newton_max_step if > 0, maximal step of the Newton search (Hartree)
 !> \param qp_maxz_radius if > 0, take the solution of largest weight Z within this distance of the
 !>        Newton solution (Hartree)
-!> \param qp_multi a second solution within qp_maxz_radius carries more than a quarter of the weight
+!> \param qp_multi a second solution within qp_maxz_radius carries more than a quarter of the weight,
+!>        or a solution of larger weight exists in the window given by qp_wide_below/qp_wide_above
 !> \param window_fit precomputed Nevanlinna fit for this window when no Pick diagnostic is requested
+!> \param qp_wide_below if > 0, the window for qp_multi starts this far below the smaller of the
+!>        DFT eigenvalue and the Newton solution (Hartree)
+!> \param qp_wide_above if > 0, the window for qp_multi ends this far above the larger of the DFT
+!>        eigenvalue and the Newton solution (Hartree)
 ! **************************************************************************************************
    SUBROUTINE continuation_pade(vec_gw_energ, vec_omega_fit_gw, &
                                 z_value, m_value, vec_Sigma_c_gw, vec_Sigma_x_minus_vxc_gw, &
@@ -4244,7 +4259,8 @@ CONTAINS
                                 min_level_self_energy, max_level_self_energy, &
                                 dos_eta, dos_min, dos_max, e_fermi_ext, output_spin, output_kpoint, &
                                 ac_method, ac_used, ac_pick, num_fit_points_pade, qp_start_eigenval, &
-                                qp_newton_max_step, qp_maxz_radius, qp_multi, window_fit)
+                                qp_newton_max_step, qp_maxz_radius, qp_multi, window_fit, &
+                                qp_wide_below, qp_wide_above)
 
       ! Optional arguments for spectral function
       REAL(KIND=dp), DIMENSION(:), INTENT(INOUT)         :: vec_gw_energ
@@ -4276,6 +4292,7 @@ CONTAINS
       LOGICAL, INTENT(OUT), OPTIONAL                     :: qp_multi
       TYPE(nevanlinna_type), INTENT(IN), OPTIONAL, &
          TARGET                                          :: window_fit
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: qp_wide_below, qp_wide_above
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'continuation_pade'
 
@@ -4310,7 +4327,9 @@ CONTAINS
          vec_omega_fit_gw_sign(jquad) = ABS(vec_omega_fit_gw(jquad))*sign_occ_virt
       END DO
 
-      IF (do_gw_im_time) THEN
+      IF (PRESENT(e_fermi_ext)) THEN
+         e_fermi = e_fermi_ext
+      ELSE IF (do_gw_im_time) THEN
          ! for cubic-scaling GW, we have one Green's function for occ and virt states
          ! with the Fermi level in the middle of homo and lumo
          e_fermi = 0.5_dp*(Eigenval(homo) + Eigenval(homo + 1))
@@ -4323,8 +4342,6 @@ CONTAINS
             e_fermi = MINVAL(Eigenval(homo + 1:homo + gw_corr_lev_vir)) - fermi_level_offset
          END IF
       END IF
-
-      IF (PRESENT(e_fermi_ext)) e_fermi = e_fermi_ext
 
       n_level_gw_ref = n_level_gw + homo - gw_corr_lev_occ
 
@@ -4464,7 +4481,7 @@ CONTAINS
                CALL select_qp_maxz(vec_gw_energ(n_level_gw), multi, Eigenval_scf(n_level_gw_ref), &
                                    vec_Sigma_x_minus_vxc_gw(n_level_gw_ref), e_fermi, &
                                    nparam_pade, omega_points_pade, coeff_pade, hedin_shift, &
-                                   qp_maxz_radius, nev)
+                                   qp_maxz_radius, nev, qp_wide_below, qp_wide_above)
                IF (PRESENT(qp_multi)) qp_multi = multi
             END IF
          END IF
@@ -4878,9 +4895,12 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief among the quasiparticle solutions within a radius of the Newton solution, select the one
 !>        of largest weight Z; the solutions are bracketed on a fine energy grid and refined by
-!>        bisection
+!>        bisection. Optionally, a wider window is scanned on a coarser grid for a solution of
+!>        larger weight Z, which the Newton search did not reach; the level is then marked as
+!>        multi-solution, while the selected solution stays the one near the Newton solution.
 !> \param gw_energ on input Sigma_c at the Newton solution, on output Sigma_c at the selected one
-!> \param qp_multi a second solution within the radius carries more than a quarter of the weight
+!> \param qp_multi a second solution within the radius carries more than a quarter of the weight,
+!>        or a solution of larger weight exists in the wide window
 !> \param Eigenval_scf DFT eigenvalue
 !> \param Sigma_x_minus_vxc_gw Sigma_x - v_xc
 !> \param e_fermi Fermi level
@@ -4890,9 +4910,14 @@ CONTAINS
 !> \param hedin_shift ...
 !> \param radius search radius around the Newton solution (Hartree)
 !> \param nev Nevanlinna interpolant, used instead of the Pade approximant if it exists
+!> \param wide_below if present and > 0, the wide window starts wide_below below the smaller of
+!>        the DFT eigenvalue and the Newton solution (Hartree)
+!> \param wide_above if present and > 0, the wide window ends wide_above above the larger of the
+!>        DFT eigenvalue and the Newton solution (Hartree)
 ! **************************************************************************************************
    SUBROUTINE select_qp_maxz(gw_energ, qp_multi, Eigenval_scf, Sigma_x_minus_vxc_gw, e_fermi, &
-                             nparam_pade, omega_points_pade, coeff_pade, hedin_shift, radius, nev)
+                             nparam_pade, omega_points_pade, coeff_pade, hedin_shift, radius, nev, &
+                             wide_below, wide_above)
 
       REAL(KIND=dp), INTENT(INOUT)                       :: gw_energ
       LOGICAL, INTENT(OUT)                               :: qp_multi
@@ -4902,18 +4927,19 @@ CONTAINS
       COMPLEX(KIND=dp), DIMENSION(:), INTENT(IN)         :: omega_points_pade, coeff_pade
       REAL(KIND=dp), INTENT(IN)                          :: hedin_shift, radius
       TYPE(nevanlinna_type), INTENT(IN)                  :: nev
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: wide_below, wide_above
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'select_qp_maxz'
       INTEGER, PARAMETER                                 :: n_bisection = 60
       REAL(KIND=dp), PARAMETER :: grid_step = 0.002_dp/evolt, max_residual = 1.0E-6_dp, &
                                   multi_ratio = 0.25_dp, sign_tol = SQRT(EPSILON(1.0_dp)), &
-                                  z_max = 1.05_dp, z_min = 0.02_dp
+                                  wide_step = 0.01_dp/evolt, z_max = 1.05_dp, z_min = 0.02_dp
 
       COMPLEX(KIND=dp)                                   :: sigma_c
-      INTEGER                                            :: handle, i, i_best, it, j, n_grid, &
-                                                            n_root
-      REAL(KIND=dp)                                      :: e_a, e_b, e_mid, e_newton, e_ref, &
-                                                            m_val, sign_a, z_val
+      INTEGER                                            :: handle, i, i_best, j, n_grid, n_root
+      LOGICAL                                            :: found
+      REAL(KIND=dp)                                      :: e_newton, e_ref, e_root, my_wide_above, &
+                                                            my_wide_below, z_root
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: grid_e, grid_f, root_e, root_z
 
       CALL timeset(routineN, handle)
@@ -4926,49 +4952,16 @@ CONTAINS
       DO i = 1, n_grid
          grid_e(i) = e_newton - radius + REAL(i - 1, KIND=dp)*grid_step
       END DO
-      IF (nev%solvable) THEN
-         CALL nevanlinna_evaluate_real_grid(nev, grid_e - e_fermi - hedin_shift, grid_f)
-         grid_f(:) = e_ref + grid_f - grid_e
-         ! At a grid point close to a zero, use the scalar residual to decide its sign.
-         DO i = 1, n_grid
-            IF (ABS(grid_f(i)) <= sign_tol*MAX(1.0_dp, ABS(grid_e(i)), ABS(e_ref))) THEN
-               grid_f(i) = qp_residual(grid_e(i))
-            END IF
-         END DO
-      ELSE
-         DO i = 1, n_grid
-            grid_f(i) = qp_residual(grid_e(i))
-         END DO
-      END IF
+      CALL residual_on_grid(grid_e, grid_f)
 
       ! bracket all sign changes of the residual e_DFT + Sigma_x - v_xc + Re Sigma_c(e) - e
       n_root = 0
       DO i = 1, n_grid - 1
-         IF (.NOT. (grid_f(i) == grid_f(i) .AND. grid_f(i + 1) == grid_f(i + 1))) CYCLE
-         sign_a = SIGN(1.0_dp, grid_f(i))
-         IF (sign_a == SIGN(1.0_dp, grid_f(i + 1))) CYCLE
-         e_a = grid_e(i)
-         e_b = grid_e(i + 1)
-         DO it = 1, n_bisection
-            e_mid = 0.5_dp*(e_a + e_b)
-            IF (e_mid == e_a .OR. e_mid == e_b) EXIT
-            IF (SIGN(1.0_dp, qp_residual(e_mid)) == sign_a) THEN
-               e_a = e_mid
-            ELSE
-               e_b = e_mid
-            END IF
-         END DO
-         e_mid = 0.5_dp*(e_a + e_b)
-         ! skip poles of Re Sigma_c, where the residual changes sign without a root
-         IF (ABS(qp_residual(e_mid)) > max_residual) CYCLE
-         CALL get_z_and_m_value_ac(nev, e_mid - e_fermi - hedin_shift, nparam_pade, &
-                                   omega_points_pade, coeff_pade, m_value=m_val)
-         IF (ABS(1.0_dp - m_val) < 1.0E-12_dp) CYCLE
-         z_val = 1.0_dp/(1.0_dp - m_val)
-         IF (z_val <= z_min .OR. z_val > z_max) CYCLE
+         CALL refine_root(grid_e(i), grid_e(i + 1), grid_f(i), grid_f(i + 1), found, e_root, z_root)
+         IF (.NOT. found) CYCLE
          n_root = n_root + 1
-         root_e(n_root) = e_mid
-         root_z(n_root) = z_val
+         root_e(n_root) = e_root
+         root_z(n_root) = z_root
       END DO
 
       IF (n_root > 0) THEN
@@ -4984,6 +4977,16 @@ CONTAINS
                EXIT
             END IF
          END DO
+
+         my_wide_below = 0.0_dp
+         my_wide_above = 0.0_dp
+         IF (PRESENT(wide_below)) my_wide_below = wide_below
+         IF (PRESENT(wide_above)) my_wide_above = wide_above
+         IF (.NOT. qp_multi .AND. (my_wide_below > 0.0_dp .OR. my_wide_above > 0.0_dp)) THEN
+            qp_multi = larger_z_in_wide_window(MIN(Eigenval_scf, e_newton) - my_wide_below, &
+                                               MAX(Eigenval_scf, e_newton) + my_wide_above, &
+                                               root_z(i_best))
+         END IF
       END IF
 
       DEALLOCATE (grid_e, grid_f, root_e, root_z)
@@ -4998,16 +5001,128 @@ CONTAINS
 !> \return e_DFT + Sigma_x - v_xc + Re Sigma_c(e) - e
 ! **************************************************************************************************
       FUNCTION qp_residual(e) RESULT(res)
-      REAL(KIND=dp), INTENT(IN)                          :: e
-      REAL(KIND=dp)                                      :: res
+         REAL(KIND=dp), INTENT(IN)                          :: e
+         REAL(KIND=dp)                                      :: res
 
-      COMPLEX(KIND=dp)                                   :: sig
+         COMPLEX(KIND=dp)                                   :: sig
 
          CALL evaluate_ac_function(nev, e - e_fermi - hedin_shift, nparam_pade, omega_points_pade, &
                                    coeff_pade, sig)
          res = e_ref + REAL(sig) - e
 
       END FUNCTION qp_residual
+
+! **************************************************************************************************
+!> \brief residual of the quasiparticle equation on an energy grid
+!> \param ge energies
+!> \param gf residuals
+! **************************************************************************************************
+      SUBROUTINE residual_on_grid(ge, gf)
+         REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: ge
+         REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: gf
+
+         INTEGER                                            :: k
+
+         IF (nev%solvable) THEN
+            CALL nevanlinna_evaluate_real_grid(nev, ge - e_fermi - hedin_shift, gf)
+            gf(:) = e_ref + gf - ge
+            ! At a grid point close to a zero, use the scalar residual to decide its sign.
+            DO k = 1, SIZE(ge)
+               IF (ABS(gf(k)) <= sign_tol*MAX(1.0_dp, ABS(ge(k)), ABS(e_ref))) THEN
+                  gf(k) = qp_residual(ge(k))
+               END IF
+            END DO
+         ELSE
+            DO k = 1, SIZE(ge)
+               gf(k) = qp_residual(ge(k))
+            END DO
+         END IF
+
+      END SUBROUTINE residual_on_grid
+
+! **************************************************************************************************
+!> \brief refine a sign change of the residual between two grid points by bisection
+!> \param e_lo lower grid point
+!> \param e_hi upper grid point
+!> \param f_lo residual at e_lo
+!> \param f_hi residual at e_hi
+!> \param found a solution with z_min < Z <= z_max lies between the grid points
+!> \param e_sol the solution
+!> \param z_sol its weight Z
+! **************************************************************************************************
+      SUBROUTINE refine_root(e_lo, e_hi, f_lo, f_hi, found, e_sol, z_sol)
+         REAL(KIND=dp), INTENT(IN)                          :: e_lo, e_hi, f_lo, f_hi
+         LOGICAL, INTENT(OUT)                               :: found
+         REAL(KIND=dp), INTENT(OUT)                         :: e_sol, z_sol
+
+         INTEGER                                            :: it
+         REAL(KIND=dp)                                      :: e_a, e_b, e_mid, m_val, sign_a
+
+         found = .FALSE.
+         e_sol = 0.0_dp
+         z_sol = 0.0_dp
+         IF (.NOT. (f_lo == f_lo .AND. f_hi == f_hi)) RETURN
+         sign_a = SIGN(1.0_dp, f_lo)
+         IF (sign_a == SIGN(1.0_dp, f_hi)) RETURN
+         e_a = e_lo
+         e_b = e_hi
+         DO it = 1, n_bisection
+            e_mid = 0.5_dp*(e_a + e_b)
+            IF (e_mid == e_a .OR. e_mid == e_b) EXIT
+            IF (SIGN(1.0_dp, qp_residual(e_mid)) == sign_a) THEN
+               e_a = e_mid
+            ELSE
+               e_b = e_mid
+            END IF
+         END DO
+         e_mid = 0.5_dp*(e_a + e_b)
+         ! skip poles of Re Sigma_c, where the residual changes sign without a root
+         IF (ABS(qp_residual(e_mid)) > max_residual) RETURN
+         CALL get_z_and_m_value_ac(nev, e_mid - e_fermi - hedin_shift, nparam_pade, &
+                                   omega_points_pade, coeff_pade, m_value=m_val)
+         IF (ABS(1.0_dp - m_val) < 1.0E-12_dp) RETURN
+         z_sol = 1.0_dp/(1.0_dp - m_val)
+         IF (z_sol <= z_min .OR. z_sol > z_max) RETURN
+         e_sol = e_mid
+         found = .TRUE.
+
+      END SUBROUTINE refine_root
+
+! **************************************************************************************************
+!> \brief whether a solution of larger weight than z_best exists in [e_lo, e_hi] outside the
+!>        radius around the Newton solution
+!> \param e_lo lower end of the wide window
+!> \param e_hi upper end of the wide window
+!> \param z_best weight Z of the selected solution
+!> \return a solution of larger weight exists
+! **************************************************************************************************
+      FUNCTION larger_z_in_wide_window(e_lo, e_hi, z_best) RESULT(larger)
+         REAL(KIND=dp), INTENT(IN)                          :: e_lo, e_hi, z_best
+         LOGICAL                                            :: larger
+
+         INTEGER                                            :: k, n_wide
+         LOGICAL                                            :: found_w
+         REAL(KIND=dp)                                      :: e_w, z_w
+         REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: wide_e, wide_f
+
+         larger = .FALSE.
+         n_wide = INT((e_hi - e_lo)/wide_step) + 2
+         ALLOCATE (wide_e(n_wide), wide_f(n_wide))
+         DO k = 1, n_wide
+            wide_e(k) = e_lo + REAL(k - 1, KIND=dp)*wide_step
+         END DO
+         CALL residual_on_grid(wide_e, wide_f)
+         DO k = 1, n_wide - 1
+            IF (ABS(0.5_dp*(wide_e(k) + wide_e(k + 1)) - e_newton) < radius) CYCLE
+            CALL refine_root(wide_e(k), wide_e(k + 1), wide_f(k), wide_f(k + 1), found_w, e_w, z_w)
+            IF (found_w .AND. z_w > z_best) THEN
+               larger = .TRUE.
+               EXIT
+            END IF
+         END DO
+         DEALLOCATE (wide_e, wide_f)
+
+      END FUNCTION larger_z_in_wide_window
 
    END SUBROUTINE select_qp_maxz
 
@@ -6246,7 +6361,7 @@ CONTAINS
 
       nspins = dft_control%nspins
 
-      matrix_struct => kpoints_Sigma%kp_env(1)%kpoint_env%wmat(1, 1)%matrix_struct
+      matrix_struct => kpoints_Sigma%kp_env(1)%wmat(1, 1)%matrix_struct
 
       CALL cp_cfm_create(vxc, matrix_struct)
       CALL cp_cfm_create(cfm_mo_coeff, matrix_struct)
@@ -6265,7 +6380,7 @@ CONTAINS
 
          DO ispin = 1, nspins
 
-            ASSOCIATE (mo_set => kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(ispin))
+            ASSOCIATE (mo_set => kpoints_Sigma%kp_env(ikp)%mos(ispin))
             IF (kpoints_Sigma%use_real_wfn) THEN
                IF (ASSOCIATED(mo_set%mo_coeff)) THEN
                   CALL cp_fm_copy_general(mo_set%mo_coeff, fm_tmp_re, para_env)
@@ -6283,7 +6398,7 @@ CONTAINS
             END IF
             END ASSOCIATE
 
-            ASSOCIATE (wmat => kpoints_Sigma_no_xc%kp_env(ikp)%kpoint_env%wmat)
+            ASSOCIATE (wmat => kpoints_Sigma_no_xc%kp_env(ikp)%wmat)
             IF (ASSOCIATED(wmat(1, ispin)%matrix_struct)) THEN
                CALL cp_fm_copy_general(wmat(1, ispin), fm_tmp_re, para_env)
             ELSE
@@ -6364,18 +6479,18 @@ CONTAINS
       CALL get_atom_index_from_basis_function_index(qs_env, atom_from_bf, nao, "ORB")
 
       ! Use the AO layout for the operator; the auxiliary k-point solver supplies all nao MOs.
-      matrix_struct => kpoints_Sigma%kp_env(1)%kpoint_env%wmat(1, ispin)%matrix_struct
+      matrix_struct => kpoints_Sigma%kp_env(1)%wmat(1, ispin)%matrix_struct
       CALL cp_fm_create(fm_gamma, matrix_struct)
       ! The Gamma self-energy is real symmetric in exact arithmetic. Its general
       ! DBCSR storage allows tensor batches to accumulate both matrix orientations.
       CALL copy_dbcsr_to_fm(mat_self_energy_ao_ao, fm_gamma)
       CALL cp_cfm_create(cfm_self_energy, matrix_struct)
-      CALL cp_cfm_create(cfm_work, kpoints_Sigma%kp_env(1)%kpoint_env%mos(ispin)%cmo_coeff%matrix_struct)
+      CALL cp_cfm_create(cfm_work, kpoints_Sigma%kp_env(1)%mos(ispin)%cmo_coeff%matrix_struct)
 
       DO ikp = 1, nkp_self_energy
          CALL fm_gamma_to_kp(cfm_self_energy, fm_gamma, cell, particle_set, atom_from_bf, &
                              kpoints_Sigma%index_to_cell, kpoints_Sigma%xkp(:, ikp))
-         cfm_mo_coeff => kpoints_Sigma%kp_env(ikp)%kpoint_env%mos(ispin)%cmo_coeff
+         cfm_mo_coeff => kpoints_Sigma%kp_env(ikp)%mos(ispin)%cmo_coeff
          CPASSERT(cfm_mo_coeff%matrix_struct%nrow_global == nao)
          CPASSERT(cfm_mo_coeff%matrix_struct%ncol_global == nao)
          CALL cfm_contract_ABA(cfm_mo_coeff, cfm_self_energy, workspace=cfm_work)

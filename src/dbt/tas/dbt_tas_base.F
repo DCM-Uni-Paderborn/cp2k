@@ -13,7 +13,7 @@
 MODULE dbt_tas_base
    USE dbm_api,                         ONLY: &
         dbm_clear, dbm_copy, dbm_create, dbm_create_from_template, dbm_distribution_col_dist, &
-        dbm_distribution_hold, dbm_distribution_is_same, dbm_distribution_new, &
+        dbm_distribution_hold, dbm_distribution_is_equal, dbm_distribution_new, &
         dbm_distribution_obj, dbm_distribution_release, dbm_distribution_row_dist, dbm_filter, &
         dbm_finalize, dbm_get_block_p, dbm_get_col_block_sizes, dbm_get_distribution, &
         dbm_get_local_cols, dbm_get_local_rows, dbm_get_name, dbm_get_num_blocks, dbm_get_nze, &
@@ -45,7 +45,7 @@ MODULE dbt_tas_base
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'dbt_tas_base'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'dbt_tas_base'
 
    ! DBM wrappers / interface routines
    PUBLIC :: &
@@ -117,18 +117,17 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE dbt_tas_create_new(matrix, name, dist, row_blk_size, col_blk_size, own_dist)
       TYPE(dbt_tas_type), INTENT(OUT)                    :: matrix
-      CHARACTER(len=*), INTENT(IN)                       :: name
+      CHARACTER(LEN=*), INTENT(IN)                       :: name
       TYPE(dbt_tas_distribution_type), INTENT(INOUT)     :: dist
+      CLASS(dbt_tas_rowcol_data), INTENT(IN)             :: row_blk_size, col_blk_size
+      LOGICAL, INTENT(IN), OPTIONAL                      :: own_dist
 
-      CLASS(dbt_tas_rowcol_data), INTENT(IN)         :: row_blk_size, col_blk_size
-      LOGICAL, INTENT(IN), OPTIONAL                  :: own_dist
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbt_tas_create_new'
 
-      TYPE(dbt_tas_split_info), POINTER              :: info
-
-      INTEGER, DIMENSION(:), POINTER, CONTIGUOUS     :: row_blk_size_vec, col_blk_size_vec
-      INTEGER                                        :: nrows, ncols, irow, col, icol, row
-      CHARACTER(LEN=*), PARAMETER                    :: routineN = 'dbt_tas_create_new'
-      INTEGER                                        :: handle
+      INTEGER                                            :: col, handle, icol, irow, ncols, nrows, &
+                                                            row
+      INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size_vec, row_blk_size_vec
+      TYPE(dbt_tas_split_info), POINTER                  :: info
 
       CALL timeset(routineN, handle)
 
@@ -202,7 +201,7 @@ CONTAINS
    SUBROUTINE dbt_tas_create_template(matrix_in, matrix, name)
       TYPE(dbt_tas_type), INTENT(INOUT)                  :: matrix_in
       TYPE(dbt_tas_type), INTENT(OUT)                    :: matrix
-      CHARACTER(len=*), INTENT(IN), OPTIONAL             :: name
+      CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: name
 
       IF (PRESENT(name)) THEN
          CALL dbm_create_from_template(matrix%matrix, name=name, template=matrix_in%matrix)
@@ -357,21 +356,20 @@ CONTAINS
    SUBROUTINE dbt_tas_distribution_new(dist, mp_comm, row_dist, col_dist, split_info, nosplit)
       TYPE(dbt_tas_distribution_type), INTENT(OUT)       :: dist
       TYPE(mp_cart_type), INTENT(IN)                     :: mp_comm
+      CLASS(dbt_tas_distribution), INTENT(IN)            :: row_dist, col_dist
+      TYPE(dbt_tas_split_info), INTENT(IN), OPTIONAL     :: split_info
+      LOGICAL, INTENT(IN), OPTIONAL                      :: nosplit
 
-      CLASS(dbt_tas_distribution), INTENT(IN)        :: row_dist, col_dist
-      TYPE(dbt_tas_split_info), INTENT(IN), OPTIONAL :: split_info
-      !!
-      LOGICAL, INTENT(IN), OPTIONAL                    :: nosplit
-      !LOGICAL, INTENT(IN), OPTIONAL                    :: strict_split
-
-      TYPE(dbt_tas_split_info)                       :: split_info_prv
-
-      INTEGER, DIMENSION(:), POINTER, CONTIGUOUS       :: row_dist_vec
-      INTEGER, DIMENSION(:), POINTER, CONTIGUOUS       :: col_dist_vec
-      INTEGER                                          :: nrows, ncols, irow, col, icol, row, &
-                                                          split_rowcol, nsplit, handle
-      LOGICAL                                          :: opt_nsplit
       CHARACTER(LEN=*), PARAMETER :: routineN = 'dbt_tas_distribution_new'
+
+      INTEGER                                            :: col, handle, icol, irow, ncols, nrows, &
+                                                            nsplit, row, split_rowcol
+      INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_dist_vec, row_dist_vec
+      LOGICAL                                            :: opt_nsplit
+      TYPE(dbt_tas_split_info)                           :: split_info_prv
+
+!!
+!LOGICAL, INTENT(IN), OPTIONAL                    :: strict_split
 
       CALL timeset(routineN, handle)
       IF (PRESENT(split_info)) THEN
@@ -623,7 +621,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'dbt_tas_convert_to_tas'
 
-      CHARACTER(len=default_string_length)               :: name
+      CHARACTER(LEN=default_string_length)               :: name
       INTEGER                                            :: col, handle, row
       INTEGER(KIND=int_8)                                :: nbcols, nbrows
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, row_blk_size
@@ -810,7 +808,7 @@ CONTAINS
    END SUBROUTINE dbt_tas_copy_distribution
 
 ! **************************************************************************************************
-!> \brief Check whether two TAS distributions share their DBM distribution.
+!> \brief Check whether two TAS distributions have identical local mappings and DBM distributions.
 !> \param dist_a ...
 !> \param dist_b ...
 !> \return Whether DBM blocks can be reused without translating their TAS indices.
@@ -819,9 +817,11 @@ CONTAINS
       TYPE(dbt_tas_distribution_type), INTENT(IN)        :: dist_a, dist_b
       LOGICAL                                            :: res
 
-      ! Copying a TAS distribution preserves its split direction and local index mapping
-      ! along with the DBM distribution handle.
-      res = dbm_distribution_is_same(dist_a%dbm_dist, dist_b%dbm_dist)
+      res = .FALSE.
+      IF (dist_a%info%split_rowcol /= dist_b%info%split_rowcol) RETURN
+      IF (SIZE(dist_a%local_rowcols) /= SIZE(dist_b%local_rowcols)) RETURN
+      IF (.NOT. dbm_distribution_is_equal(dist_a%dbm_dist, dist_b%dbm_dist)) RETURN
+      res = ALL(dist_a%local_rowcols == dist_b%local_rowcols)
    END FUNCTION dbt_tas_distribution_is_same
 
 ! **************************************************************************************************
@@ -1031,17 +1031,16 @@ CONTAINS
       INTEGER(KIND=int_8), INTENT(OUT), OPTIONAL         :: nblkrows_total, nblkcols_total
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:), &
          OPTIONAL                                        :: local_rows, local_cols
+      CLASS(dbt_tas_distribution), ALLOCATABLE, &
+         INTENT(OUT), OPTIONAL                           :: proc_row_dist, proc_col_dist
+      CLASS(dbt_tas_rowcol_data), ALLOCATABLE, &
+         INTENT(OUT), OPTIONAL                           :: row_blk_size, col_blk_size
+      TYPE(dbt_tas_distribution_type), OPTIONAL          :: distribution
+      CHARACTER(LEN=*), INTENT(OUT), OPTIONAL            :: name
 
-      CLASS(dbt_tas_distribution), ALLOCATABLE, OPTIONAL, &
-         INTENT(OUT)                                                :: proc_row_dist, proc_col_dist
-      CLASS(dbt_tas_rowcol_data), ALLOCATABLE, OPTIONAL, &
-         INTENT(OUT)                                                :: row_blk_size, col_blk_size
-      TYPE(dbt_tas_distribution_type), OPTIONAL                     :: distribution
-      CHARACTER(len=*), INTENT(OUT), OPTIONAL                       :: name
-
-      TYPE(dbt_tas_split_info)                                      :: info
-      INTEGER                                                       :: irow, icol
-      INTEGER, ALLOCATABLE, DIMENSION(:)                            :: local_rows_local, local_cols_local
+      INTEGER                                            :: icol, irow
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: local_cols_local, local_rows_local
+      TYPE(dbt_tas_split_info)                           :: info
 
       info = dbt_tas_info(matrix)
 

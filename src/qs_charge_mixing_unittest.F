@@ -83,6 +83,7 @@ CONTAINS
    SUBROUTINE test_tblite_history()
       INTEGER, PARAMETER                                 :: nstep = 16, nvar = 4
 
+      CLASS(mixer_type), ALLOCATABLE                     :: mixer, replay
       INTEGER                                            :: config, i, j, memory, step
       REAL(KIND=dp)                                      :: damping, max_weight, min_weight, omega0, &
                                                             weight_factor

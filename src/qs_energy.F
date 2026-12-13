@@ -24,6 +24,7 @@ MODULE qs_energy
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
                                               section_vals_val_get
+   USE kinds,                           ONLY: dp
    USE lri_environment_methods,         ONLY: lri_print_stat
    USE mp2,                             ONLY: mp2_main
    USE qs_active_space_methods,         ONLY: active_space_main
@@ -41,6 +42,7 @@ MODULE qs_energy
    USE qs_scf,                          ONLY: scf
    USE qs_tddfpt2_smearing_methods,     ONLY: deallocate_fermi_params
    USE scf_control_types,               ONLY: scf_control_type
+   USE soc_total_energy,                ONLY: add_spin_orbit_energy_and_forces
    USE tblite_reference_cli,            ONLY: tb_reference_cli_compare
 #include "./base/base_uses.f90"
 
@@ -50,7 +52,7 @@ MODULE qs_energy
 
 ! *** Global parameters ***
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_energy'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_energy'
 
    PUBLIC :: qs_energies
 
@@ -73,7 +75,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN), OPTIONAL                      :: consistent_energies, calc_forces
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_energies'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_energies'
 
       INTEGER                                            :: handle
       LOGICAL                                            :: do_consistent_energies, &
@@ -106,6 +108,8 @@ CONTAINS
          CALL qs_energies_init(qs_env, my_calc_forces)
          CALL get_qs_env(qs_env=qs_env, dft_control=dft_control, scf_control=scf_control, energy=energy, &
                          harris_env=harris_env)
+         ! no spin-orbit coupling energy (DFT%SOC) of the previous geometry in the SCF
+         energy%soc = 0.0_dp
          IF (ASSOCIATED(harris_env)) THEN
             IF (harris_env%direct_density_matrix_energy .AND. my_calc_forces) THEN
                CPABORT("Forces are not available for the direct fitted-density-matrix energy")
@@ -154,10 +158,13 @@ CONTAINS
                IF (.NOT. (dft_control%smeagol_control%smeagol_enabled .AND. &
                           dft_control%smeagol_control%run_type == smeagol_runtype_emtransport)) THEN
                   ! if calculate forces, time to compute the w matrix
-                  CALL compute_matrix_w(qs_env, my_calc_forces, include_lowdin_forces=my_calc_forces)
+                  CALL compute_matrix_w(qs_env, my_calc_forces, include_hubbard_forces=my_calc_forces)
                END IF
             END IF
          END IF
+
+         ! spin-orbit coupling (DFT%SOC) in the total energy and the forces
+         CALL add_spin_orbit_energy_and_forces(qs_env, my_calc_forces)
 
          ! Check for energy correction
          IF (qs_env%harris_method) THEN

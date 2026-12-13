@@ -17,6 +17,7 @@
 MODULE machine
    USE ISO_C_BINDING, ONLY: C_CHAR, &
                             C_INT, &
+                            C_INT64_T, &
                             C_SIZE_T, &
                             C_PTR, &
                             C_NULL_CHAR, &
@@ -96,8 +97,9 @@ MODULE machine
       END FUNCTION m_cpuid_static
 
       ! **********************************************************************************************
-      !> \brief Trace OpenMP constructs if ennvironment variable CP2K_OMP_TRACE=1.
-      !> \return Number of OpenMP issues encountered (negative if OMPT disabled).
+      !> \brief Check OpenMP constructs if environment variable CP2K_OMP_TRACE is set
+      !>        (see base/openmp_trace.c for the levels).
+      !> \return Number of OpenMP errors encountered (negative if OMPT disabled).
       !> \par History
       !>      11.2024 created [Hans Pabst]
       ! **********************************************************************************************
@@ -188,7 +190,7 @@ CONTAINS
 !>      09.2024 update+arm [Hans Pabst]
 ! **************************************************************************************************
    PURE FUNCTION m_cpuid()
-      INTEGER :: m_cpuid
+      INTEGER                                            :: m_cpuid
 #if !defined(__LIBXS)
       m_cpuid = m_cpuid_static()
 #else
@@ -234,7 +236,7 @@ CONTAINS
 ! **************************************************************************************************
    PURE FUNCTION m_cpuid_name(cpuid)
       INTEGER, INTENT(IN), OPTIONAL                      :: cpuid
-      CHARACTER(len=default_string_length)               :: m_cpuid_name
+      CHARACTER(LEN=default_string_length)               :: m_cpuid_name
 
       INTEGER                                            :: isa
 
@@ -329,7 +331,7 @@ CONTAINS
 !>      09.2013 created [Joost VandeVondele, Ole Schuett]
 ! **************************************************************************************************
    FUNCTION m_energy() RESULT(wt)
-      REAL(KIND=dp)                            :: wt
+      REAL(KIND=dp)                                      :: wt
 
 #if defined(__CRAY_PM_ENERGY)
       wt = read_energy("/sys/cray/pm_counters/energy")
@@ -381,10 +383,10 @@ CONTAINS
 !>      08.2025 modified [Matthias Krack]
 ! **************************************************************************************************
    SUBROUTINE m_timestamp(timestamp)
-      CHARACTER(len=timestamp_length), INTENT(OUT)       :: timestamp
+      CHARACTER(LEN=timestamp_length), INTENT(OUT)       :: timestamp
 
-      CHARACTER(len=10)                                  :: time
-      CHARACTER(len=8)                                   :: date
+      CHARACTER(LEN=10)                                  :: time
+      CHARACTER(LEN=8)                                   :: date
 
       CALL DATE_AND_TIME(date=date, time=time)
       timestamp = date(1:4)//"-"//date(5:6)//"-"//date(7:8)//" "// &
@@ -442,7 +444,7 @@ CONTAINS
    SUBROUTINE m_memory(mem)
 
       INTEGER(KIND=int_8), OPTIONAL, INTENT(OUT)         :: mem
-      INTEGER(KIND=int_8)                      :: mem_local
+      INTEGER(KIND=int_8)                                :: mem_local
 
       ! __NO_STATM_ACCESS can be used to disable the stuff, if getpagesize
       ! lead to linking errors or /proc/self/statm can not be opened
@@ -511,12 +513,20 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE m_memory_details(MemTotal, MemFree, Buffers, Cached, Slab, SReclaimable, MemLikelyFree)
 
-      INTEGER(kind=int_8), OPTIONAL :: MemTotal, MemFree, Buffers, Cached, Slab, SReclaimable, MemLikelyFree
+      INTEGER(KIND=int_8), OPTIONAL :: MemTotal, MemFree, Buffers, Cached, Slab, SReclaimable, MemLikelyFree
 
       INTEGER, PARAMETER :: Nbuffer = 10000
       CHARACTER(LEN=Nbuffer) :: meminfo
 
       INTEGER :: i, unit_nr
+      INTEGER(KIND=C_INT64_T) :: c_free, c_likely_free, c_total
+
+      INTERFACE
+         SUBROUTINE m_memory_details_c(total, free, likely_free) BIND(C, name="m_memory_details_c")
+            IMPORT :: C_INT64_T
+            INTEGER(KIND=C_INT64_T) :: total, free, likely_free
+         END SUBROUTINE m_memory_details_c
+      END INTERFACE
 
       MemTotal = 0
       MemFree = 0
@@ -549,6 +559,14 @@ CONTAINS
       MemLikelyFree = get_field_value_in_bytes('MemAvailable:')
       IF (MemLikelyFree <= 0) MemLikelyFree = MemFree + Buffers + Cached + SReclaimable
 
+      ! no /proc/meminfo (macOS): ask the system directly, see machine_memory.c
+      IF (MemTotal <= 0) THEN
+         CALL m_memory_details_c(c_total, c_free, c_likely_free)
+         MemTotal = c_total
+         MemFree = c_free
+         MemLikelyFree = c_likely_free
+      END IF
+
    CONTAINS
 
 ! **************************************************************************************************
@@ -557,10 +575,10 @@ CONTAINS
 !> \return ...
 ! **************************************************************************************************
       INTEGER(int_8) FUNCTION get_field_value_in_bytes(field)
-      CHARACTER(LEN=*)                                   :: field
+         CHARACTER(LEN=*)                                   :: field
 
-      INTEGER                                            :: start
-      INTEGER(KIND=int_8)                                :: value
+         INTEGER                                            :: start
+         INTEGER(KIND=int_8)                                :: value
 
          get_field_value_in_bytes = 0
          start = INDEX(meminfo, field)
@@ -581,9 +599,9 @@ CONTAINS
 !> \param hname ...
 ! **************************************************************************************************
    SUBROUTINE m_hostnm(hname)
-      CHARACTER(len=*), INTENT(OUT)            :: hname
+      CHARACTER(LEN=*), INTENT(OUT)            :: hname
       INTEGER                                  :: istat, i
-      CHARACTER(len=default_path_length)       :: buf
+      CHARACTER(LEN=default_path_length)       :: buf
 
       INTERFACE
          FUNCTION gethostname(buf, buflen) BIND(C, name="gethostname") RESULT(errno)
@@ -608,10 +626,10 @@ CONTAINS
 !> \param curdir ...
 ! **************************************************************************************************
    SUBROUTINE m_getcwd(curdir)
-      CHARACTER(len=*), INTENT(OUT)            :: curdir
+      CHARACTER(LEN=*), INTENT(OUT)            :: curdir
       TYPE(C_PTR)                              :: stat
       INTEGER                                  :: i
-      CHARACTER(len=default_path_length), TARGET  :: tmp
+      CHARACTER(LEN=default_path_length), TARGET  :: tmp
 
       INTERFACE
          FUNCTION getcwd(buf, buflen) BIND(C, name="getcwd") RESULT(stat)
@@ -636,9 +654,9 @@ CONTAINS
 !> \param exe_path ...
 ! **************************************************************************************************
    SUBROUTINE m_getexe(exe_path)
-      CHARACTER(len=*), INTENT(OUT)            :: exe_path
+      CHARACTER(LEN=*), INTENT(OUT)            :: exe_path
 
-      CHARACTER(len=default_path_length), TARGET :: tmp
+      CHARACTER(LEN=default_path_length), TARGET :: tmp
       INTEGER                                  :: n
 
       INTERFACE
@@ -664,7 +682,7 @@ CONTAINS
 !> \param ierror ...
 ! **************************************************************************************************
    SUBROUTINE m_chdir(dir, ierror)
-      CHARACTER(len=*), INTENT(IN)             :: dir
+      CHARACTER(LEN=*), INTENT(IN)             :: dir
       INTEGER, INTENT(OUT)                     :: ierror
 
       INTERFACE

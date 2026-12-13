@@ -18,8 +18,8 @@ MODULE xas_tdp_integrals
    USE OMP_LIB, ONLY: omp_get_max_threads, &
                       omp_get_num_threads, &
                       omp_get_thread_num
-   USE ai_contraction_sphi, ONLY: ab_contract, &
-                                  abc_contract_xsmm
+   USE ai_contraction, ONLY: ab_contract, &
+                             abc_contract_xsmm
    USE atomic_kind_types, ONLY: atomic_kind_type
    USE basis_set_types, ONLY: get_gto_basis_set, &
                               gto_basis_set_p_type, &
@@ -98,7 +98,7 @@ MODULE xas_tdp_integrals
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'xas_tdp_integrals'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xas_tdp_integrals'
 
    PUBLIC :: create_pqX_tensor, fill_pqX_tensor, compute_ri_3c_coulomb, compute_ri_3c_exchange, &
              build_xas_tdp_3c_nl, build_xas_tdp_ovlp_nl, get_opt_3c_dist2d, &
@@ -131,15 +131,15 @@ CONTAINS
       INTEGER, DIMENSION(:), INTENT(IN)                  :: blk_size_1, blk_size_2, blk_size_3
       LOGICAL, INTENT(IN), OPTIONAL                      :: only_bc_same_center
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'create_pqX_tensor'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'create_pqX_tensor'
 
       INTEGER                                            :: A, b, group_handle, handle, i, iatom, &
                                                             ikind, jatom, katom, kkind, nblk, &
-                                                            nblk_3, nblk_per_thread, nkind
+                                                            nblk_3, nblk_per_thread, nkind, &
+                                                            npcols, nprows
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: idx1, idx2, idx3
       INTEGER, DIMENSION(3)                              :: pdims
       INTEGER, DIMENSION(:), POINTER                     :: col_dist, row_dist
-      INTEGER, DIMENSION(:, :), POINTER                  :: mat_pgrid
       LOGICAL                                            :: my_sort_bc, symmetric
       REAL(dp), DIMENSION(3)                             :: rab, rac, rbc
       TYPE(dbt_distribution_type)                        :: t_dist
@@ -148,7 +148,7 @@ CONTAINS
       TYPE(neighbor_list_iterator_p_type), &
          DIMENSION(:), POINTER                           :: ab_iter, ac_iter
 
-      NULLIFY (ab_iter, ac_iter, col_dist, row_dist, mat_pgrid)
+      NULLIFY (ab_iter, ac_iter, col_dist, row_dist)
 
       CALL timeset(routineN, handle)
 
@@ -159,12 +159,12 @@ CONTAINS
       CPASSERT(symmetric)
 
       !get 2D distribution info from matrix_dist
-      CALL dbcsr_distribution_get(matrix_dist, pgrid=mat_pgrid, group=group_handle, &
+      CALL dbcsr_distribution_get(matrix_dist, group=group_handle, nprows=nprows, npcols=npcols, &
                                   row_dist=row_dist, col_dist=col_dist)
       CALL group%set_handle(group_handle)
 
       !create the corresponding tensor proc grid and dist
-      pdims(1) = SIZE(mat_pgrid, 1); pdims(2) = SIZE(mat_pgrid, 2); pdims(3) = 1
+      pdims(1) = nprows; pdims(2) = npcols; pdims(3) = 1
       CALL dbt_pgrid_create(group, pdims, t_pgrid)
 
       nblk_3 = SIZE(blk_size_3)
@@ -283,7 +283,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: only_bc_same_center
       REAL(dp), INTENT(IN), OPTIONAL                     :: eps_screen
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'fill_pqX_tensor'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'fill_pqX_tensor'
 
       INTEGER :: egfa, egfb, egfc, handle, i, iatom, ibasis, ikind, ilist, imax, iset, jatom, &
          jkind, jset, katom, kkind, kset, m_max, max_nset, maxli, maxlj, maxlk, mepos, nbasis, &
@@ -890,7 +890,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN), OPTIONAL                      :: only_bc_same_center
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'get_opt_3c_dist2d'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_opt_3c_dist2d'
 
       INTEGER                                            :: handle, i, iatom, ikind, ip, jatom, &
                                                             jkind, kkind, mypcol, myprow, n, &
@@ -1052,7 +1052,7 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_ri_3c_exchange'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_ri_3c_exchange'
 
       INTEGER                                            :: handle, natom, nkind
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: blk_size_orb, blk_size_ri
@@ -1137,7 +1137,7 @@ CONTAINS
       TYPE(xas_tdp_env_type), POINTER                    :: xas_tdp_env
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_ri_3c_coulomb'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_ri_3c_coulomb'
 
       INTEGER                                            :: handle, natom, nkind
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: blk_size_orb, blk_size_ri

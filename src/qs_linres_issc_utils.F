@@ -88,7 +88,7 @@ MODULE qs_linres_issc_utils
    PRIVATE
    PUBLIC :: issc_env_cleanup, issc_env_init, issc_response, issc_issc, issc_print
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_linres_issc_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_linres_issc_utils'
 
 CONTAINS
 
@@ -859,8 +859,7 @@ CONTAINS
       CALL dbcsr_create(matrix=issc_env%matrix_efg(1)%matrix, &
                         name="efg (3xx-rr)/3", &
                         dist=dbcsr_dist, matrix_type=dbcsr_type_symmetric, &
-                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes, &
-                        mutable_work=.TRUE.)
+                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes)
       CALL cp_dbcsr_alloc_block_from_nbl(issc_env%matrix_efg(1)%matrix, sab_orb)
 
       ALLOCATE (issc_env%matrix_efg(2)%matrix, &
@@ -890,8 +889,7 @@ CONTAINS
       CALL dbcsr_create(matrix=issc_env%matrix_pso(1)%matrix, &
                         name="pso x", &
                         dist=dbcsr_dist, matrix_type=dbcsr_type_antisymmetric, &
-                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes, &
-                        mutable_work=.TRUE.)
+                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes)
       CALL cp_dbcsr_alloc_block_from_nbl(issc_env%matrix_pso(1)%matrix, sab_orb)
 
       ALLOCATE (issc_env%matrix_pso(2)%matrix, issc_env%matrix_pso(3)%matrix)

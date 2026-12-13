@@ -270,7 +270,7 @@ MODULE tblite_interface
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'tblite_interface'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'tblite_interface'
 
    INTEGER, PARAMETER                                 :: dip_n = 3
    INTEGER, PARAMETER                                 :: quad_n = 6
@@ -638,8 +638,8 @@ CONTAINS
       TYPE(tblite_type), POINTER                         :: tb
 
       CLASS(container_type), ALLOCATABLE                 :: cont
-      TYPE(spin_polarization), ALLOCATABLE               :: spin
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: wll
+      TYPE(spin_polarization), ALLOCATABLE               :: spin
 
       ALLOCATE (spin)
       CALL tb_get_spin_constants(tb, wll)
@@ -924,8 +924,10 @@ CONTAINS
 
 #if defined(__TBLITE)
 
-      TYPE(container_cache)                              :: hcache, incache, rcache
-#if !defined(__TBLITE_GXTB)
+      TYPE(container_cache)                              :: hcache, rcache
+#if defined(__TBLITE_GXTB)
+      TYPE(container_cache)                              :: incache
+#else
       TYPE(error_type), ALLOCATABLE                      :: error
       TYPE(work_partition)                               :: partition
 #endif
@@ -1067,7 +1069,7 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: scf_section
       REAL(KIND=dp)                                      :: xtb_inter, energy_without_increment
 #if !defined(__TBLITE_GXTB)
-      REAL(KIND=dp), DIMENSION(6) :: contributions
+      REAL(KIND=dp), DIMENSION(6)                        :: contributions
 #endif
       NULLIFY (scf_section, logger)
 
@@ -1106,6 +1108,7 @@ CONTAINS
       iounit = cp_print_key_unit_nr(logger, scf_section, "PRINT%DETAILED_ENERGY", &
                                     extension=".scfLog")
       IF (iounit > 0) THEN
+#if defined(__TBLITE_GXTB)
          ! Form the geometry-dependent sum before adding the constant atomic
          ! core increment. Subtracting it from energy%total would already have
          ! lost precision needed by small-step force and stress differences.
@@ -1113,8 +1116,10 @@ CONTAINS
                                     + energy%dispersion_sc + energy%xtb_xb_inter + SUM(tb%e_int) &
                                     + SUM(tb%e_exchange) + SUM(tb%e_spin) &
                                     + energy%kTS + energy%efield + energy%qmmm_el
-#if defined(__TBLITE_GXTB)
          energy_without_increment = energy_without_increment + tb%e_acp_kp
+#else
+         ! Upstream tblite has no core increment. Use the globally reduced energy.
+         energy_without_increment = energy%total
 #endif
          WRITE (UNIT=iounit, FMT="(/,(T9,A,T60,ES26.17))") &
             "Atomic core increment [hartree]:               ", SUM(tb%e_inc), &
@@ -1166,9 +1171,9 @@ CONTAINS
 
       TYPE(tblite_type), POINTER                         :: tb
       TYPE(gto_basis_set_type), POINTER                  :: gto_basis_set
-      CHARACTER(len=2), INTENT(IN)                       :: element_symbol
+      CHARACTER(LEN=2), INTENT(IN)                       :: element_symbol
       TYPE(xtb_atom_type), POINTER                       :: param
-      INTEGER, DIMENSION(5), INTENT(out)                 :: occ
+      INTEGER, DIMENSION(5), INTENT(OUT)                 :: occ
 
 #if defined(__TBLITE)
 
@@ -1787,7 +1792,7 @@ CONTAINS
             my_kpgrp = ik >= kp_range(1) .AND. ik <= kp_range(2)
             IF (my_kpgrp) THEN
                ikk = ik - kp_range(1) + 1
-               kp => kpoints%kp_env(ikk)%kpoint_env
+               kp => kpoints%kp_env(ikk)
             ELSE
                NULLIFY (kp)
             END IF
@@ -1876,7 +1881,7 @@ CONTAINS
       density_local = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
 
       DO ik_local = 1, nlocal
-         kp => kpoints%kp_env(ik_local)%kpoint_env
+         kp => kpoints%kp_env(ik_local)
          CPASSERT(ASSOCIATED(kp))
          CPASSERT(kp%nkpoint == kp_range(1) + ik_local - 1)
          DO ispin = 1, nspin
@@ -4229,7 +4234,7 @@ CONTAINS
 
       DO ik = kp_range(1), kp_range(2)
          ikk = ik - kp_range(1) + 1
-         kp => kpoints%kp_env(ikk)%kpoint_env
+         kp => kpoints%kp_env(ikk)
          CPASSERT(ASSOCIATED(kp))
          DO ispin = 1, nspin
             hermitian_error = MAXVAL(ABS(mixed_density(:, :, ispin, ik) - &
@@ -8793,7 +8798,7 @@ CONTAINS
       ! provider reverse sweep, so it does not add to the unavoidable full-mesh API peak.
       ALLOCATE (pmat_ext(kplocal, nc, nspin))
       DO ikk = 1, kplocal
-         kp => kpoints%kp_env(ikk)%kpoint_env
+         kp => kpoints%kp_env(ikk)
          CPASSERT(ASSOCIATED(kp))
          CPASSERT(SIZE(kp%pmat, 1) >= nc .AND. SIZE(kp%pmat, 2) >= nspin)
          DO ispin = 1, nspin
@@ -9136,7 +9141,7 @@ CONTAINS
       ! Convert only the irreducible response to CP2K's force-safe full matrices.
       ALLOCATE (pmat_ext(kplocal, nc, nspin))
       DO ikk = 1, kplocal
-         kp => kpoints%kp_env(ikk)%kpoint_env
+         kp => kpoints%kp_env(ikk)
          CPASSERT(ASSOCIATED(kp))
          CPASSERT(SIZE(kp%pmat, 1) >= nc .AND. SIZE(kp%pmat, 2) >= nspin)
          DO ispin = 1, nspin
@@ -10182,7 +10187,7 @@ CONTAINS
 
       ALLOCATE (pmat_ext(kplocal, nc, nspin))
       DO ikk = 1, kplocal
-         kp => kpoints%kp_env(ikk)%kpoint_env
+         kp => kpoints%kp_env(ikk)
          CPASSERT(ASSOCIATED(kp))
          DO ispin = 1, nspin
             DO ic = 1, nc
@@ -10820,7 +10825,8 @@ CONTAINS
       INTEGER, DIMENSION(3)                              :: cell
       REAL(KIND=dp)                                      :: hij, shpoly
       REAL(KIND=dp), DIMENSION(2)                        :: condnum
-      REAL(KIND=dp), DIMENSION(3)                        :: native_h0_overlap_force, native_radial_force, raw_rij, rij
+      REAL(KIND=dp), DIMENSION(3)                        :: native_h0_overlap_force, &
+                                                            native_radial_force, raw_rij, rij
       REAL(KIND=dp), DIMENSION(3)                        :: pulay_force
       REAL(KIND=dp), DIMENSION(3, 3)                     :: native_radial_dot, pulay_virial
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of
@@ -10841,16 +10847,18 @@ CONTAINS
       TYPE(hamiltonian_image_type)                       :: h0_images
 #endif
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: native_cn_deriv_sum, local_cn_deriv
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: native_radial_force_sum, local_radial_force
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: native_radial_force_sum, &
+                                                            local_radial_force
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: oint, sint, hint
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :)  :: radial_hint
       INTEGER, DIMENSION(:), POINTER                     :: la_max, la_min, lb_max, lb_min
       INTEGER, DIMENSION(:), POINTER                     :: npgfa, npgfb, nsgfa, nsgfb
       INTEGER, DIMENSION(:, :), POINTER                  :: first_sgfa, first_sgfb
       REAL(KIND=dp), DIMENSION(:), POINTER               :: set_radius_a, set_radius_b
-      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rpgfa, rpgfb, zeta, zetb, scon_a, scon_b
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rpgfa, rpgfb, zeta, zetb, scon_a, &
+                                                            scon_b
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: fblock, pblock, sblock, wblock
-      TYPE(block_p_type), DIMENSION(3, 3)                 :: radial_blocks
+      TYPE(block_p_type), DIMENSION(3, 3)                :: radial_blocks
 !$    INTEGER                                            :: hash, hash1, lock_num
 !$    INTEGER(KIND=int_8)                                :: iatom8
 !$    INTEGER(kind=omp_lock_kind), ALLOCATABLE, DIMENSION(:) :: locks
@@ -11532,7 +11540,9 @@ CONTAINS
          END IF
       END IF
 
+#if defined(__TBLITE_GXTB)
 900   CONTINUE
+#endif
       DO img = 1, nimg
          DO i = 1, SIZE(matrix_s, 1)
             CALL dbcsr_finalize(matrix_s(i, img)%matrix)
@@ -11587,11 +11597,11 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE tb_update_charges(qs_env, dft_control, tb, calculate_forces, use_rho)
 
-      TYPE(qs_environment_type), POINTER                                 :: qs_env
-      TYPE(dft_control_type), POINTER                                    :: dft_control
-      TYPE(tblite_type), POINTER                                         :: tb
-      LOGICAL, INTENT(IN)                                                :: calculate_forces
-      LOGICAL, INTENT(IN)                                                :: use_rho
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(tblite_type), POINTER                         :: tb
+      LOGICAL, INTENT(IN)                                :: calculate_forces
+      LOGICAL, INTENT(IN)                                :: use_rho
 
 #if defined(__TBLITE)
 
@@ -11937,6 +11947,14 @@ CONTAINS
          CALL tb%calc%interactions%get_energy(tb%mol, tb%icache, tb%wfn, tb%e_int)
       END IF
 
+      ! Only partitioned containers need an MPI reduction before building the Hamiltonian.
+      IF (.NOT. tblite_provider_replicated) THEN
+         CALL para_env%sum(tb%pot%vat)
+         CALL para_env%sum(tb%pot%vsh)
+         CALL para_env%sum(tb%pot%vdp)
+         CALL para_env%sum(tb%pot%vqp)
+      END IF
+
 #if defined(__TBLITE_GXTB)
       IF (dft_control%qs_control%xtb_control%tblite_method == gxtb) THEN
          tb%e_exchange = 0.0_dp
@@ -11984,21 +12002,21 @@ CONTAINS
             tb%grad = 0.0_dp
             CALL tb%calc%coulomb%get_gradient(tb%mol, tb%cache, tb%wfn, tb%grad, tb%sigma)
             CALL tb_dump_sigma_component("after_coulomb", tb%sigma, para_env)
-            CALL tb_grad2force(qs_env, tb, para_env, 3, replicated=.TRUE.)
+            CALL tb_grad2force(qs_env, tb, para_env, 3, replicated=tblite_provider_replicated)
          END IF
 
          IF (ALLOCATED(tb%calc%dispersion) .AND. .NOT. skip_scf_dispersion) THEN
             tb%grad = 0.0_dp
             CALL tb%calc%dispersion%get_gradient(tb%mol, tb%dcache, tb%wfn, tb%grad, tb%sigma)
             CALL tb_dump_sigma_component("after_dispersion_scf", tb%sigma, para_env)
-            CALL tb_grad2force(qs_env, tb, para_env, 2, replicated=.TRUE.)
+            CALL tb_grad2force(qs_env, tb, para_env, 2, replicated=tblite_provider_replicated)
          END IF
 
          IF (ALLOCATED(tb%calc%interactions)) THEN
             tb%grad = 0.0_dp
             CALL tb%calc%interactions%get_gradient(tb%mol, tb%icache, tb%wfn, tb%grad, tb%sigma)
             CALL tb_dump_sigma_component("after_interactions_scf", tb%sigma, para_env)
-            CALL tb_grad2force(qs_env, tb, para_env, 3, replicated=.TRUE.)
+            CALL tb_grad2force(qs_env, tb, para_env, 3, replicated=tblite_provider_replicated)
          END IF
 #if defined(__TBLITE_GXTB)
          IF (dft_control%qs_control%xtb_control%tblite_method == gxtb .AND. &
@@ -12145,64 +12163,6 @@ CONTAINS
       END IF
 
    END SUBROUTINE tb_mix_population
-
-! **************************************************************************************************
-!> \brief Evaluate SCC potentials, energies and optional gradients for the current tblite state.
-!> \param qs_env ...
-!> \param tb ...
-!> \param para_env ...
-!> \param calculate_forces ...
-! **************************************************************************************************
-   SUBROUTINE tb_update_scf_potential(qs_env, tb, para_env, calculate_forces)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(tblite_type), POINTER                         :: tb
-      TYPE(mp_para_env_type), POINTER                    :: para_env
-      LOGICAL, INTENT(IN)                                :: calculate_forces
-
-      CALL tb%pot%reset
-      tb%e_es = 0.0_dp
-      tb%e_scd = 0.0_dp
-      tb%e_int = 0.0_dp
-      IF (ALLOCATED(tb%calc%coulomb)) THEN
-         CALL tb%calc%coulomb%get_potential(tb%mol, tb%cache, tb%wfn, tb%pot)
-         CALL tb%calc%coulomb%get_energy(tb%mol, tb%cache, tb%wfn, tb%e_es)
-      END IF
-      IF (ALLOCATED(tb%calc%dispersion)) THEN
-         CALL tb%calc%dispersion%get_potential(tb%mol, tb%dcache, tb%wfn, tb%pot)
-         CALL tb%calc%dispersion%get_energy(tb%mol, tb%dcache, tb%wfn, tb%e_scd)
-      END IF
-      IF (ALLOCATED(tb%calc%interactions)) THEN
-         CALL tb%calc%interactions%get_potential(tb%mol, tb%icache, tb%wfn, tb%pot)
-         CALL tb%calc%interactions%get_energy(tb%mol, tb%icache, tb%wfn, tb%e_int)
-      END IF
-
-      ! The Hamiltonian needs the complete potential in every spin channel.
-      IF (.NOT. tblite_provider_replicated) CALL para_env%sum(tb%pot%vat)
-      IF (.NOT. tblite_provider_replicated) CALL para_env%sum(tb%pot%vsh)
-      IF (.NOT. tblite_provider_replicated) CALL para_env%sum(tb%pot%vdp)
-      IF (.NOT. tblite_provider_replicated) CALL para_env%sum(tb%pot%vqp)
-
-      IF (calculate_forces) THEN
-         IF (ALLOCATED(tb%calc%coulomb)) THEN
-            tb%grad = 0.0_dp
-            CALL tb%calc%coulomb%get_gradient(tb%mol, tb%cache, tb%wfn, tb%grad, tb%sigma)
-            CALL tb_grad2force(qs_env, tb, para_env, 3, replicated=tblite_provider_replicated)
-         END IF
-
-         IF (ALLOCATED(tb%calc%dispersion)) THEN
-            tb%grad = 0.0_dp
-            CALL tb%calc%dispersion%get_gradient(tb%mol, tb%dcache, tb%wfn, tb%grad, tb%sigma)
-            CALL tb_grad2force(qs_env, tb, para_env, 2, replicated=tblite_provider_replicated)
-         END IF
-
-         IF (ALLOCATED(tb%calc%interactions)) THEN
-            tb%grad = 0.0_dp
-            CALL tb%calc%interactions%get_gradient(tb%mol, tb%icache, tb%wfn, tb%grad, tb%sigma)
-            CALL tb_grad2force(qs_env, tb, para_env, 3, replicated=tblite_provider_replicated)
-         END IF
-      END IF
-
-   END SUBROUTINE tb_update_scf_potential
 #endif
 
 ! **************************************************************************************************
@@ -12232,12 +12192,12 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: vat
       REAL(KIND=dp), DIMENSION(:, :, :), ALLOCATABLE     :: vsh, vmp
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
-      TYPE(dbcsr_iterator_type)                         :: iter
+      TYPE(dbcsr_iterator_type)                          :: iter
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s, ks_matrix
-      TYPE(kpoint_type), POINTER                        :: kpoints
+      TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(neighbor_list_set_p_type), DIMENSION(:), POINTER :: n_list
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
-      TYPE(xtb_atom_type), POINTER                      :: xtb_atom
+      TYPE(xtb_atom_type), POINTER                       :: xtb_atom
 !$    INTEGER                                           :: hash, lock_num
 !$    INTEGER(KIND=int_8)                               :: pair_index
 !$    INTEGER(KIND=omp_lock_kind), DIMENSION(:), ALLOCATABLE :: locks
@@ -12418,18 +12378,18 @@ CONTAINS
       INTEGER, DIMENSION(3)                              :: cell
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
       REAL(KIND=dp)                                      :: r2
-      REAL(KIND=dp), DIMENSION(3)                         :: rij
-      REAL(KIND=dp), DIMENSION(:), ALLOCATABLE             :: stmp
-      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE          :: dtmp, qtmp, dtmpj, qtmpj
-      REAL(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE    :: pair_multipole
-      TYPE(block_p_type), DIMENSION(dip_n + quad_n)        :: bra, ket
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER        :: matrix_s
+      REAL(KIND=dp), DIMENSION(3)                        :: rij
+      REAL(KIND=dp), DIMENSION(:), ALLOCATABLE           :: stmp
+      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: dtmp, qtmp, dtmpj, qtmpj
+      REAL(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE  :: pair_multipole
+      TYPE(block_p_type), DIMENSION(dip_n + quad_n)      :: bra, ket
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(gto_basis_set_type), POINTER                  :: basis_set_a, basis_set_b
-      TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER   :: basis_set_list
+      TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set_list
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(neighbor_list_set_p_type), DIMENSION(:), POINTER :: sab_orb, sab_kp
-      TYPE(qs_kind_type), DIMENSION(:), POINTER           :: qs_kind_set
+      TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 !$    INTEGER                                           :: hash, lock_num
 !$    INTEGER(KIND=int_8)                                :: pair_index
 !$    INTEGER(KIND=omp_lock_kind), DIMENSION(:), ALLOCATABLE :: locks
@@ -13210,7 +13170,7 @@ CONTAINS
       INTEGER                                            :: ityp
       LOGICAL, INTENT(IN)                                :: replicated
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'tb_grad2force'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'tb_grad2force'
 
       INTEGER                                            :: atoma, handle, iatom, ikind, natom
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of
@@ -13319,8 +13279,8 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3, 3)                     :: hsigma
       REAL(KIND=dp), DIMENSION(dip_n)                    :: idip, jdip, idip_mag, jdip_mag
       REAL(KIND=dp), DIMENSION(quad_n)                   :: iquad, jquad, iquad_mag, jquad_mag
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)            :: t_ov
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)         :: local_grad
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: t_ov
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: local_grad
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: t_dip, t_quad, t_d_ov
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: t_i_dip, t_i_quad, t_j_dip, t_j_quad
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :, :) :: scc_strain_hint
@@ -13330,7 +13290,7 @@ CONTAINS
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_dh_scc, matrix_p
       TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set_list
-      TYPE(gto_basis_set_type), POINTER            :: basis_set_a, basis_set_b
+      TYPE(gto_basis_set_type), POINTER                  :: basis_set_a, basis_set_b
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &

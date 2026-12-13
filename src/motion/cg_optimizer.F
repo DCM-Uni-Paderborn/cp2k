@@ -41,7 +41,7 @@ MODULE cg_optimizer
    PRIVATE
 
    PUBLIC :: geoopt_cg
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cg_optimizer'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cg_optimizer'
 
 CONTAINS
 
@@ -69,7 +69,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), POINTER               :: x0
       LOGICAL, INTENT(OUT), OPTIONAL                     :: do_update
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'geoopt_cg'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'geoopt_cg'
 
       INTEGER                                            :: handle, output_unit
       LOGICAL                                            :: my_do_update
@@ -117,7 +117,7 @@ CONTAINS
       TYPE(gopt_f_type), POINTER                         :: gopt_env
       LOGICAL, INTENT(OUT), OPTIONAL                     :: do_update
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'cp_cg_main'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'cp_cg_main'
 
       CHARACTER(LEN=5)                                   :: wildcard
       INTEGER                                            :: handle, iter_nr, its, max_steep_steps, &
@@ -145,7 +145,9 @@ CONTAINS
       max_steep_steps = gopt_param%max_steep_steps
       Fletcher_Reeves = gopt_param%Fletcher_Reeves
       ! Dimer evaluations update the rotational state, so retain their original timing.
-      evaluate_before_io = gopt_env%type_id /= default_ts_method_id
+      ! For solid-state translation, the curvature check needs the accepted geometry.
+      evaluate_before_io = gopt_env%type_id /= default_ts_method_id .OR. &
+                           (gopt_env%solid_state_dimer .AND. .NOT. gopt_env%dimer_rotation)
       res_lim = gopt_param%restart_limit
       ALLOCATE (g(SIZE(x0)))
       ALLOCATE (h(SIZE(x0)))

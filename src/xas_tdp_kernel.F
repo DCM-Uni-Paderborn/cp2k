@@ -50,7 +50,7 @@ MODULE xas_tdp_kernel
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'xas_tdp_kernel'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xas_tdp_kernel'
 
    PUBLIC :: kernel_coulomb_xc, kernel_exchange, contract2_AO_to_doMO, &
              reserve_contraction_blocks, ri_all_blocks_mm
@@ -86,7 +86,7 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'kernel_coulomb_xc'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'kernel_coulomb_xc'
 
       INTEGER                                            :: batch_size, bo(2), handle, i, ibatch, &
                                                             iex, lb, natom, nbatch, ndo_mo, &
@@ -600,7 +600,7 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'kernel_exchange'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'kernel_exchange'
 
       INTEGER                                            :: handle
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: blk_size
@@ -669,12 +669,10 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      INTEGER                                            :: group, iblk, iso, jblk, jso, nblk, &
-                                                            ndo_mo, ndo_so, nsgfa, nsgfp, ri_atom, &
-                                                            source
+      INTEGER                                            :: iblk, iso, jblk, jso, nblk, ndo_mo, &
+                                                            ndo_so, nsgfa, nsgfp, ri_atom, source
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_dist, col_dist_work, row_dist, &
                                                             row_dist_work
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       LOGICAL                                            :: do_roks, do_uks, found
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: coeffs, ri_coeffs
       REAL(dp), DIMENSION(:, :), POINTER                 :: aIQ, pblock, PQ
@@ -684,7 +682,7 @@ CONTAINS
       TYPE(dbcsr_type)                                   :: abIJ, mats_desymm, work_mat
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
-      NULLIFY (para_env, matrix_s, pblock, aIQ, row_dist, col_dist, row_dist_work, col_dist_work, pgrid)
+      NULLIFY (para_env, matrix_s, pblock, aIQ, row_dist, col_dist, row_dist_work, col_dist_work)
 
       ! We want to compute (ab|I_sigma J_tau) = (ab|P) * (P|Q)^-1 * (Q|I_sigma J_tau)
       ! Already have (cJ_tau|P)  stored in contr1_int. Need to further contract the
@@ -715,8 +713,7 @@ CONTAINS
       CALL dbcsr_release(mats_desymm)
 
       ! Create a work distribution based on opt_dbcsr_dist, but for full size matrices
-      CALL dbcsr_distribution_get(opt_dbcsr_dist, row_dist=row_dist, col_dist=col_dist, group=group, &
-                                  pgrid=pgrid)
+      CALL dbcsr_distribution_get(opt_dbcsr_dist, row_dist=row_dist, col_dist=col_dist)
 
       ALLOCATE (row_dist_work(ndo_so*nblk))
       ALLOCATE (col_dist_work(ndo_so*nblk))
@@ -725,8 +722,8 @@ CONTAINS
          col_dist_work((iso - 1)*nblk + 1:iso*nblk) = col_dist(:)
       END DO
 
-      CALL dbcsr_distribution_new(work_dbcsr_dist, group=group, pgrid=pgrid, row_dist=row_dist_work, &
-                                  col_dist=col_dist_work)
+      CALL dbcsr_distribution_new(work_dbcsr_dist, template=opt_dbcsr_dist, &
+                                  row_dist=row_dist_work, col_dist=col_dist_work)
 
       CALL dbcsr_create(work_mat, name="WORK", matrix_type=dbcsr_type_no_symmetry, dist=work_dbcsr_dist, &
                         row_blk_size=blk_size, col_blk_size=blk_size)
@@ -972,13 +969,13 @@ CONTAINS
    SUBROUTINE contract2_AO_to_doMO(contr_int, op_type, donor_state, xas_tdp_env, xas_tdp_control, qs_env)
 
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: contr_int
-      CHARACTER(len=*), INTENT(IN)                       :: op_type
+      CHARACTER(LEN=*), INTENT(IN)                       :: op_type
       TYPE(donor_state_type), POINTER                    :: donor_state
       TYPE(xas_tdp_env_type), POINTER                    :: xas_tdp_env
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'contract2_AO_to_doMO'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'contract2_AO_to_doMO'
 
       INTEGER                                            :: handle, i, imo, ispin, katom, kkind, &
                                                             natom, ndo_mo, ndo_so, nkind, nspins
@@ -1097,7 +1094,7 @@ CONTAINS
       TYPE(dbcsr_type)                                   :: mat_abIJ
       INTEGER, INTENT(IN)                                :: atom_k
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'contract3_RI_to_doMOs'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'contract3_RI_to_doMOs'
 
       INTEGER                                            :: handle, i, iatom, ind(3), j, jatom, katom
       LOGICAL                                            :: found, t_found

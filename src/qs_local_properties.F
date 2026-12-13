@@ -60,7 +60,7 @@ MODULE qs_local_properties
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_local_properties'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_local_properties'
 
    PUBLIC :: qs_local_energy, qs_local_stress
 
@@ -214,8 +214,7 @@ CONTAINS
       CALL calculate_ptrace(matrix_ks, rho_ao_kp, eband, nspins, .TRUE.)
 
       ! get full density
-      CALL pw_copy(band_density, energy_density)
-      CALL pw_axpy(hartree_density, energy_density)
+      CALL pw_axpy(energy_density, band_density, hartree_density)
       CALL pw_axpy(xc_density, energy_density)
 
       IF (iounit > 0) THEN

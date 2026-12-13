@@ -26,7 +26,7 @@ MODULE qs_diis_types
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_diis_types'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_diis_types'
 
    PUBLIC :: qs_diis_buffer_type
    PUBLIC :: qs_diis_b_release
@@ -73,6 +73,7 @@ MODULE qs_diis_types
 !> \author Augustin Bussy
 ! **************************************************************************************************
    TYPE qs_diis_buffer_type_kp
+      LOGICAL :: extrapolated = .FALSE.
       INTEGER                                          :: nbuffer = -1
       INTEGER                                          :: ncall = -1
       TYPE(cp_cfm_type), DIMENSION(:), POINTER         :: smat => NULL()

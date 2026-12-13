@@ -23,7 +23,7 @@ PROGRAM tblite_bvk_plan_unittest
    USE tblite_xtb_calculator, ONLY: xtb_calculator
    USE tblite_xtb_gxtb, ONLY: new_gxtb_calculator
 #if defined(__TBLITE_GXTB_TRANSFORM)
-   USE fft_lib, ONLY: fft_supports_arbitrary_lengths
+   USE fft_api, ONLY: FFT_LIBRARY_BACKEND_DEFAULT, FFT_LIBRARY_FFTW_MODE_ESTIMATE
    USE fft_tools, ONLY: init_fft, finalize_fft
    USE mathconstants, ONLY: gaussi, twopi
    USE message_passing, ONLY: mp_comm_type, mp_world_init, mp_world_finalize
@@ -51,17 +51,13 @@ PROGRAM tblite_bvk_plan_unittest
    COMPLEX(KIND=dp), ALLOCATABLE :: density(:, :, :, :), overlap(:, :, :), &
                                     fock(:, :, :, :), oracle_fock(:, :, :, :), first_fock(:, :, :, :)
 #if defined(__TBLITE_GXTB_TRANSFORM)
-   CHARACTER(LEN=16) :: backend, fft_argument
+   INTEGER :: fft_status
    TYPE(mp_comm_type) :: mp_comm
 
    CALL mp_world_init(mp_comm)
-   backend = 'FFTSG'
-   IF (COMMAND_ARGUMENT_COUNT() > 0) THEN
-      CALL GET_COMMAND_ARGUMENT(1, fft_argument)
-      ! The regtest driver passes the source directory as the first argument.
-      IF (fft_argument == 'FFTSG' .OR. fft_argument == 'FFTW3') backend = fft_argument
-   END IF
-   CALL init_fft(TRIM(backend), alltoall=.FALSE., pool_limit=4, wisdom_file='', plan_style=1)
+   CALL init_fft(FFT_LIBRARY_BACKEND_DEFAULT, alltoall=.FALSE., pool_limit=4, &
+                 wisdom_file="", plan_style=FFT_LIBRARY_FFTW_MODE_ESTIMATE, status=fft_status)
+   CALL check(fft_status == 0, 'FFT initialization')
    CALL check_transforms()
 #endif
 
@@ -230,7 +226,7 @@ PROGRAM tblite_bvk_plan_unittest
    WRITE (*, '(A)') 'CP2K BVK PLAN: exact-key invalidation, live charge and independent dense-oracle checks passed'
 #if defined(__TBLITE_GXTB_TRANSFORM)
    CALL invalidate_bvk_plan(plan)
-   CALL finalize_fft(mp_comm, '')
+   CALL finalize_fft('')
    CALL mp_world_finalize()
 #endif
 
@@ -390,11 +386,7 @@ CONTAINS
          CALL fast%apply(fx, fy, exchange_r_to_k)
          CALL check(MAXVAL(ABS(x - fy)) < 1.0E-12_dp, 'complex round trip')
          CALL exchange_transform_counts(fast, nf, nd)
-         IF (trial == 4 .AND. .NOT. fft_supports_arbitrary_lengths()) THEN
-            CALL check(nf == old_nf .AND. nd == old_nd + 2, 'unsupported prime length uses direct fallback')
-         ELSE
-            CALL check(nf == old_nf + 2 .AND. nd == old_nd, 'backend actually executed FFTs')
-         END IF
+         CALL check(nf == old_nf + 2 .AND. nd == old_nd, 'backend actually executed FFTs')
 
          ! Nonuniform weights test the general adjoints, not a production BvK quadrature.
          DO k = 1, count

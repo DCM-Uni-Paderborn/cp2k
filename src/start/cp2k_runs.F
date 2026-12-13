@@ -65,6 +65,7 @@ MODULE cp2k_runs
                                               init_farming_env,&
                                               job_finished,&
                                               job_running
+   USE fft_api,                         ONLY: fft_print_timing_report
    USE force_env_methods,               ONLY: force_env_calc_energy_force
    USE force_env_types,                 ONLY: force_env_get,&
                                               force_env_type
@@ -80,7 +81,7 @@ MODULE cp2k_runs
         do_sirius, do_swarm, do_tamc, do_test, do_tree_mc, do_tree_mc_ana, driver_run, ehrenfest, &
         energy_force_run, energy_run, geo_opt_run, history_guess, linear_response_run, mimic_run, &
         mol_dyn_run, mon_car_run, mtlr_run, negf_run, none_run, pint_run, real_time_propagation, &
-        rtp_method_bse, rtp_method_bse_linearized, tree_mc_run, vib_anal
+        rtp_method_bse, rtp_method_bse_linearized, rtp_method_sbe, tree_mc_run, vib_anal
    USE input_cp2k,                      ONLY: create_cp2k_root_section
    USE input_cp2k_check,                ONLY: check_cp2k_input
    USE input_cp2k_global,               ONLY: create_global_section
@@ -126,6 +127,7 @@ MODULE cp2k_runs
    USE rt_bse,                          ONLY: run_propagation_bse
    USE rt_bse_linearized,               ONLY: run_propagation_linearized_bse
    USE rt_propagation,                  ONLY: rt_prop_setup
+   USE sbe,                             ONLY: run_propagation_sbe
    USE swarm,                           ONLY: run_swarm
    USE tamc_run,                        ONLY: qs_tamc
    USE tmc_setup,                       ONLY: do_analyze_files,&
@@ -139,7 +141,7 @@ MODULE cp2k_runs
 
    PUBLIC :: write_xml_file, run_input
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cp2k_runs'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp2k_runs'
 
 CONTAINS
 
@@ -170,24 +172,23 @@ CONTAINS
       TYPE(section_type), POINTER                        :: input_declaration
       CHARACTER(LEN=*), INTENT(IN)                       :: input_file_name
       INTEGER, INTENT(IN)                                :: output_unit
-
-      CLASS(mp_comm_type)                                 :: mpi_comm
-      CHARACTER(len=default_path_length), &
+      CLASS(mp_comm_type)                                :: mpi_comm
+      CHARACTER(LEN=default_path_length), &
          DIMENSION(:, :), INTENT(IN)                     :: initial_variables
 
-      INTEGER                                            :: f_env_handle, grid_backend, ierr, &
-                                                            iter_level, method_name_id, &
+      INTEGER                                            :: f_env_handle, grid_backend, grid_dump, &
+                                                            ierr, iter_level, method_name_id, &
                                                             new_env_id, prog_name_id, run_type_id
       INTEGER(KIND=int_8)                                :: m_memory_max_mpi
-      LOGICAL                                            :: echo_input, grid_apply_cutoff, &
-                                                            grid_validate, has_excited_states, &
-                                                            has_properties, I_was_ionode
+      LOGICAL                                            :: echo_input, grid_validate, &
+                                                            has_excited_states, has_properties, &
+                                                            I_was_ionode
       TYPE(cp_logger_type), POINTER                      :: logger, sublogger
-      TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(f_env_type), POINTER                          :: f_env
       TYPE(force_env_type), POINTER                      :: force_env
       TYPE(global_environment_type), POINTER             :: globenv
+      TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(section_vals_type), POINTER                   :: glob_section, input_file, root_section, &
                                                             section
 
@@ -249,11 +250,11 @@ CONTAINS
       ! Configure the grid library.
       CALL section_vals_val_get(root_section, "GLOBAL%GRID%BACKEND", i_val=grid_backend)
       CALL section_vals_val_get(root_section, "GLOBAL%GRID%VALIDATE", l_val=grid_validate)
-      CALL section_vals_val_get(root_section, "GLOBAL%GRID%APPLY_CUTOFF", l_val=grid_apply_cutoff)
+      CALL section_vals_val_get(root_section, "GLOBAL%GRID%DUMP_TASK_LISTS", i_val=grid_dump)
 
       CALL grid_library_set_config(backend=grid_backend, &
                                    validate=grid_validate, &
-                                   apply_cutoff=grid_apply_cutoff)
+                                   dump=grid_dump)
 
       SELECT CASE (prog_name_id)
       CASE (do_atom)
@@ -373,6 +374,9 @@ CONTAINS
          CASE (rtp_method_bse)
             ! Run the TD-BSE method
             CALL run_propagation_bse(force_env)
+         CASE (rtp_method_sbe)
+            ! Run the SBE method
+            CALL run_propagation_sbe(force_env)
          CASE default
             ! Run the TDDFT method
             CALL rt_prop_setup(force_env)
@@ -425,6 +429,7 @@ CONTAINS
       CALL dbm_library_print_stats(mpi_comm=mpi_comm, output_unit=output_unit)
       CALL dbt_library_print_stats(mpi_comm=mpi_comm, output_unit=output_unit)
       CALL grid_library_print_stats(mpi_comm=mpi_comm, output_unit=output_unit)
+      CALL fft_print_timing_report(0.0_dp, output_unit, mpi_comm)
       CALL offload_mempool_stats_print(mpi_comm=mpi_comm, output_unit=output_unit)
 
       m_memory_max_mpi = m_memory_max
@@ -472,18 +477,18 @@ CONTAINS
 !>      calling style creates a hard circular dependency
 ! **************************************************************************************************
    RECURSIVE SUBROUTINE farming_run(input_declaration, root_section, para_env, initial_variables)
-      TYPE(section_type), POINTER              :: input_declaration
-      TYPE(section_vals_type), POINTER         :: root_section
-      TYPE(mp_para_env_type), POINTER          :: para_env
-      CHARACTER(len=default_path_length), DIMENSION(:, :), INTENT(IN) :: initial_variables
+      TYPE(section_type), POINTER                        :: input_declaration
+      TYPE(section_vals_type), POINTER                   :: root_section
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      CHARACTER(LEN=default_path_length), DIMENSION(:, :), INTENT(IN) :: initial_variables
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'farming_run'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'farming_run'
       INTEGER, PARAMETER                       :: minion_status_done = -3, &
                                                   minion_status_wait = -4
 
-      CHARACTER(len=7)                         :: label
-      CHARACTER(LEN=default_path_length)       :: output_file
-      CHARACTER(LEN=default_string_length)     :: str
+      CHARACTER(LEN=7)                                   :: label
+      CHARACTER(LEN=default_path_length)                 :: output_file
+      CHARACTER(LEN=default_string_length)               :: str
       INTEGER :: dest, handle, i, i_job_to_restart, ierr, ijob, ijob_current, &
                  ijob_end, ijob_start, iunit, n_jobs_to_run, new_output_unit, &
                  new_rank, ngroups, num_minions, output_unit, primus_minion, &
@@ -492,16 +497,16 @@ CONTAINS
                                                   captain_minion_partition, &
                                                   minion_distribution, &
                                                   minion_status
-      LOGICAL                                  :: found, captain, minion
-      REAL(KIND=dp)                            :: t1, t2
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:) :: waittime
-      TYPE(cp_logger_type), POINTER            :: logger
-      TYPE(cp_parser_type), POINTER            :: my_parser
-      TYPE(cp_unit_set_type)         :: default_units
-      TYPE(farming_env_type), POINTER          :: farming_env
-      TYPE(section_type), POINTER              :: g_section
-      TYPE(section_vals_type), POINTER         :: g_data
-      TYPE(mp_comm_type)                       :: minion_group, new_group
+      LOGICAL                                            :: found, captain, minion
+      REAL(KIND=dp)                                      :: t1, t2
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: waittime
+      TYPE(cp_logger_type), POINTER                      :: logger
+      TYPE(cp_parser_type), POINTER                      :: my_parser
+      TYPE(cp_unit_set_type)                             :: default_units
+      TYPE(farming_env_type), POINTER                    :: farming_env
+      TYPE(section_type), POINTER                        :: g_section
+      TYPE(section_vals_type), POINTER                   :: g_data
+      TYPE(mp_comm_type)                                 :: minion_group, new_group
 
       ! the primus of all minions, talks to the captain on topics concerning all minions
       CALL timeset(routineN, handle)
@@ -819,7 +824,7 @@ CONTAINS
 !> \param i ...
 ! **************************************************************************************************
       RECURSIVE SUBROUTINE execute_job(i)
-      INTEGER                                            :: i
+         INTEGER                                            :: i
 
          ! change to the new working directory
 
@@ -937,10 +942,10 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE run_input(input_declaration, input_file_path, output_file_path, initial_variables, mpi_comm)
       TYPE(section_type), POINTER                        :: input_declaration
-      CHARACTER(len=*), INTENT(in)                       :: input_file_path, output_file_path
-      CHARACTER(len=default_path_length), &
+      CHARACTER(LEN=*), INTENT(IN)                       :: input_file_path, output_file_path
+      CHARACTER(LEN=default_path_length), &
          DIMENSION(:, :), INTENT(IN)                     :: initial_variables
-      TYPE(mp_comm_type), INTENT(in), OPTIONAL           :: mpi_comm
+      TYPE(mp_comm_type), INTENT(IN), OPTIONAL           :: mpi_comm
 
       INTEGER                                            :: unit_nr
       TYPE(mp_para_env_type), POINTER                    :: para_env

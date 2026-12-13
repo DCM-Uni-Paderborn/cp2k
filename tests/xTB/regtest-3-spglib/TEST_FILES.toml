@@ -1,3 +1,4 @@
+# ref_save selects the SAVE periodic model. The default reference is for tblite 0.8.
 # runs are executed in the same order as in this file
 "si_kp_kpsym.inp"                           = [
   {matcher = "E_total", tol = 1.0E-11, ref = -14.74208554601398},
@@ -12,23 +13,23 @@
   {matcher = "N_special_kpoints", tol = 0.0, ref = 1}
 ]
 "bn_gfn1_kp_spglib_phase.inp"               = [
-  {matcher = "E_total", tol = 1.0E-10, ref = -18.81849473578013},
+  {matcher = "E_total", tol = 1.0E-10, ref = -18.81849473578013, ref_save = -18.86526275497616},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 4}
 ]
 "urea_gfn1_kp_spglib_boundary.inp"          = [
-  {matcher = "E_total", tol = 1.0E-10, ref = -30.88691281003949},
+  {matcher = "E_total", tol = 1.0E-10, ref = -30.88691281003949, ref_save = -30.89009154624317},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 6}
 ]
 "urea_gfn1_kp_spglib_cellopt.inp"           = [
-  {matcher = "M011", tol = 1.0E-8, ref = -30.888707186810628},
-  {matcher = "N_special_kpoints", tol = 0.0, ref = 8}
+  {matcher = "M011", tol = 1.0E-8, ref = -30.888716724775186, ref_save = -30.890902138564336},
+  {matcher = "N_special_kpoints", tol = 0.0, ref = 8, ref_save = 6}
 ]
 "ice_viii_gfn2_kp_spglib_nonsymmorphic.inp" = [
-  {matcher = "E_total", tol = 1.0E-10, ref = -40.63229862732183},
+  {matcher = "E_total", tol = 1.0E-10, ref = -40.63229862732183, ref_save = -40.76251233927457},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 6}
 ]
 "ice_ix_gfn2_kp_k290_nonsymmorphic.inp"     = [
-  {matcher = "E_total", tol = 1.0E-10, ref = -60.99067628645933},
+  {matcher = "E_total", tol = 1.0E-10, ref = -60.99067628645933, ref_save = -61.1483107405348},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 6}
 ]
 #EOF

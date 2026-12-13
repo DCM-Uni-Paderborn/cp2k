@@ -103,7 +103,7 @@ START_ROUTINE_RE = re.compile(
     re.IGNORECASE,
 )  # $
 typeBeginRe = re.compile(
-    r" *(?P<type>integer(?: *\* *[0-9]+)?|logical|character(?: *\* *[0-9]+)?|real(?: *\* *[0-9]+)?|complex(?: *\* *[0-9]+)?|type)[,( ]",
+    r" *(?P<type>integer(?: *\* *[0-9]+)?|logical|character(?: *\* *[0-9]+)?|real(?: *\* *[0-9]+)?|complex(?: *\* *[0-9]+)?|type|class)[,( ]",
     re.IGNORECASE,
 )
 attributeRe = re.compile(
@@ -117,6 +117,13 @@ INTERFACE_END_RE = re.compile(r" *end +interface *$", re.IGNORECASE)
 INCLUDE_RE = re.compile(r"#? *include +[\"'](?P<file>.+)[\"'] *$", re.IGNORECASE)
 
 CONTAINS_RE = re.compile(r" *contains *$", re.IGNORECASE)
+
+# a one-line declaration split at its first ::
+DECL_LINE_RE = re.compile(r" *(?P<left>(?:[^!\"':]|:(?!:))+?) *:: *(?P<right>.*\n)$")
+
+ACCESS_STATEMENT_RE = re.compile(
+    r" *(?P<access>public|private) *:: *(?P<names>.*\S)\s*$", re.IGNORECASE
+)
 
 NON_WORD_RE = re.compile(r"(\(/|/\)|[^-+a-zA-Z0-9_.])")
 
@@ -142,9 +149,9 @@ class CharFilter(object):
     and ignore comments and characters inside strings
     """
 
-    def __init__(self, it):
+    def __init__(self, it, instring=""):
         self._it = it
-        self._instring = ""
+        self._instring = instring
 
     def __iter__(self):
         return self
@@ -195,11 +202,14 @@ class InputStream(object):
         self.line_buffer = deque([])
         self.infile = infile
         self.line_nr = 0
+        # quote character of a string continued beyond the end of the last line read
+        self.open_quote = ""
+        # whether the last statement returned contains a string continued over lines
+        self.continued_string = False
 
     def nextFortranLine(self):
         """Reads a group of connected lines (connected with &, separated by newline or semicolon)
         returns a touple with the joined line, and a list with the original lines.
-        Doesn't support multiline character constants!
         """
         lineRe = re.compile(
             # $
@@ -210,6 +220,7 @@ class InputStream(object):
         comments = []
         lines = []
         continuation = 0
+        self.continued_string = False
 
         while True:
             if not self.line_buffer:
@@ -224,29 +235,51 @@ class InputStream(object):
                     line = OMP_RE.sub("", line, count=1)
                     is_omp_conditional = True
                 line_start = 0
-                for pos, char in CharFilter(enumerate(line)):
+                start_quote = self.open_quote
+                chars = CharFilter(enumerate(line), instring=start_quote)
+                for pos, char in chars:
                     if char == ";" or pos + 1 == len(line):
+                        prefix = omp_indent * " " + "!$" * is_omp_conditional
                         self.line_buffer.append(
-                            omp_indent * " "
-                            + "!$" * is_omp_conditional
-                            + line[line_start : pos + 1]
+                            (
+                                prefix + line[line_start : pos + 1],
+                                start_quote,
+                                "",
+                            )
                         )
                         omp_indent = 0
                         is_omp_conditional = False
                         line_start = pos + 1
+                        start_quote = ""
+                # a string continues on the next line if the line ends with & inside it
+                self.open_quote = chars._instring if line.rstrip().endswith("&") else ""
                 if line_start < len(line):
                     # line + comment
+                    prefix = "!$" * is_omp_conditional
                     self.line_buffer.append(
-                        "!$" * is_omp_conditional + line[line_start:]
+                        (
+                            prefix + line[line_start:],
+                            start_quote,
+                            self.open_quote,
+                        )
                     )
 
             if self.line_buffer:
-                line = self.line_buffer.popleft()
+                line, start_quote, end_quote = self.line_buffer.popleft()
 
             if not line:
                 break
 
             lines.append(line)
+            # close a string continued beyond the line end before its &, and reopen it
+            # after the leading & of the next line, so that lineRe sees whole strings
+            if end_quote:
+                amp = line.rindex("&")
+                line = line[:amp] + end_quote + line[amp:]
+            if start_quote:
+                self.continued_string = True
+                amp = line.index("&") + 1
+                line = line[:amp] + start_quote + line[amp:]
             m = lineRe.match(line)
             if not m or m.span()[1] != len(line):
                 # FIXME: does not handle line continuation of
@@ -262,6 +295,10 @@ class InputStream(object):
                 comments.append(line)
                 break
             coreAtt = m.group("core")
+            if start_quote:
+                coreAtt = coreAtt[1:]
+            if end_quote:
+                coreAtt = coreAtt[:-1]
             if OMP_RE.match(coreAtt) and joinedLine.strip():
                 # remove omp '!$' for line continuation
                 coreAtt = OMP_RE.sub("", coreAtt, count=1).lstrip()
@@ -279,6 +316,27 @@ class InputStream(object):
             if not continuation:
                 break
         return (joinedLine, comments, lines)
+
+
+def wrap_long_access_statement(jline, lines):
+    """Rewrites a PUBLIC or PRIVATE statement that has a line longer than
+    DECL_LINELENGTH with its names wrapped at DECL_LINELENGTH; returns the lines"""
+    m = ACCESS_STATEMENT_RE.match(jline)
+    if (
+        not m
+        or all(len(line.rstrip("\n")) <= DECL_LINELENGTH for line in lines)
+        or any("!" in line for line in lines)
+    ):
+        return lines
+    indent = len(lines[0]) - len(lines[0].lstrip())
+    head = " " * indent + m.group("access") + " :: "
+    names = [name.strip() for name in m.group("names").split(",")]
+    dLine = [name + ", " for name in names[:-1]] + [names[-1]]
+    dLine[0] = head + dLine[0]
+    statement = StringIO()
+    writeInCols(dLine, len(head), DECL_LINELENGTH, 0, statement)
+    statement.write("\n")
+    return [statement.getvalue()]
 
 
 def parseRoutine(inFile, logger):
@@ -302,6 +360,7 @@ def parseRoutine(inFile, logger):
         "result": None,
         "interfaceCount": 0,
         "use": [],
+        "continuedStringInDeclarations": False,
     }
     stream = InputStream(inFile)
     while True:
@@ -310,7 +369,7 @@ def parseRoutine(inFile, logger):
             break
         if FCT_RE.match(jline) or SUBR_RE.match(jline):
             break
-        routine["preRoutine"].extend(lines)
+        routine["preRoutine"].extend(wrap_long_access_statement(jline, lines))
         m = INCLUDE_RE.match(lines[0])
         if m:
             try:
@@ -364,6 +423,8 @@ def parseRoutine(inFile, logger):
                 routine["postDeclComments"] = []
 
             if typeBeginRe.match(jline):
+                if stream.continued_string:
+                    routine["continuedStringInDeclarations"] = True
                 m = VAR_DECL_RE.match(jline)
                 if m.group("type").lower() == "type" and not m.group("parameters"):
                     break
@@ -533,13 +594,13 @@ def enforceDeclDependecies(declarations):
     idecl = 0
     ii = 0
     while idecl < len(declarations):
-        typeParam = "".join(declarations[idecl]["attributes"])
-        if declarations[idecl]["parameters"]:
-            typeParam += " " + declarations[idecl]["parameters"]
-        typeParam = typeParam.lower()
-
         ivar = 0
         while ivar < len(declarations[idecl]["vars"]):
+            # recomputed each time: a move puts another declaration at idecl
+            typeParam = "".join(declarations[idecl]["attributes"])
+            if declarations[idecl]["parameters"]:
+                typeParam += " " + declarations[idecl]["parameters"]
+            typeParam = typeParam.lower()
             moved = 0
             m = VAR_RE.match(declarations[idecl]["vars"][ivar])
             if not m:
@@ -668,8 +729,8 @@ def writeInCols(dLine, indentCol, maxCol, indentAtt, file):
     return indentAtt
 
 
-def writeCompactDeclaration(declaration, file):
-    """Writes a declaration in a compact way"""
+def writeCompactDeclaration(declaration, indent, file):
+    """Writes a declaration in a compact way, indented by indent spaces"""
     d = declaration
     if "iroutine" in d.keys():
         file.writelines(d["istart"])
@@ -677,7 +738,7 @@ def writeCompactDeclaration(declaration, file):
         file.writelines(d["iend"])
     else:
         if len(d["vars"]) > 0:
-            decl = " " * INDENT_SIZE * 2 + d["type"]
+            decl = " " * indent + d["type"]
             if d["parameters"]:  # do not drop empty parameter lists?
                 decl += d["parameters"]
             if d["attributes"]:
@@ -689,18 +750,19 @@ def writeCompactDeclaration(declaration, file):
             for var in d["vars"]:
                 cur_len = sum([len(l) for l in dLine])
                 if len(dLine) > 1 and cur_len + len(var) > 600:
-                    writeInCols(dLine, 3 * INDENT_SIZE, DECL_LINELENGTH, 0, file)
+                    writeInCols(dLine, indent + INDENT_SIZE, DECL_LINELENGTH, 0, file)
                     file.write("\n")
                     dLine = [decl]
                 if len(dLine) > 1:
                     dLine[-1] += ", "
                 dLine.append(var)
-            writeInCols(dLine, 3 * INDENT_SIZE, DECL_LINELENGTH, 0, file)
+            writeInCols(dLine, indent + INDENT_SIZE, DECL_LINELENGTH, 0, file)
             file.write("\n")
 
 
-def writeExtendedDeclaration(declaration, file):
-    """Writes a declaration in a nicer way (using more space)"""
+def writeExtendedDeclaration(declaration, indent, file):
+    """Writes a declaration in a nicer way (using more space), indented by indent
+    spaces"""
     d = declaration
     if len(d["vars"]) == 0:
         return
@@ -710,7 +772,7 @@ def writeExtendedDeclaration(declaration, file):
         file.writelines(d["iend"])
     else:
         dLine = []
-        dLine.append(" " * INDENT_SIZE * 2 + d["type"])
+        dLine.append(" " * indent + d["type"])
         if d["parameters"]:  # do not drop empty parameter lists?
             dLine.append(d["parameters"])
         if d["attributes"]:
@@ -719,25 +781,23 @@ def writeExtendedDeclaration(declaration, file):
                 dLine.append(a)
 
         indentAtt = writeInCols(
-            dLine, 3 * INDENT_SIZE, DECL_OFFSET + 1 + 2 * INDENT_SIZE, 0, file
+            dLine, indent + INDENT_SIZE, DECL_OFFSET + 1 + indent, 0, file
         )
-        file.write(" " * (DECL_OFFSET + 2 * INDENT_SIZE - indentAtt))
+        file.write(" " * (DECL_OFFSET + indent - indentAtt))
         file.write(" :: ")
-        indentAtt = DECL_OFFSET + 8
+        indentAtt = DECL_OFFSET + indent + 2
 
         dLine = []
         for var in d["vars"][:-1]:
             dLine.append(var + ", ")
         dLine.append(d["vars"][-1])
 
-        writeInCols(
-            dLine, DECL_OFFSET + 4 + 2 * INDENT_SIZE, DECL_LINELENGTH, indentAtt, file
-        )
+        writeInCols(dLine, DECL_OFFSET + 4 + indent, DECL_LINELENGTH, indentAtt, file)
         file.write("\n")
 
 
-def writeDeclarations(parsedDeclarations, file):
-    """Writes the declarations to the given file"""
+def writeDeclarations(parsedDeclarations, indent, file):
+    """Writes the declarations to the given file, indented by indent spaces"""
     for d in parsedDeclarations:
         maxLenVar = 0
         totalLen = 0
@@ -745,28 +805,92 @@ def writeDeclarations(parsedDeclarations, file):
             maxLenVar = max(maxLenVar, len(v))
             totalLen += len(v)
         if maxLenVar > 30 or totalLen > DECL_LINELENGTH - 4:
-            writeCompactDeclaration(d, file)
+            writeCompactDeclaration(d, indent, file)
         else:
-            writeExtendedDeclaration(d, file)
+            writeExtendedDeclaration(d, indent, file)
+
+
+def split_at_top_level_commas(text):
+    """Splits text at the commas outside of parentheses, brackets and strings"""
+    parts = []
+    depth = 0
+    quote = ""
+    start = 0
+    for i, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def align_declarations_in_place(routine):
+    """Aligns the :: of the one-line declarations of a routine whose declarations
+    cannot be rewritten, without changing their order or content; the names are
+    wrapped at DECL_LINELENGTH"""
+    begin_indentation = len(routine["begin"][0]) - len(routine["begin"][0].lstrip())
+    decl_indent = begin_indentation + INDENT_SIZE
+    for i, statement in enumerate(routine["declarations"]):
+        m = DECL_LINE_RE.match(statement)
+        if not (
+            m and statement.count("\n") == 1 and typeBeginRe.match(m["left"] + " ")
+        ):
+            continue
+        left = " " * decl_indent + m["left"]
+        if "!" in m["right"]:
+            # a trailing comment is not wrapped
+            start = left.ljust(DECL_OFFSET + decl_indent) + " :: "
+            if len(start + m["right"]) <= DECL_LINELENGTH + 1:
+                routine["declarations"][i] = start + m["right"]
+            continue
+        names = split_at_top_level_commas(m["right"])
+        dLine = [name + ", " for name in names[:-1]] + [names[-1]]
+        # same choice between compact and extended form as in writeDeclarations
+        if max(map(len, names)) > 30 or sum(map(len, names)) > DECL_LINELENGTH - 4:
+            start = left + " :: "
+            indent_col = decl_indent + INDENT_SIZE
+        else:
+            start = left.ljust(DECL_OFFSET + decl_indent) + " :: "
+            indent_col = DECL_OFFSET + 4 + decl_indent
+        # wrap only between the names, which may contain strings
+        aligned = start
+        column = len(start)
+        for k, name in enumerate(dLine):
+            if k > 0 and column + len(name.rstrip()) + 2 > DECL_LINELENGTH:
+                aligned = aligned.rstrip() + " &\n" + " " * indent_col
+                column = indent_col
+            aligned += name
+            column += len(name)
+        routine["declarations"][i] = aligned.rstrip() + "\n"
 
 
 def cleanDeclarations(routine, logger):
     """cleans up the declaration part of the given parsed routine
     removes unused variables"""
 
+    if not routine["kind"]:
+        return
     if routine["core"]:
         if CONTAINS_RE.match(routine["core"][-1]):
             logger.debug(
                 "routine %s contains other routines, declarations not cleaned"
                 % (routine["name"])
             )
+            align_declarations_in_place(routine)
             return
     nullifyRe = re.compile(
         r" *nullify *\(([^()]+)\) *\n?", re.IGNORECASE | re.MULTILINE
     )
 
-    if not routine["kind"]:
-        return
     if routine["core"]:
         if re.match(" *type *[a-zA-Z_]+ *$", routine["core"][0], re.IGNORECASE):
             logger.debug(
@@ -781,7 +905,18 @@ def cleanDeclarations(routine, logger):
             "routine %s declarations contain preprocessor directives, declarations not cleaned"
             % (routine["name"])
         )
+        align_declarations_in_place(routine)
         return
+    if routine["continuedStringInDeclarations"]:
+        logger.debug(
+            "routine %s declares a string continued over lines, declarations not cleaned"
+            % (routine["name"])
+        )
+        align_declarations_in_place(routine)
+        return
+    # declarations are indented one level deeper than the routine statement
+    begin_indentation = len(routine["begin"][0]) - len(routine["begin"][0].lstrip())
+    decl_indent = begin_indentation + INDENT_SIZE
     try:
         rest = "".join(routine["strippedCore"]).lower()
         nullifys = ",".join(nullifyRe.findall(rest))
@@ -910,13 +1045,13 @@ def cleanDeclarations(routine, logger):
         for comment in routine["preDeclComments"]:
             newDecl.write(comment)
         newDecl.writelines(routine["use"])
-        writeDeclarations(argDecl, newDecl)
+        writeDeclarations(argDecl, decl_indent, newDecl)
         if argDecl and paramDecl:
             newDecl.write("\n")
-        writeDeclarations(paramDecl, newDecl)
+        writeDeclarations(paramDecl, decl_indent, newDecl)
         if (argDecl or paramDecl) and localDecl:
             newDecl.write("\n")
-        writeDeclarations(localDecl, newDecl)
+        writeDeclarations(localDecl, decl_indent, newDecl)
         if argDecl or paramDecl or localDecl:
             newDecl.write("\n")
         wrote = 0
@@ -1035,7 +1170,11 @@ def parseUse(inFile):
         # parse use
         m = USE_PARSE_RE.match(jline)
         if m:
-            useAtt = {"module": m.group("module"), "comments": []}
+            useAtt = {
+                "use": "USE, INTRINSIC :: " if m.group("intrinsic") else "USE ",
+                "module": m.group("module"),
+                "comments": [],
+            }
 
             if m.group("only"):
                 useAtt["only"] = list(s.strip() for s in m.group("imports").split(","))
@@ -1094,30 +1233,36 @@ def normalizeModules(modules):
 
 def writeUses(modules, outFile):
     """Writes the use declaration using a long or short form depending on how
-    many only statements there are"""
+    many only statements there are. ONLY is aligned in one column, which moves
+    right when a module name is longer than 32 characters"""
+    # "USE " has length 4, the ONLY column follows the longest statement head
+    longest_name = max([len(m["use"] + m["module"]) - 4 for m in modules], default=0)
+    name_width = longest_name + 1 if longest_name > 32 else 32
     for m in modules:
         if "only" in m.keys() and len(m["only"]) > 8:
-            writeUseShort(m, outFile)
+            writeUseShort(m, name_width, outFile)
         else:
-            writeUseLong(m, outFile)
+            writeUseLong(m, name_width, outFile)
 
 
-def writeUseLong(m, outFile):
+def writeUseLong(m, name_width, outFile):
     """Writes a use declaration in a nicer, but longer way"""
     if "only" in m.keys():
         outFile.write(
             INDENT_SIZE * " "
-            + "USE "
+            + m["use"]
             + m["module"]
             + ","
-            + "ONLY: ".rjust(38 - len(m["module"]))
+            + "ONLY: ".rjust(name_width + 10 - len(m["use"] + m["module"]))
         )
         if m["only"]:
             outFile.write(m["only"][0])
         for i in range(1, len(m["only"])):
-            outFile.write(",&\n" + "".ljust(43 + INDENT_SIZE) + m["only"][i])
+            outFile.write(
+                ",&\n" + "".ljust(name_width + 11 + INDENT_SIZE) + m["only"][i]
+            )
     else:
-        outFile.write(INDENT_SIZE * " " + "USE " + m["module"])
+        outFile.write(INDENT_SIZE * " " + m["use"] + m["module"])
         if "renames" in m.keys() and m["renames"]:
             outFile.write("," + "".ljust(38) + m["renames"][0])
             for i in range(1, len(m["renames"])):
@@ -1128,28 +1273,28 @@ def writeUseLong(m, outFile):
     outFile.write("\n")
 
 
-def writeUseShort(m, file):
+def writeUseShort(m, name_width, file):
     """Writes a use declaration in a compact way"""
     uLine = []
     if "only" in m.keys():
         file.write(
             INDENT_SIZE * " "
-            + "USE "
+            + m["use"]
             + m["module"]
             + ","
-            + "ONLY: &\n".rjust(40 - len(m["module"]))
+            + "ONLY: &\n".rjust(name_width + 12 - len(m["use"] + m["module"]))
         )
         for k in m["only"][:-1]:
             uLine.append(k + ", ")
         uLine.append(m["only"][-1])
         uLine[0] = " " * (5 + INDENT_SIZE) + uLine[0]
     elif "renames" in m.keys() and m["renames"]:
-        uLine.append(INDENT_SIZE * " " + "USE " + m["module"] + ", ")
+        uLine.append(INDENT_SIZE * " " + m["use"] + m["module"] + ", ")
         for k in m["renames"][:-1]:
             uLine.append(k + ", ")
         uLine.append(m["renames"][-1])
     else:
-        uLine.append(INDENT_SIZE * " " + "USE " + m["module"])
+        uLine.append(INDENT_SIZE * " " + m["use"] + m["module"])
     writeInCols(uLine, 5 + INDENT_SIZE, DECL_LINELENGTH, 0, file)
     if m["comments"]:
         file.write("\n")
@@ -1229,10 +1374,18 @@ def resetModuleN(moduleName, lines):
 
 
 def rewriteFortranFile(
-    inFile, outFile, indent, decl_linelength, decl_offset, orig_filename=None
+    inFile,
+    outFile,
+    indent,
+    decl_linelength,
+    decl_offset,
+    orig_filename=None,
+    use_statements_only=False,
 ):
     """rewrites the use statements and declarations of inFile to outFile.
-    It sorts them and removes the repetitions."""
+    It sorts them and removes the repetitions.
+    If use_statements_only (files with fypp code), only the use statements are
+    sorted and aligned, without removing unused imports; the rest is not changed."""
     import os.path
 
     global INDENT_SIZE
@@ -1243,6 +1396,7 @@ def rewriteFortranFile(
     DECL_LINELENGTH = decl_linelength
 
     coreLines = []
+    m = None
     while True:
         line = inFile.readline()
         if not line:
@@ -1264,22 +1418,23 @@ def rewriteFortranFile(
     modulesDict = parseUse(inFile)
     routines = []
     coreLines.append(modulesDict["postLine"])
-    routine = parseRoutine(inFile, logger)
-    coreLines.extend(routine["preRoutine"])
-
-    if m:
-        resetModuleN(m.group("moduleName"), routine["preRoutine"])
-
-    routines.append(routine)
-
-    while routine["kind"]:
+    if not use_statements_only:
         routine = parseRoutine(inFile, logger)
+        coreLines.extend(routine["preRoutine"])
+
+        if m:
+            resetModuleN(m.group("moduleName"), routine["preRoutine"])
+
         routines.append(routine)
 
-    for routine in routines:
-        cleanDeclarations(routine, logger)  # in-place modification of 'routine'
-        coreLines.extend(routine["declarations"])
-        coreLines.extend(routine["strippedCore"])
+        while routine["kind"]:
+            routine = parseRoutine(inFile, logger)
+            routines.append(routine)
+
+        for routine in routines:
+            cleanDeclarations(routine, logger)  # in-place modification of 'routine'
+            coreLines.extend(routine["declarations"])
+            coreLines.extend(routine["strippedCore"])
 
     rest = "".join(coreLines)
     nonStPrep = 0
@@ -1288,9 +1443,11 @@ def rewriteFortranFile(
         if re.search("^#", line) and not COMMON_USES_RE.match(line):
             logger.debug("noMatch " + repr(line) + "\n")  # what does it mean?
             nonStPrep = 1
+        if re.search(r"[#$@]\{", line):
+            nonStPrep = 1
 
     if nonStPrep:
-        logger.debug("use statements contains preprocessor directives, not cleaning")
+        logger.debug("use statements contain preprocessor directives, not cleaning")
         outFile.writelines(modulesDict["origLines"])
     else:
         implicitUses = None
@@ -1309,7 +1466,8 @@ def rewriteFortranFile(
                 )
                 raise
 
-        cleanUse(modulesDict, rest, implicitUses, logger)
+        if not use_statements_only:
+            cleanUse(modulesDict, rest, implicitUses, logger)
         normalizeModules(modulesDict["modules"])
         outFile.writelines(modulesDict["preComments"])
         writeUses(modulesDict["modules"], outFile)
@@ -1319,5 +1477,7 @@ def rewriteFortranFile(
 
     outFile.write(modulesDict["postLine"])
 
+    if use_statements_only:
+        outFile.write(inFile.read())
     for routine in routines:
         writeRoutine(routine, outFile)

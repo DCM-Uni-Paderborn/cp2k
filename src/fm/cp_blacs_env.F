@@ -20,7 +20,8 @@ MODULE cp_blacs_env
    USE kinds,                           ONLY: dp
    USE machine,                         ONLY: m_flush
    USE mathlib,                         ONLY: gcd
-   USE message_passing,                 ONLY: mp_para_env_release,&
+   USE message_passing,                 ONLY: mp_cart_type,&
+                                              mp_para_env_release,&
                                               mp_para_env_type
 #include "../base/base_uses.f90"
 
@@ -28,7 +29,7 @@ MODULE cp_blacs_env
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cp_blacs_env'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp_blacs_env'
 
    ! Blacs type of distribution
    INTEGER, PARAMETER, PUBLIC               :: BLACS_GRID_SQUARE = 1, &
@@ -55,10 +56,12 @@ MODULE cp_blacs_env
    TYPE, EXTENDS(cp_blacs_type) :: cp_blacs_env_type
       INTEGER :: my_pid = -1, n_pid = -1, ref_count = -1
       TYPE(mp_para_env_type), POINTER :: para_env => NULL()
+      TYPE(mp_cart_type) :: cart_comm = mp_cart_type()
       INTEGER, DIMENSION(:, :), POINTER :: blacs2mpi => NULL()
       INTEGER, DIMENSION(:, :), POINTER :: mpi2blacs => NULL()
       LOGICAL :: repeatable = .FALSE.
       TYPE(C_PTR) :: cusolver_context = C_NULL_PTR
+      INTEGER :: cusolver_devices_ok = -1
    CONTAINS
       PROCEDURE, PUBLIC, PASS, NON_OVERRIDABLE :: create => cp_blacs_env_create_low
       PROCEDURE, PUBLIC, PASS, NON_OVERRIDABLE :: retain => cp_blacs_env_retain
@@ -67,7 +70,7 @@ MODULE cp_blacs_env
       PROCEDURE, PUBLIC, PASS, NON_OVERRIDABLE :: write => cp_blacs_env_write
    END TYPE cp_blacs_env_type
 
-#if defined(__CUSOLVERMP)
+#if defined(__CUSOLVER) || defined(__CUSOLVERMP)
    INTERFACE
       SUBROUTINE cp_fm_cusolver_context_destroy(context) BIND(C)
          IMPORT :: C_PTR
@@ -89,6 +92,7 @@ CONTAINS
 !> \param number_of_process_columns ...
 !> \param number_of_processes ...
 !> \param para_env ...
+!> \param cart_comm ...
 !> \param blacs2mpi ...
 !> \param mpi2blacs ...
 !> \date    19.06.2001
@@ -100,11 +104,12 @@ CONTAINS
    SUBROUTINE get_blacs_info(blacs_env, my_process_row, my_process_column, &
                              my_process_number, number_of_process_rows, &
                              number_of_process_columns, number_of_processes, &
-                             para_env, blacs2mpi, mpi2blacs)
-      CLASS(cp_blacs_env_type), INTENT(IN)                :: blacs_env
+                             para_env, cart_comm, blacs2mpi, mpi2blacs)
+      CLASS(cp_blacs_env_type), INTENT(IN)               :: blacs_env
       INTEGER, INTENT(OUT), OPTIONAL :: my_process_row, my_process_column, my_process_number, &
-                                        number_of_process_rows, number_of_process_columns, number_of_processes
+         number_of_process_rows, number_of_process_columns, number_of_processes
       TYPE(mp_para_env_type), OPTIONAL, POINTER          :: para_env
+      TYPE(mp_cart_type), INTENT(OUT), OPTIONAL          :: cart_comm
       INTEGER, DIMENSION(:, :), OPTIONAL, POINTER        :: blacs2mpi, mpi2blacs
 
       IF (PRESENT(my_process_row)) my_process_row = blacs_env%mepos(1)
@@ -114,6 +119,7 @@ CONTAINS
       IF (PRESENT(number_of_process_columns)) number_of_process_columns = blacs_env%num_pe(2)
       IF (PRESENT(number_of_processes)) number_of_processes = blacs_env%n_pid
       IF (PRESENT(para_env)) para_env => blacs_env%para_env
+      IF (PRESENT(cart_comm)) cart_comm = blacs_env%cart_comm
       IF (PRESENT(blacs2mpi)) blacs2mpi => blacs_env%blacs2mpi
       IF (PRESENT(mpi2blacs)) mpi2blacs => blacs_env%mpi2blacs
 
@@ -156,14 +162,15 @@ CONTAINS
 !> \author Fawzi Mohamed
 ! **************************************************************************************************
    SUBROUTINE cp_blacs_env_create_low(blacs_env, para_env, blacs_grid_layout, blacs_repeatable, row_major, grid_2d)
-      CLASS(cp_blacs_env_type), INTENT(OUT)    :: blacs_env
-      TYPE(mp_para_env_type), TARGET, INTENT(INOUT) :: para_env
-      INTEGER, INTENT(IN), OPTIONAL            :: blacs_grid_layout
-      LOGICAL, INTENT(IN), OPTIONAL            :: blacs_repeatable, row_major
+      CLASS(cp_blacs_env_type), INTENT(OUT)              :: blacs_env
+      TYPE(mp_para_env_type), TARGET, INTENT(INOUT)      :: para_env
+      INTEGER, INTENT(IN), OPTIONAL                      :: blacs_grid_layout
+      LOGICAL, INTENT(IN), OPTIONAL                      :: blacs_repeatable, row_major
       INTEGER, DIMENSION(:), INTENT(IN), &
          OPTIONAL                               :: grid_2d
 
-      INTEGER                                  :: ipcol, iprow
+      INTEGER                                            :: ipcol, iprow
+      INTEGER, DIMENSION(2)                              :: cart_dims
 #if defined(__parallel)
       INTEGER                                  :: gcd_max, ipe, jpe, &
                                                   my_blacs_grid_layout, &
@@ -245,6 +252,8 @@ CONTAINS
 
       CALL para_env%retain()
       blacs_env%para_env => para_env
+      cart_dims = blacs_env%num_pe
+      CALL blacs_env%cart_comm%create(para_env, 2, cart_dims)
 
       ! generate the mappings blacs2mpi and mpi2blacs
       ALLOCATE (blacs_env%blacs2mpi(0:blacs_env%num_pe(1) - 1, 0:blacs_env%num_pe(2) - 1))
@@ -304,12 +313,13 @@ CONTAINS
 !> \author Fawzi Mohamed
 ! **************************************************************************************************
    SUBROUTINE cp_blacs_env_release_low(blacs_env)
-      CLASS(cp_blacs_env_type), INTENT(INOUT)                   :: blacs_env
+      CLASS(cp_blacs_env_type), INTENT(INOUT)            :: blacs_env
 
-#if defined(__CUSOLVERMP)
+#if defined(__CUSOLVER) || defined(__CUSOLVERMP)
       CALL cp_fm_cusolver_context_destroy(blacs_env%cusolver_context)
 #endif
 
+      CALL blacs_env%cart_comm%free()
       CALL blacs_env%gridexit()
       CALL mp_para_env_release(blacs_env%para_env)
       DEALLOCATE (blacs_env%mpi2blacs)
@@ -327,8 +337,8 @@ CONTAINS
 !> \author Fawzi Mohamed
 ! **************************************************************************************************
    SUBROUTINE cp_blacs_env_write(blacs_env, unit_nr)
-      CLASS(cp_blacs_env_type), INTENT(IN)                :: blacs_env
-      INTEGER, INTENT(in)                                :: unit_nr
+      CLASS(cp_blacs_env_type), INTENT(IN)               :: blacs_env
+      INTEGER, INTENT(IN)                                :: unit_nr
 
       WRITE (unit=unit_nr, fmt="('  group=',i10,', ref_count=',i10,',')") &
          blacs_env%get_handle(), blacs_env%ref_count

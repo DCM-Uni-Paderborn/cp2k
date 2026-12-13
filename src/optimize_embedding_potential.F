@@ -101,7 +101,7 @@ MODULE optimize_embedding_potential
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'optimize_embedding_potential'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'optimize_embedding_potential'
 
    PUBLIC :: prepare_embed_opt, init_embed_pot, release_opt_embed, calculate_embed_pot_grad, &
              opt_embed_step, print_rho_diff, step_control, max_dens_diff, print_emb_opt_info, &
@@ -1421,8 +1421,7 @@ CONTAINS
       DO i = 1, 3
          n(:) = 0
          n(i) = 1
-         CALL pw_copy(potential_g, dpot_g(i))
-         CALL pw_derive(dpot_g(i), n(:))
+         CALL pw_derive(dpot_g(i), potential_g, n(:))
          CALL pw_transfer(dpot_g(i), dpot(i))
       END DO
 
@@ -2614,11 +2613,9 @@ CONTAINS
 !$OMP    END PARALLEL DO
          END IF
 
-         CALL pw_copy(new_embed_pot(1), embed_pot)
-         CALL pw_axpy(new_embed_pot(2), embed_pot, 1.0_dp)
+         CALL pw_axpy(embed_pot, new_embed_pot(1), new_embed_pot(2), 1.0_dp)
          CALL pw_scale(embed_pot, a=0.5_dp)
-         CALL pw_copy(new_embed_pot(1), spin_embed_pot)
-         CALL pw_axpy(new_embed_pot(2), spin_embed_pot, -1.0_dp)
+         CALL pw_axpy(spin_embed_pot, new_embed_pot(1), new_embed_pot(2), -1.0_dp)
          CALL pw_scale(spin_embed_pot, a=0.5_dp)
 
          DO i_spin = 1, nspins
@@ -2732,13 +2729,11 @@ CONTAINS
 
          IF (.NOT. open_shell_embed) THEN
             ! Reconstruct current density
-            CALL pw_copy(diff_rho_r, curr_rho(1))
-            CALL pw_axpy(rho_r_ref(1), curr_rho(1), 1.0_dp)
+            CALL pw_axpy(curr_rho(1), diff_rho_r, rho_r_ref(1), 1.0_dp)
             ! Compute von Weizsaecker potential
             CALL Von_Weizsacker(curr_rho, v_w, qs_env, vw_cutoff, vw_smooth_cutoff_range)
             ! Compute new embedding potential
-            CALL pw_copy(prev_embed_pot, new_embed_pot(1))
-            CALL pw_axpy(v_w(1), new_embed_pot(1), step_len)
+            CALL pw_axpy(new_embed_pot(1), prev_embed_pot, v_w(1), step_len)
             CALL pw_axpy(v_w_ref(1), new_embed_pot(1), -step_len)
             ! Copy the potentials
 
@@ -2778,19 +2773,16 @@ CONTAINS
 
             ! Compute new embedding potential
             IF (SIZE(v_w_ref) == 1) THEN ! Reference system is closed-shell
-               CALL pw_copy(temp_embed_pot(1), new_embed_pot(1))
-               CALL pw_axpy(v_w(1), new_embed_pot(1), 0.5_dp*step_len)
+               CALL pw_axpy(new_embed_pot(1), temp_embed_pot(1), v_w(1), 0.5_dp*step_len)
                CALL pw_axpy(v_w_ref(1), new_embed_pot(1), -0.5_dp*step_len)
 
-               CALL pw_copy(temp_embed_pot(2), new_embed_pot(2))
-               CALL pw_axpy(v_w(2), new_embed_pot(2), 0.5_dp)
+               CALL pw_axpy(new_embed_pot(2), temp_embed_pot(2), v_w(2), 0.5_dp)
                CALL pw_axpy(v_w_ref(1), new_embed_pot(2), -0.5_dp)
 
             ELSE ! Reference system is open-shell
 
                DO i_spin = 1, nspins
-                  CALL pw_copy(temp_embed_pot(i_spin), new_embed_pot(i_spin))
-                  CALL pw_axpy(v_w(1), new_embed_pot(i_spin), step_len)
+                  CALL pw_axpy(new_embed_pot(i_spin), temp_embed_pot(i_spin), v_w(1), step_len)
                   CALL pw_axpy(v_w_ref(i_spin), new_embed_pot(i_spin), -step_len)
                END DO
             END IF
@@ -2799,11 +2791,9 @@ CONTAINS
             CALL pw_copy(embed_pot, prev_embed_pot)
             CALL pw_copy(spin_embed_pot, prev_spin_embed_pot)
 
-            CALL pw_copy(new_embed_pot(1), embed_pot)
-            CALL pw_axpy(new_embed_pot(2), embed_pot, 1.0_dp)
+            CALL pw_axpy(embed_pot, new_embed_pot(1), new_embed_pot(2), 1.0_dp)
             CALL pw_scale(embed_pot, a=0.5_dp)
-            CALL pw_copy(new_embed_pot(1), spin_embed_pot)
-            CALL pw_axpy(new_embed_pot(2), spin_embed_pot, -1.0_dp)
+            CALL pw_axpy(spin_embed_pot, new_embed_pot(1), new_embed_pot(2), -1.0_dp)
             CALL pw_scale(spin_embed_pot, a=0.5_dp)
 
             DO i_spin = 1, nspins
@@ -2849,7 +2839,7 @@ CONTAINS
       INTEGER, DIMENSION(3)                              :: lb, ub
       REAL(KIND=dp)                                      :: density_smooth_cut_range, my_rho, &
                                                             rho_cutoff
-      REAL(kind=dp), DIMENSION(:, :, :), POINTER         :: rhoa, rhob
+      REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: rhoa, rhob
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool

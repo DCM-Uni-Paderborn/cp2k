@@ -85,7 +85,7 @@ MODULE xas_tdp_utils
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'xas_tdp_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xas_tdp_utils'
 
    PUBLIC :: setup_xas_tdp_prob, solve_xas_tdp_prob, include_rcs_soc, &
              include_os_soc, rcs_amew_soc_elements
@@ -172,7 +172,7 @@ CONTAINS
       TYPE(xas_tdp_env_type), POINTER                    :: xas_tdp_env
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'setup_xas_tdp_prob'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_xas_tdp_prob'
 
       INTEGER                                            :: handle
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: submat_blk_size
@@ -463,7 +463,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       INTEGER, INTENT(IN)                                :: ex_type
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'solve_xas_tdp_prob'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'solve_xas_tdp_prob'
 
       INTEGER                                            :: first_ex, handle, i, imo, ispin, nao, &
                                                             ndo_mo, nelectron, nevals, nocc, nrow, &
@@ -747,7 +747,7 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'xas_ot_solver'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'xas_ot_solver'
 
       INTEGER                                            :: handle, max_iter, ndo_mo, nelec_spin(2), &
                                                             nocc, nrow, output_unit
@@ -839,7 +839,7 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'prep_for_ot'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'prep_for_ot'
 
       INTEGER :: handle, i, iblk, ido_mo, ispin, jblk, maxel, minel, nao, natom, ndo_mo, &
          nelec_spin(2), nhomo(2), nlumo(2), nspins, start_block, start_col, start_row
@@ -1017,15 +1017,14 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: do_os
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      INTEGER                                            :: group, i, nao, nblk_row, ndo_mo, nspins, &
+      INTEGER                                            :: i, nao, nblk_row, ndo_mo, nspins, &
                                                             scol_dist, srow_dist
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_dist, col_dist_sub, row_blk_size, &
                                                             row_dist, row_dist_sub, submat_blk_size
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       TYPE(dbcsr_distribution_type), POINTER             :: dbcsr_dist, submat_dist
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_ks
 
-      NULLIFY (matrix_ks, dbcsr_dist, row_blk_size, row_dist, col_dist, pgrid, col_dist_sub)
+      NULLIFY (matrix_ks, dbcsr_dist, row_blk_size, row_dist, col_dist, col_dist_sub)
       NULLIFY (row_dist_sub, submat_dist, submat_blk_size)
 
 !  The submatrices are indexed by M_{pi sig,qj tau}, where p,q label basis functions and i,j donor
@@ -1036,8 +1035,7 @@ CONTAINS
       ndo_mo = donor_state%ndo_mo
       CALL get_qs_env(qs_env=qs_env, matrix_ks=matrix_ks, dbcsr_dist=dbcsr_dist)
       CALL dbcsr_get_info(matrix_ks(1)%matrix, row_blk_size=row_blk_size)
-      CALL dbcsr_distribution_get(dbcsr_dist, row_dist=row_dist, col_dist=col_dist, group=group, &
-                                  pgrid=pgrid)
+      CALL dbcsr_distribution_get(dbcsr_dist, row_dist=row_dist, col_dist=col_dist)
       nao = SUM(row_blk_size)
       nblk_row = SIZE(row_blk_size)
       srow_dist = SIZE(row_dist)
@@ -1057,7 +1055,7 @@ CONTAINS
 
 !  Create the submatrix dbcsr distribution
       ALLOCATE (submat_dist)
-      CALL dbcsr_distribution_new(submat_dist, group=group, pgrid=pgrid, row_dist=row_dist_sub, &
+      CALL dbcsr_distribution_new(submat_dist, template=dbcsr_dist, row_dist=row_dist_sub, &
                                   col_dist=col_dist_sub)
 
       donor_state%dbcsr_dist => submat_dist
@@ -1088,7 +1086,7 @@ CONTAINS
       TYPE(xas_tdp_env_type), POINTER                    :: xas_tdp_env
       LOGICAL, INTENT(IN), OPTIONAL                      :: do_sf
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'get_q_projector'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'get_q_projector'
 
       INTEGER                                            :: handle, iblk, imo, ispin, jblk, &
                                                             nblk_row, ndo_mo, nspins
@@ -1176,7 +1174,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN), OPTIONAL                      :: do_sf
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'build_gs_contribution'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_gs_contribution'
 
       INTEGER                                            :: handle, iblk, imo, ispin, jblk, &
                                                             nblk_row, ndo_mo, nspins
@@ -1307,7 +1305,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: do_os
       LOGICAL, INTENT(IN), OPTIONAL                      :: do_inv
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'build_metric'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_metric'
 
       INTEGER                                            :: handle, i, iblk, jblk, nao, nblk_row, &
                                                             ndo_mo, nspins
@@ -1442,7 +1440,7 @@ CONTAINS
       REAL(dp), INTENT(IN)                               :: eps_filter
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'build_aux_matrix'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_aux_matrix'
 
       INTEGER                                            :: handle, ndep
       REAL(dp)                                           :: evals(2)
@@ -1507,14 +1505,13 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'include_os_soc'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'include_os_soc'
 
-      INTEGER                                            :: group, handle, homo, iex, isc, isf, nao, &
+      INTEGER                                            :: handle, homo, iex, isc, isf, nao, &
                                                             ndo_mo, ndo_so, nex, npcols, nprows, &
                                                             nsc, nsf, ntot, tas(2), tbs(2)
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, col_dist, row_blk_size, &
                                                             row_dist, row_dist_new
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       LOGICAL                                            :: do_roks, do_uks
       REAL(dp)                                           :: eps_filter, gs_sum, soc
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: diag, tmp_evals
@@ -1541,7 +1538,7 @@ CONTAINS
       NULLIFY (gs_coeffs, sc_coeffs, sf_coeffs, matrix_s, orb_soc_x, orb_soc_y, orb_soc_z, mos)
       NULLIFY (full_struct, para_env, blacs_env, mo_coeff, sc_evals, sf_evals, vec_struct, prod_struct)
       NULLIFY (work_struct, gsex_struct, col_dist, row_dist)
-      NULLIFY (col_blk_size, row_blk_size, row_dist_new, pgrid, dbcsr_sc, dbcsr_sf, dbcsr_work)
+      NULLIFY (col_blk_size, row_blk_size, row_dist_new, dbcsr_sc, dbcsr_sf, dbcsr_work)
       NULLIFY (dbcsr_tmp, dbcsr_ovlp, dbcsr_prod)
 
       CALL timeset(routineN, handle)
@@ -1602,17 +1599,16 @@ CONTAINS
 
 ! Create the bdcsr machinery
       CALL get_qs_env(qs_env, dbcsr_dist=dbcsr_dist)
-      CALL dbcsr_distribution_get(dbcsr_dist, group=group, row_dist=row_dist, pgrid=pgrid, &
-                                  npcols=npcols, nprows=nprows)
+      CALL dbcsr_distribution_get(dbcsr_dist, row_dist=row_dist, npcols=npcols, nprows=nprows)
       ALLOCATE (col_dist(nex), row_dist_new(nex))
       DO iex = 1, nex
          col_dist(iex) = MODULO(npcols - iex, npcols)
          row_dist_new(iex) = MODULO(nprows - iex, nprows)
       END DO
       ALLOCATE (coeffs_dist, prod_dist)
-      CALL dbcsr_distribution_new(coeffs_dist, group=group, pgrid=pgrid, row_dist=row_dist, &
+      CALL dbcsr_distribution_new(coeffs_dist, template=dbcsr_dist, row_dist=row_dist, &
                                   col_dist=col_dist)
-      CALL dbcsr_distribution_new(prod_dist, group=group, pgrid=pgrid, row_dist=row_dist_new, &
+      CALL dbcsr_distribution_new(prod_dist, template=dbcsr_dist, row_dist=row_dist_new, &
                                   col_dist=col_dist)
 
       !Create the matrices
@@ -1944,14 +1940,12 @@ CONTAINS
       TYPE(xas_tdp_control_type), POINTER                :: xas_tdp_control
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'include_rcs_soc'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'include_rcs_soc'
 
-      INTEGER                                            :: group, handle, iex, isg, itp, nao, &
-                                                            ndo_mo, nex, npcols, nprows, nsg, &
-                                                            ntot, ntp
+      INTEGER                                            :: handle, iex, isg, itp, nao, ndo_mo, nex, &
+                                                            npcols, nprows, nsg, ntot, ntp
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, col_dist, row_blk_size, &
                                                             row_dist, row_dist_new
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       REAL(dp)                                           :: eps_filter, soc_gst, sqrt2
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: diag, tmp_evals
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: domo_soc_x, domo_soc_y, domo_soc_z, &
@@ -1976,7 +1970,7 @@ CONTAINS
       NULLIFY (sg_coeffs, tp_coeffs, gs_coeffs, sg_evals, tp_evals, full_struct)
       NULLIFY (para_env, blacs_env, prod_struct, vec_struct, orb_soc_y, orb_soc_z)
       NULLIFY (matrix_s, orb_soc_x)
-      NULLIFY (work_struct, dbcsr_dist, coeffs_dist, prod_dist, pgrid)
+      NULLIFY (work_struct, dbcsr_dist, coeffs_dist, prod_dist)
       NULLIFY (col_dist, row_dist, col_blk_size, row_blk_size, row_dist_new, gstp_struct)
       NULLIFY (dbcsr_tp, dbcsr_sg, dbcsr_prod, dbcsr_work, dbcsr_ovlp, dbcsr_tmp)
 
@@ -2023,17 +2017,16 @@ CONTAINS
 
 !  Create the dbcsr machinery (for fast MM, the core of this routine)
       CALL get_qs_env(qs_env, dbcsr_dist=dbcsr_dist)
-      CALL dbcsr_distribution_get(dbcsr_dist, group=group, row_dist=row_dist, pgrid=pgrid, &
-                                  npcols=npcols, nprows=nprows)
+      CALL dbcsr_distribution_get(dbcsr_dist, row_dist=row_dist, npcols=npcols, nprows=nprows)
       ALLOCATE (col_dist(nex), row_dist_new(nex))
       DO iex = 1, nex
          col_dist(iex) = MODULO(npcols - iex, npcols)
          row_dist_new(iex) = MODULO(nprows - iex, nprows)
       END DO
       ALLOCATE (coeffs_dist, prod_dist)
-      CALL dbcsr_distribution_new(coeffs_dist, group=group, pgrid=pgrid, row_dist=row_dist, &
+      CALL dbcsr_distribution_new(coeffs_dist, template=dbcsr_dist, row_dist=row_dist, &
                                   col_dist=col_dist)
-      CALL dbcsr_distribution_new(prod_dist, group=group, pgrid=pgrid, row_dist=row_dist_new, &
+      CALL dbcsr_distribution_new(prod_dist, template=dbcsr_dist, row_dist=row_dist_new, &
                                   col_dist=col_dist)
 
       !Create the matrices
@@ -2959,7 +2952,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: gs_coeffs
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_soc_dipole_fosc'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_soc_dipole_fosc'
 
       COMPLEX(dp), ALLOCATABLE, DIMENSION(:, :)          :: transdip
       INTEGER                                            :: handle, i, nosc, ntot
@@ -3074,7 +3067,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: gs_coeffs
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'compute_soc_quadrupole_fosc'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_soc_quadrupole_fosc'
 
       COMPLEX(dp), ALLOCATABLE, DIMENSION(:)             :: trace
       COMPLEX(dp), ALLOCATABLE, DIMENSION(:, :)          :: transquad

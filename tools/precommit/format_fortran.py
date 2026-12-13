@@ -30,7 +30,7 @@ TO_UPCASE_RE = re.compile(
         (?: # statements:
             a(?:llocat(?:able|e)|ssign(?:|ment))
             |c(?:a(?:ll|se)|haracter|lose|o(?:m(?:mon|plex)|nt(?:ains|inue))|ycle)
-            |d(?:ata|eallocate|imension|o(?:|uble))
+            |d(?:eallocate|imension|o(?:|uble))
             |e(?:lse(?:|if|where)|n(?:d(?:|do|file|if)|try)|quivalence|x(?:it|ternal))
             |f(?:or(?:all|mat)|unction)
             |goto
@@ -73,6 +73,14 @@ TO_UPCASE_RE = re.compile(
     flags=re.IGNORECASE | re.VERBOSE,
 )
 
+# data is a common variable name: upcased only as DATA statement at the line start
+DATA_STATEMENT_RE = re.compile(r"^\s*data(?=\s+[a-z_])", flags=re.IGNORECASE)
+INTENT_SPEC_RE = re.compile(
+    r"\bintent\s*\(\s*(?:in|out|inout)\s*\)", flags=re.IGNORECASE
+)
+# type parameters and keyword arguments LEN= and KIND=, e.g. CHARACTER(LEN=*)
+LEN_KIND_RE = re.compile(r"(?<=[(,])\s*(?:len|kind)(?=\s*=(?!=))", flags=re.IGNORECASE)
+
 TO_UPCASE_OMP_RE = re.compile(
     r"""
 (?<![\w%#])
@@ -99,7 +107,7 @@ LINE_PARTS_RE = re.compile(
     (?P<string>
         (?P<qchar>[\"'])
         .*?
-        (?P=qchar))?
+        (?:(?P<closed>(?P=qchar))|$))?
 """,
     re.VERBOSE,
 )
@@ -113,31 +121,51 @@ def rewind(fhandle):
         fhandle.seek(0)
 
 
-def upcaseStringKeywords(line):
+def upcaseStringKeywords(line, open_quote=""):
     """Upcases the fortran keywords, operators and intrinsic routines
-    in line"""
+    in line, which starts inside a string if open_quote is given.
+    Returns the line and the quote of a string continued on the next line"""
+    # reopen the string continued from the previous line, remove the quote at the end
+    reopened = len(open_quote)
+    line = open_quote + line
     res = ""
     start = 0
+    open_quote = ""
     while start < len(line):
         m = LINE_PARTS_RE.match(line[start:])
-        if not m:
-            raise SyntaxError("Syntax error, open string")
-        res = res + TO_UPCASE_RE.sub(
+        commands = TO_UPCASE_RE.sub(
             lambda match: match.group("toUpcase").upper(), m.group("commands")
         )
+        commands = INTENT_SPEC_RE.sub(lambda match: match.group().upper(), commands)
+        commands = LEN_KIND_RE.sub(lambda match: match.group().upper(), commands)
+        if start == 0:
+            commands = DATA_STATEMENT_RE.sub(
+                lambda match: match.group().upper(), commands
+            )
+        res = res + commands
         if m.group("comment"):
             res = res + m.group("comment")
         if m.group("string"):
             res = res + m.group("string")
+            if not m.group("closed"):
+                if not m.group("string").rstrip().endswith("&"):
+                    raise SyntaxError("Syntax error, open string")
+                open_quote = m.group("qchar")
         start = start + m.end()
-    return res
+    return res[reopened:], open_quote
 
 
 def upcaseKeywords(infile, outfile, upcase_omp):
-    """Writes infile to outfile with all the fortran keywords upcased"""
+    """Writes infile to outfile with all the fortran keywords upcased,
+    leaving preprocessor lines unchanged"""
 
+    open_quote = ""
     for line in infile:
-        line = upcaseStringKeywords(line)
+        if line.lstrip().startswith("#"):
+            outfile.write(line)
+            continue
+
+        line, open_quote = upcaseStringKeywords(line, open_quote)
 
         if upcase_omp and normalizeFortranFile.OMP_DIR_RE.match(line):
             line = TO_UPCASE_OMP_RE.sub(
@@ -172,13 +200,13 @@ def prettifyFile(
 
     logger = logging.getLogger("prettify-logger")
 
-    if is_fypp(infile):
+    fypp_file = is_fypp(infile)
+    if fypp_file:
         logger.warning(
-            "fypp directives not fully supported, running only fprettify",
+            "fypp directives not fully supported, running only fprettify and aligning USE statements",
             extra={"ffilename": filename},
         )
         replace = False
-        normalize_use = False
         upcase_keywords = False
 
     # create a temporary file first as a copy of the input file
@@ -227,6 +255,7 @@ def prettifyFile(
                     decl_linelength,
                     decl_offset,
                     orig_filename=filename,
+                    use_statements_only=fypp_file,
                 )
             except normalizeFortranFile.InputStreamError as exc:
                 logger.exception(

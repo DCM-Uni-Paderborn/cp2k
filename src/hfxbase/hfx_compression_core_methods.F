@@ -19,7 +19,7 @@
 ! **************************************************************************************************
 MODULE hfx_compression_core_methods
 
-   USE kinds, ONLY: int_8
+   USE kinds,                           ONLY: int_8
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
@@ -151,8 +151,8 @@ CONTAINS
       INTEGER(KIND=int_8), INTENT(INOUT)                 :: packed_data(*)
       INTEGER(KIND=int_8), INTENT(IN)                    :: full_data(*)
 
-      INTEGER                                            :: ibit, idata, ipack, ioff, ndone
-      INTEGER(KIND=int_8)                                :: mask, data_tmp
+      INTEGER                                            :: ibit, idata, ioff, ipack, ndone
+      INTEGER(KIND=int_8)                                :: data_tmp, mask
 
       ndone = (Ndata/64)*64
       IF (ndone < Ndata) THEN
@@ -182,8 +182,8 @@ CONTAINS
       INTEGER(KIND=int_8), INTENT(IN)                    :: packed_data(*)
       INTEGER(KIND=int_8), INTENT(INOUT)                 :: full_data(*)
 
-      INTEGER                                            :: ibit, idata, ipack, ioff, ndone
-      INTEGER(KIND=int_8)                                :: mask, data_tmp
+      INTEGER                                            :: ibit, idata, ioff, ipack, ndone
+      INTEGER(KIND=int_8)                                :: data_tmp, mask
 
       ndone = (Ndata/64)*64
       IF (ndone < Ndata) THEN

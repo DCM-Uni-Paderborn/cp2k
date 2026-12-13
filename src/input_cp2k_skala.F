@@ -25,13 +25,15 @@ MODULE input_cp2k_skala
                                               skala_gapw_cp2k_default,&
                                               skala_gapw_direct_valence,&
                                               skala_gapw_paw_one_center,&
-                                              skala_gapw_paw_one_center_split
+                                              skala_gapw_paw_one_center_split,&
+                                              skala_gpw_atom_partition_hard,&
+                                              skala_gpw_atom_partition_smooth
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_skala'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_skala'
 
    PUBLIC :: create_gauxc_section, create_skala_native_section
 
@@ -71,45 +73,29 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="MODEL", &
-                          description="GauXC Skala model name or path. Use NONE for conventional GauXC. "// &
-                          "MODEL SKALA selects the installed Skala-1.1 model when available; "// &
-                          "other Skala models are supplied as .fun files or model names. "// &
-                          "NLCC pseudopotentials are rejected by the direct molecular GauXC "// &
-                          "Skala path.", &
-                          usage="MODEL SKALA", &
-                          default_c_val="NONE")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
+      CALL add_model_keyword(section, &
+                             "GauXC Skala model name or path. Use NONE for conventional GauXC. "// &
+                             "MODEL SKALA selects the installed Skala-1.1 model when available; "// &
+                             "other Skala models are supplied as .fun files or model names. "// &
+                             "NLCC pseudopotentials are rejected by the direct molecular GauXC "// &
+                             "Skala path.", &
+                             "NONE")
 
-      CALL keyword_create( &
-         keyword, __LOCATION__, name="PSEUDOPOTENTIAL_GAPW_REPRESENTATION", &
-         description="Select the density representation used by an active GauXC model for "// &
-         "METHOD GAPW/GAPW_XC kinds with GTH or ECP pseudopotentials. "// &
-         "DIRECT_VALENCE treats those kinds as GPW_TYPE and evaluates the model on "// &
-         "the direct valence density; this is the default for non-local models such "// &
-         "as Skala. PAW_ONE_CENTER combines the smooth and all hard-minus-soft "// &
-         "one-center primitive fields before one model evaluation, retaining all 15 pairwise "// &
-         "spin-gradient cross terms (14 additional to the smooth-density baseline) and the "// &
-         "non-local couplings. PAW_ONE_CENTER_SPLIT is a diagnostic that evaluates smooth, hard, "// &
-         "and soft fields separately. CP2K_DEFAULT retains the representation selected "// &
-         "by KIND%GPW_TYPE, basis hardness, and DFT%QS%FORCE_PAW. All-electron kinds "// &
-         "and conventional GauXC MODEL NONE calculations are unaffected. In a mixed "// &
-         "all-electron/pseudopotential calculation, the selector applies per kind: "// &
-         "all-electron kinds retain their one-center reconstruction while pseudopotential "// &
-         "kinds follow the selected representation. No mixed-system-specific input is needed.", &
-         usage="PSEUDOPOTENTIAL_GAPW_REPRESENTATION DIRECT_VALENCE", &
-         enum_c_vals=s2a("DIRECT_VALENCE", "PAW_ONE_CENTER", "CP2K_DEFAULT", &
-                         "PAW_ONE_CENTER_SPLIT"), &
-         enum_i_vals=[skala_gapw_direct_valence, skala_gapw_paw_one_center, &
-                      skala_gapw_cp2k_default, skala_gapw_paw_one_center_split], &
-         enum_desc=s2a("Use the direct pseudopotential valence density", &
-                       "Reconstruct the GAPW primitive fields before model evaluation", &
-                       "Use the representation selected by the ordinary CP2K GAPW rules", &
-                       "Diagnose the separate smooth plus hard-minus-soft energy expression"), &
-         default_i_val=skala_gapw_direct_valence)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
+      CALL add_gapw_representation_keyword(section, &
+                                           "Select the density representation used by an active GauXC model for "// &
+                                           "METHOD GAPW/GAPW_XC kinds with GTH or ECP pseudopotentials. "// &
+                                           "DIRECT_VALENCE treats those kinds as GPW_TYPE and evaluates the model on "// &
+                                           "the direct valence density; this is the default for non-local models such "// &
+                                           "as Skala. PAW_ONE_CENTER combines the smooth and all hard-minus-soft "// &
+                                           "one-center primitive fields before one model evaluation, retaining all 15 pairwise "// &
+                                           "spin-gradient cross terms (14 additional to the smooth-density baseline) and the "// &
+                                       "non-local couplings. PAW_ONE_CENTER_SPLIT is a diagnostic that evaluates smooth, hard, "// &
+                                           "and soft fields separately. CP2K_DEFAULT retains the representation selected "// &
+                                           "by KIND%GPW_TYPE, basis hardness, and DFT%QS%FORCE_PAW. All-electron kinds "// &
+                                           "and conventional GauXC MODEL NONE calculations are unaffected. In a mixed "// &
+                                           "all-electron/pseudopotential calculation, the selector applies per kind: "// &
+                                           "all-electron kinds retain their one-center reconstruction while pseudopotential "// &
+                                           "kinds follow the selected representation. No mixed-system-specific input is needed.")
 
       CALL keyword_create(keyword, __LOCATION__, name="GRID", &
                           description="Atomic grid size for GauXC. Skala defaults to SUPERFINE "// &
@@ -171,16 +157,6 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="MODEL_ATOM_CHUNK_SIZE", &
-                          description="Atom chunk size for GauXC Skala Torch inference. "// &
-                          "A positive value evaluates the Torch model atom block by atom block; "// &
-                          "zero disables chunking; the default leaves GauXC's model-specific policy "// &
-                          "or the GAUXC_ONEDFT_ATOM_CHUNK_SIZE environment variable in control.", &
-                          usage="MODEL_ATOM_CHUNK_SIZE 3", &
-                          default_i_val=-1)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
       CALL keyword_create(keyword, __LOCATION__, name="PERIODIC_REFERENCE", &
                           description="Explicitly opt into the limited isolated-cell GauXC reference "// &
                           "path for periodic CP2K inputs. This path is restricted to Gamma-only, "// &
@@ -194,7 +170,8 @@ CONTAINS
 
       CALL keyword_create(keyword, __LOCATION__, name="MOLECULAR_VIRIAL", &
                           description="Print a molecular XC virial diagnostic computed from GauXC "// &
-                          "nuclear gradients. This is not an analytical periodic stress tensor.", &
+                          "nuclear gradients. Analytical stress with GauXC is not supported; "// &
+                          "use SKALA_NATIVE instead.", &
                           usage="MOLECULAR_VIRIAL T", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
@@ -215,21 +192,12 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="USE_GPU", &
-                          description="Select GPU execution for GauXC. AUTO (default) uses "// &
-                          "the GPU when CP2K and GauXC are built with CUDA support. HOST "// &
-                          "forces host-only execution. GPU requires a usable GPU and "// &
-                          "aborts otherwise. Unless set explicitly, both LB_EXECUTION_SPACE "// &
-                          "and INT_EXECUTION_SPACE follow this selection.", &
-                          usage="USE_GPU AUTO", &
-                          enum_c_vals=s2a("AUTO", "HOST", "GPU"), &
-                          enum_i_vals=[do_gpu_auto, do_gpu_host, do_gpu_device], &
-                          enum_desc=s2a("Follow the build configuration", &
-                                        "Force host execution", &
-                                        "Force GPU execution"), &
-                          default_i_val=do_gpu_auto)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
+      CALL add_use_gpu_keyword(section, &
+                               "Select GPU execution for GauXC. AUTO (default) uses "// &
+                               "the GPU when CP2K and GauXC are built with CUDA support. HOST "// &
+                               "forces host-only execution. GPU requires a usable GPU and "// &
+                               "aborts otherwise. Unless set explicitly, both LB_EXECUTION_SPACE "// &
+                               "and INT_EXECUTION_SPACE follow this selection.")
 
       CALL keyword_create(keyword, __LOCATION__, name="LB_EXECUTION_SPACE", &
                           description="Execution space for the GauXC load balancer. "// &
@@ -302,11 +270,20 @@ CONTAINS
 
       CALL keyword_create(keyword, __LOCATION__, name="FORCE_NUMERICAL_GRADIENT", &
                           description="Force central finite differences for the GauXC molecular XC "// &
-                          "nuclear gradient, using a displacement of 1.0E-4 bohr at fixed AO density. "// &
+                          "nuclear gradient, using the displacement given by "// &
+                          "FORCE_NUMERICAL_GRADIENT_DX at fixed AO density. "// &
                           "Diagnostic option; costs six XC energy evaluations per atom. Does not "// &
                           "affect SKALA_NATIVE or the CP2K one-center contribution.", &
                           usage="FORCE_NUMERICAL_GRADIENT T", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="FORCE_NUMERICAL_GRADIENT_DX", &
+                          description="Displacement in bohr for the FORCE_NUMERICAL_GRADIENT "// &
+                          "central finite differences.", &
+                          usage="FORCE_NUMERICAL_GRADIENT_DX 1.0E-4", &
+                          default_r_val=1.0E-4_dp)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -345,44 +322,28 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="MODEL", &
-                          description="SKALA TorchScript model for the CP2K-native grid path. "// &
-                          "MODEL SKALA resolves the installed SKALA model; an explicit path "// &
-                          "selects a .fun file. With GPU execution the model is resolved from "// &
-                          "SKALA_CUDA_MODEL, otherwise from SKALA_MODEL.", &
-                          usage="MODEL SKALA", &
-                          default_c_val="SKALA")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
+      CALL add_model_keyword(section, &
+                             "SKALA TorchScript model for the CP2K-native grid path. "// &
+                             "MODEL SKALA resolves the installed SKALA model; an explicit path "// &
+                             "selects a .fun file. With GPU execution the model is resolved from "// &
+                             "SKALA_CUDA_MODEL, otherwise from SKALA_MODEL.", &
+                             "SKALA")
 
-      CALL keyword_create( &
-         keyword, __LOCATION__, name="PSEUDOPOTENTIAL_GAPW_REPRESENTATION", &
-         description="Select the density representation used by the CP2K-native SKALA model for "// &
-         "METHOD GAPW/GAPW_XC kinds with GTH or ECP pseudopotentials. "// &
-         "DIRECT_VALENCE treats those kinds as GPW_TYPE and evaluates the model on "// &
-         "the direct valence density; this is the default for non-local models such "// &
-         "as Skala. PAW_ONE_CENTER combines the smooth and all hard-minus-soft "// &
-         "one-center primitive fields before one model evaluation, retaining all 15 pairwise "// &
-         "spin-gradient cross terms (14 additional to the smooth-density baseline) and the "// &
-         "non-local couplings. PAW_ONE_CENTER_SPLIT is a diagnostic that evaluates smooth, hard, "// &
-         "and soft fields separately. CP2K_DEFAULT retains the representation selected "// &
-         "by KIND%GPW_TYPE, basis hardness, and DFT%QS%FORCE_PAW. All-electron kinds "// &
-         "are unaffected. In a mixed "// &
-         "all-electron/pseudopotential calculation, the selector applies per kind: "// &
-         "all-electron kinds retain their one-center reconstruction while pseudopotential "// &
-         "kinds follow the selected representation. No mixed-system-specific input is needed.", &
-         usage="PSEUDOPOTENTIAL_GAPW_REPRESENTATION DIRECT_VALENCE", &
-         enum_c_vals=s2a("DIRECT_VALENCE", "PAW_ONE_CENTER", "CP2K_DEFAULT", &
-                         "PAW_ONE_CENTER_SPLIT"), &
-         enum_i_vals=[skala_gapw_direct_valence, skala_gapw_paw_one_center, &
-                      skala_gapw_cp2k_default, skala_gapw_paw_one_center_split], &
-         enum_desc=s2a("Use the direct pseudopotential valence density", &
-                       "Reconstruct the GAPW primitive fields before model evaluation", &
-                       "Use the representation selected by the ordinary CP2K GAPW rules", &
-                       "Diagnose the separate smooth plus hard-minus-soft energy expression"), &
-         default_i_val=skala_gapw_direct_valence)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
+      CALL add_gapw_representation_keyword(section, &
+                                           "Select the density representation used by the CP2K-native SKALA model for "// &
+                                           "METHOD GAPW/GAPW_XC kinds with GTH or ECP pseudopotentials. "// &
+                                           "DIRECT_VALENCE treats those kinds as GPW_TYPE and evaluates the model on "// &
+                                           "the direct valence density; this is the default for non-local models such "// &
+                                           "as Skala. PAW_ONE_CENTER combines the smooth and all hard-minus-soft "// &
+                                           "one-center primitive fields before one model evaluation, retaining all 15 pairwise "// &
+                                           "spin-gradient cross terms (14 additional to the smooth-density baseline) and the "// &
+                                       "non-local couplings. PAW_ONE_CENTER_SPLIT is a diagnostic that evaluates smooth, hard, "// &
+                                           "and soft fields separately. CP2K_DEFAULT retains the representation selected "// &
+                                           "by KIND%GPW_TYPE, basis hardness, and DFT%QS%FORCE_PAW. All-electron kinds "// &
+                                           "are unaffected. In a mixed "// &
+                                           "all-electron/pseudopotential calculation, the selector applies per kind: "// &
+                                           "all-electron kinds retain their one-center reconstruction while pseudopotential "// &
+                                           "kinds follow the selected representation. No mixed-system-specific input is needed.")
 
       CALL keyword_create(keyword, __LOCATION__, name="MODEL_FP64", &
                           description="Promote float32 numerical state and explicit floating-point casts "// &
@@ -395,36 +356,28 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="USE_GPU", &
-                          description="Select GPU execution for the CP2K-native SKALA "// &
-                          "TorchScript model. AUTO (default) uses the GPU when CP2K is "// &
-                          "built with a CUDA-enabled LibTorch. HOST forces CPU execution. "// &
-                          "GPU requires a usable GPU and aborts otherwise. GPU execution "// &
-                          "resolves MODEL SKALA from SKALA_CUDA_MODEL; HOST uses SKALA_MODEL.", &
-                          usage="USE_GPU AUTO", &
-                          enum_c_vals=s2a("AUTO", "HOST", "GPU"), &
-                          enum_i_vals=[do_gpu_auto, do_gpu_host, do_gpu_device], &
-                          enum_desc=s2a("Follow the build configuration", &
-                                        "Force CPU execution", &
-                                        "Force GPU execution"), &
-                          default_i_val=do_gpu_auto)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
+      CALL add_use_gpu_keyword(section, &
+                               "Select GPU execution for the CP2K-native SKALA "// &
+                               "TorchScript model. AUTO (default) uses the GPU when CP2K is "// &
+                               "built with a CUDA-enabled LibTorch. HOST forces CPU execution. "// &
+                               "GPU requires a usable GPU and aborts otherwise. GPU execution "// &
+                               "resolves MODEL SKALA from SKALA_CUDA_MODEL; HOST uses SKALA_MODEL.")
 
       CALL keyword_create(keyword, __LOCATION__, name="ATOM_PARTITION", &
                           description="Atom partition used to build the experimental CP2K-native "// &
                           "SKALA COMMON_GRID feature block. HARD assigns each native grid point to "// &
-                          "the nearest periodic atom and is intended for legacy energy/VXC-only runs. "// &
+                          "the nearest periodic atom and is intended for legacy energy/VXC-only runs; "// &
+                          "CP2K aborts if forces or the virial are requested with HARD. "// &
                           "SMOOTH uses a Becke-like fuzzy-cell partition on the native grid and creates "// &
                           "weighted atom rows. Internal atom-grid weights vanish through a smooth taper "// &
                           "when sparse rows reach the partition cutoff. Analytical atom forces and stress "// &
                           "include both the partition and taper derivatives in the SKALA feature response.", &
                           usage="ATOM_PARTITION SMOOTH", &
                           enum_c_vals=s2a("HARD", "SMOOTH"), &
-                          enum_i_vals=[1, 2], &
+                          enum_i_vals=[skala_gpw_atom_partition_hard, skala_gpw_atom_partition_smooth], &
                           enum_desc=s2a("Assign each grid point to the nearest atom", &
                                         "Use a smooth Becke-like native-grid atom partition"), &
-                          default_i_val=2)
+                          default_i_val=skala_gpw_atom_partition_smooth)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -574,5 +527,83 @@ CONTAINS
       CALL keyword_release(keyword)
 
    END SUBROUTINE create_skala_native_section
+
+! **************************************************************************************************
+!> \brief Add the MODEL keyword shared by GAUXC and SKALA_NATIVE.
+!>        The default differs per backend; the surrounding definition (name, usage) is shared.
+!> \param section ...
+!> \param description backend-specific description
+!> \param default_model backend-specific default value
+! **************************************************************************************************
+   SUBROUTINE add_model_keyword(section, description, default_model)
+      TYPE(section_type), POINTER                        :: section
+      CHARACTER(LEN=*), INTENT(IN)                       :: description, default_model
+
+      TYPE(keyword_type), POINTER                        :: keyword
+
+      NULLIFY (keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="MODEL", &
+                          description=description, &
+                          usage="MODEL SKALA", &
+                          default_c_val=default_model)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+   END SUBROUTINE add_model_keyword
+
+! **************************************************************************************************
+!> \brief Add the USE_GPU keyword shared by GAUXC and SKALA_NATIVE.
+!> \param section ...
+!> \param description backend-specific description
+! **************************************************************************************************
+   SUBROUTINE add_use_gpu_keyword(section, description)
+      TYPE(section_type), POINTER                        :: section
+      CHARACTER(LEN=*), INTENT(IN)                       :: description
+
+      TYPE(keyword_type), POINTER                        :: keyword
+
+      NULLIFY (keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="USE_GPU", &
+                          description=description, &
+                          usage="USE_GPU AUTO", &
+                          enum_c_vals=s2a("AUTO", "HOST", "GPU"), &
+                          enum_i_vals=[do_gpu_auto, do_gpu_host, do_gpu_device], &
+                          enum_desc=s2a("Follow the build configuration", &
+                                        "Force host execution", &
+                                        "Force GPU execution"), &
+                          default_i_val=do_gpu_auto)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+   END SUBROUTINE add_use_gpu_keyword
+
+! **************************************************************************************************
+!> \brief Add the PSEUDOPOTENTIAL_GAPW_REPRESENTATION keyword shared by both backends.
+!> \param section ...
+!> \param description backend-specific description
+! **************************************************************************************************
+   SUBROUTINE add_gapw_representation_keyword(section, description)
+      TYPE(section_type), POINTER                        :: section
+      CHARACTER(LEN=*), INTENT(IN)                       :: description
+
+      TYPE(keyword_type), POINTER                        :: keyword
+
+      NULLIFY (keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="PSEUDOPOTENTIAL_GAPW_REPRESENTATION", &
+                          description=description, &
+                          usage="PSEUDOPOTENTIAL_GAPW_REPRESENTATION DIRECT_VALENCE", &
+                          enum_c_vals=s2a("DIRECT_VALENCE", "PAW_ONE_CENTER", "CP2K_DEFAULT", &
+                                          "PAW_ONE_CENTER_SPLIT"), &
+                          enum_i_vals=[skala_gapw_direct_valence, skala_gapw_paw_one_center, &
+                                       skala_gapw_cp2k_default, skala_gapw_paw_one_center_split], &
+                          enum_desc=s2a("Use the direct pseudopotential valence density", &
+                                        "Reconstruct the GAPW primitive fields before model evaluation", &
+                                        "Use the representation selected by the ordinary CP2K GAPW rules", &
+                                        "Diagnose the separate smooth plus hard-minus-soft energy expression"), &
+                          default_i_val=skala_gapw_direct_valence)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+   END SUBROUTINE add_gapw_representation_keyword
 
 END MODULE input_cp2k_skala

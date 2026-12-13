@@ -5,6 +5,9 @@
 /*  SPDX-License-Identifier: BSD-3-Clause                                     */
 /*----------------------------------------------------------------------------*/
 #include "cp_mpi.h"
+#if !defined(__parallel)
+#include "cp_mpi_serial.h"
+#endif
 
 #include "../base/cp_assert.h"
 #include <omp.h>
@@ -139,7 +142,19 @@ cp_mpi_comm_t cp_mpi_get_comm_world(void) {
 #if defined(__parallel)
   return MPI_COMM_WORLD;
 #else
-  return -1;
+  return CP_MPI_SERIAL_COMM_WORLD;
+#endif
+}
+
+/*******************************************************************************
+ * \brief Returns MPI_COMM_NULL.
+ * \author Ole Schuett
+ ******************************************************************************/
+cp_mpi_comm_t cp_mpi_get_comm_null(void) {
+#if defined(__parallel)
+  return MPI_COMM_NULL;
+#else
+  return CP_MPI_SERIAL_COMM_NULL;
 #endif
 }
 
@@ -150,10 +165,11 @@ cp_mpi_comm_t cp_mpi_get_comm_world(void) {
 cp_mpi_comm_t cp_mpi_comm_f2c(const int fortran_comm) {
 #if defined(__parallel)
   // Attempt to support "no MPI" if __parallel is defined (0 -> MPI_COMM_NULL).
-  return 0 != fortran_comm ? MPI_Comm_f2c(fortran_comm) : MPI_COMM_NULL;
+  return MPI_Comm_c2f(cp_mpi_get_comm_null()) != fortran_comm
+             ? MPI_Comm_f2c(fortran_comm)
+             : cp_mpi_get_comm_null();
 #else
-  (void)fortran_comm; // mark used
-  return -1;
+  return fortran_comm;
 #endif
 }
 
@@ -165,8 +181,7 @@ int cp_mpi_comm_c2f(const cp_mpi_comm_t comm) {
 #if defined(__parallel)
   return MPI_Comm_c2f(comm);
 #else
-  (void)comm; // mark used
-  return -1;
+  return comm;
 #endif
 }
 
@@ -250,7 +265,7 @@ cp_mpi_comm_t cp_mpi_cart_create(const cp_mpi_comm_t comm_old, const int ndims,
   (void)dims;
   (void)periods;
   (void)reorder;
-  return -1;
+  return CP_MPI_SERIAL_COMM_DEFAULT;
 #endif
 }
 
@@ -302,7 +317,7 @@ cp_mpi_comm_t cp_mpi_cart_sub(const cp_mpi_comm_t comm,
 #else
   (void)comm; // mark used
   (void)remain_dims;
-  return -1;
+  return CP_MPI_SERIAL_COMM_DEFAULT;
 #endif
 }
 
@@ -408,6 +423,31 @@ void cp_mpi_max_double(double *values, const int count,
 }
 
 /*******************************************************************************
+ * \brief Wrapper around MPI_Reduce for op MPI_MAX and datatype MPI_DOUBLE.
+ * \author Frederick Stein
+ ******************************************************************************/
+void cp_mpi_max_root_double(double *values, const int count, const int root,
+                            const cp_mpi_comm_t comm) {
+#if defined(__parallel)
+  if (MPI_COMM_NULL != comm) { // !MPI_Comm_compare
+    double value = 0;
+    void *recvbuf =
+        (1 < count ? cp_mpi_alloc_mem(count * sizeof(double)) : &value);
+    CHECK(MPI_Reduce(values, recvbuf, count, MPI_DOUBLE, MPI_MAX, root, comm));
+    memcpy(values, recvbuf, count * sizeof(double));
+    if (1 < count) {
+      cp_mpi_free_mem(recvbuf);
+    }
+  }
+#else
+  (void)comm; // mark used
+  (void)values;
+  (void)count;
+  (void)root;
+#endif
+}
+
+/*******************************************************************************
  * \brief Wrapper around MPI_Allreduce for op MPI_SUM and datatype MPI_INT.
  * \author Ole Schuett
  ******************************************************************************/
@@ -498,6 +538,31 @@ void cp_mpi_sum_double(double *values, const int count,
   (void)comm; // mark used
   (void)values;
   (void)count;
+#endif
+}
+
+/*******************************************************************************
+ * \brief Wrapper around MPI_Reduce for op MPI_SUM and datatype MPI_DOUBLE.
+ * \author Frederick Stein
+ ******************************************************************************/
+void cp_mpi_sum_root_double(double *values, const int count, const int root,
+                            const cp_mpi_comm_t comm) {
+#if defined(__parallel)
+  if (MPI_COMM_NULL != comm) { // !MPI_Comm_compare
+    double value = 0;
+    void *recvbuf =
+        (1 < count ? cp_mpi_alloc_mem(count * sizeof(double)) : &value);
+    CHECK(MPI_Reduce(values, recvbuf, count, MPI_DOUBLE, MPI_SUM, root, comm));
+    memcpy(values, recvbuf, count * sizeof(double));
+    if (1 < count) {
+      cp_mpi_free_mem(recvbuf);
+    }
+  }
+#else
+  (void)comm; // mark used
+  (void)values;
+  (void)count;
+  (void)root;
 #endif
 }
 
@@ -612,6 +677,38 @@ void cp_mpi_alltoallv_double(const double *sendbuf, const int *sendcounts,
   cp_assert(sendcounts[0] == recvcounts[0]);
   cp_assert(sdispls[0] == 0 && rdispls[0] == 0);
   memcpy(recvbuf, sendbuf, sendcounts[0] * sizeof(double));
+#endif
+}
+
+/*******************************************************************************
+ * \brief Wrapper around MPI_Bcast for datatype MPI_INT.
+ * \author Frederick Stein
+ ******************************************************************************/
+void cp_mpi_bcast_int(int *buf, const int count, const int root,
+                      const cp_mpi_comm_t comm) {
+#if defined(__parallel)
+  CHECK(MPI_Bcast(buf, count, MPI_INT, root, comm));
+#else
+  (void)comm; // mark used
+  (void)count;
+  (void)root;
+  (void)buf;
+#endif
+}
+
+/*******************************************************************************
+ * \brief Wrapper around MPI_Bcast for datatype MPI_CHAR.
+ * \author Frederick Stein
+ ******************************************************************************/
+void cp_mpi_bcast_char(char *buf, const int count, const int root,
+                       const cp_mpi_comm_t comm) {
+#if defined(__parallel)
+  CHECK(MPI_Bcast(buf, count, MPI_CHAR, root, comm));
+#else
+  (void)comm; // mark used
+  (void)count;
+  (void)root;
+  (void)buf;
 #endif
 }
 

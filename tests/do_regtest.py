@@ -20,7 +20,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from matchers import run_matcher
+import traceback
+from matcher_classes import MatchResult, Matcher, MATCHER_CLASSES
 
 if sys.version_info >= (3, 8):
     from typing import Literal
@@ -58,6 +59,20 @@ KEEPALIVE_SKIP_DIRS = [
     "QS/regtest-mp2-grad-1",
     "QS/regtest-mp2-grad-2",
 ]
+
+
+# ======================================================================================
+def tblite_reference(spec: Dict[str, Any], flags: List[str]) -> Dict[str, Any]:
+    """Select one reference before execution. SAVE and tblite 0.8 use different lattice sums."""
+    if "ref_save" not in spec:
+        return spec
+    if "ref" not in spec:
+        raise ValueError("ref_save requires a default reference")
+    selected = spec.copy()
+    save_ref = selected.pop("ref_save")
+    if "tblite_gxtb" in flags:
+        selected["ref"] = save_ref
+    return selected
 
 
 # ======================================================================================
@@ -168,7 +183,8 @@ async def main() -> None:
                 print(f"Error: Could not parse {test_files_fn}\n{e}")
                 sys.exit(1)
             for inp_fn, matcher_specs in test_files.items():
-                batch.regtests.append(Regtest(inp_fn, matcher_specs, batch.workdir))
+                specs = [tblite_reference(spec, flags) for spec in matcher_specs]
+                batch.regtests.append(Regtest(inp_fn, specs, batch.workdir))
                 if cfg.smoketest:
                     break  # run only one test per directory
             batches.append(batch)
@@ -796,6 +812,43 @@ def cpu_count() -> int:
         return len(getattr(os, "sched_getaffinity")(0))
     except (AttributeError, OSError):
         return os.cpu_count() or 1
+
+
+# ======================================================================================
+def run_matcher(output: str, **spec: Any) -> MatchResult:
+    try:
+        kwargs = spec.copy()
+        key = kwargs.pop("matcher")
+        return matchers[key].run(output, **kwargs)
+    except:
+        return MatchResult("N/A", error=traceback.format_exc(), value=None)
+
+
+# ======================================================================================
+def load_matchers(toml_path: Path) -> Dict[str, Matcher]:
+    data = tomllib.loads(toml_path.read_text(encoding="utf8"))
+    reg: Dict[str, Matcher] = {}
+    for key, spec in data.items():
+        if not isinstance(spec, dict):
+            raise ValueError(
+                f"Matcher '{key}' must be a table, got {type(spec).__name__}"
+            )
+        kwargs = dict(spec)
+        cls_name = kwargs.pop("class", None)
+        if not isinstance(cls_name, str) or cls_name not in MATCHER_CLASSES:
+            raise ValueError(f"Unknown matcher class '{cls_name}' for matcher '{key}'")
+        assert key not in reg  # check for name collisions
+        try:
+            reg[key] = MATCHER_CLASSES[cls_name](**kwargs)
+        except TypeError as exc:
+            raise TypeError(
+                f"Invalid arguments for matcher '{key}' ({cls_name}): {exc}"
+            ) from exc
+    return reg
+
+
+# ======================================================================================
+matchers = load_matchers(Path(__file__).with_name("matchers.toml"))
 
 
 # ======================================================================================

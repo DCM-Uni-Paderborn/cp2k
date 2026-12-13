@@ -3,7 +3,7 @@
   RUN_TYPE RT_PROPAGATION
 &END GLOBAL
 
-! TDA, all kernels disabled: Liouvillian collapses to diag(eps_ai); peaks +
+! TDA, KERNEL IPA (no Hartree, no exchange): Liouvillian collapses to diag(eps_ai); peaks +
 ! alpha(0) must match the ABBA kernels-off counterpart (B=0 -> ABBA = TDA-bare).
 &MOTION
   &MD
@@ -19,8 +19,9 @@
   &DFT
     BASIS_SET_FILE_NAME BASIS_MINIMAL
     POTENTIAL_FILE_NAME ALL_POTENTIALS
+    WFN_RESTART_FILE_NAME H2_LINRTBSE_TDA-RESTART.wfn
     &MGRID
-      CUTOFF 150
+      CUTOFF 100
       REL_CUTOFF 40
     &END MGRID
     &POISSON
@@ -44,18 +45,18 @@
         &END RESTART
       &END PRINT
       &RTBSE
-        DEBUG_DISABLE_HARTREE T
-        DEBUG_DISABLE_SEX T
         DIAGNOSE_LIOUVILLIAN_EIG T
         LRRTBSE T
         TDA T
+        &KERNEL IPA
+        &END KERNEL
       &END RTBSE
     &END REAL_TIME_PROPAGATION
     &SCF
       ADDED_MOS -1
       EPS_SCF 1.0E-6
       MAX_SCF 200
-      SCF_GUESS ATOMIC
+      SCF_GUESS RESTART
       &DIAGONALIZATION ON
         ALGORITHM STANDARD
       &END DIAGONALIZATION
@@ -83,7 +84,7 @@
   &END PROPERTIES
   &SUBSYS
     &CELL
-      ABC 10.0 10.0 10.0
+      ABC 8.0 8.0 8.0
       PERIODIC NONE
     &END CELL
     &COORD

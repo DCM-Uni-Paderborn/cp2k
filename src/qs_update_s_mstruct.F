@@ -43,10 +43,11 @@ MODULE qs_update_s_mstruct
    USE qs_rho_types,                    ONLY: qs_rho_create,&
                                               qs_rho_type
    USE qs_scf_types,                    ONLY: scf_env_did_change
-   USE skala_gpw_functional,            ONLY: get_skala_native_section,&
-                                              native_skala_gapw_composite_direct_ao,&
+   USE qs_upf_inverse_core,             ONLY: qs_upf_nc_core_prepare
+   USE skala_gpw_functional,            ONLY: native_skala_gapw_composite_direct_ao,&
                                               native_skala_gapw_composite_reference,&
                                               skala_gapw_representation
+   USE skala_model_selection,           ONLY: get_skala_native_section
    USE task_list_methods,               ONLY: generate_qs_task_list
    USE task_list_types,                 ONLY: allocate_task_list,&
                                               deallocate_task_list,&
@@ -58,7 +59,7 @@ MODULE qs_update_s_mstruct
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_update_s_mstruct'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_update_s_mstruct'
 
    PUBLIC :: qs_env_update_s_mstruct
 
@@ -79,7 +80,7 @@ CONTAINS
    SUBROUTINE qs_env_update_s_mstruct(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_env_update_s_mstruct'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_env_update_s_mstruct'
 
       INTEGER                                            :: handle, nk
       LOGICAL                                            :: do_ppl
@@ -145,6 +146,8 @@ CONTAINS
          CALL pw_transfer(rho_nlcc, rho_nlcc_g)
       END IF
 
+      CALL qs_upf_nc_core_prepare(qs_env%ks_env)
+
       ! compute the xcint_weights
       IF (dft_control%qs_control%gapw .OR. dft_control%qs_control%gapw_xc) THEN
          IF (dft_control%qs_control%gapw_control%accurate_xcint) THEN
@@ -191,7 +194,7 @@ CONTAINS
    SUBROUTINE qs_create_task_list(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_create_task_list'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_create_task_list'
 
       CHARACTER(LEN=default_string_length)               :: basis_type
       INTEGER                                            :: handle, isub
@@ -304,9 +307,9 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE qs_env_rebuild_rho(qs_env, rebuild_ao, rebuild_grids)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      LOGICAL, INTENT(in), OPTIONAL                      :: rebuild_ao, rebuild_grids
+      LOGICAL, INTENT(IN), OPTIONAL                      :: rebuild_ao, rebuild_grids
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'qs_env_rebuild_rho'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_env_rebuild_rho'
 
       INTEGER                                            :: handle
       LOGICAL                                            :: do_admm, gapw_xc

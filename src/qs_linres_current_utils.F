@@ -114,7 +114,7 @@ MODULE qs_linres_current_utils
    PRIVATE
    PUBLIC :: current_response, current_env_cleanup, current_env_init
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_linres_current_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_linres_current_utils'
 
 CONTAINS
 
@@ -243,8 +243,7 @@ CONTAINS
          CALL dbcsr_create(matrix=op_p_ao(1)%matrix, &
                            name="OP_P", &
                            dist=dbcsr_dist, matrix_type=dbcsr_type_antisymmetric, &
-                           row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes, &
-                           mutable_work=.TRUE.)
+                           row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes)
          CALL cp_dbcsr_alloc_block_from_nbl(op_p_ao(1)%matrix, sab_orb)
          !
          !

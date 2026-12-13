@@ -10,7 +10,7 @@
 ! **************************************************************************************************
 MODULE gw_utils_compute_integrals
    USE OMP_LIB,                         ONLY: omp_get_thread_num
-   USE ai_contraction_sphi,             ONLY: abc_contract_xsmm
+   USE ai_contraction,                  ONLY: abc_contract_xsmm
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind_set
    USE basis_set_types,                 ONLY: get_gto_basis_set,&
@@ -20,6 +20,7 @@ MODULE gw_utils_compute_integrals
                                               get_cell,&
                                               pbc
    USE coulomb_integral_interface,      ONLY: compute_coulomb_3c,&
+                                              compute_coulomb_3c_derivs,&
                                               coulomb_integral_cleanup,&
                                               coulomb_integral_context_type,&
                                               coulomb_integral_init
@@ -47,15 +48,16 @@ MODULE gw_utils_compute_integrals
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils_compute_integrals'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'gw_utils_compute_integrals'
 
-   PUBLIC :: build_3c_integral_block, build_3c_integral_block_ctx, &
+   PUBLIC :: build_3c_integral_block, build_3c_integral_block_ctx, build_3c_integral_block_images, &
+             build_3c_derivative_block_ctx, &
              gw_3c_ctx_type, gw_3c_ctx_create, gw_3c_ctx_release, &
              gw_3c_ws_type, gw_3c_ws_create, gw_3c_ws_release
 
 ! **************************************************************************************************
 !> \brief Shared read-only context for repeated 3-center integral block builds: screening
-!>        parameters, basis maxima, contracted sphi tables, and the one-time gamma /
+!>        parameters, basis maxima, contracted sphi tables, and the one-time Γ-function /
 !>        truncated-Coulomb table initializations. Create and release OUTSIDE any OMP parallel
 !>        region; creation is MPI-collective when the potential is truncated.
 ! **************************************************************************************************
@@ -279,16 +281,22 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Creates a per-thread 3c workspace: libint object + LIBXSMM contraction buffers.
-!> \param ws ...
-!> \param ctx ...
+!> \param ws per-thread workspace, created here
+!> \param ctx shared context from gw_3c_ctx_create
+!> \param derivative_order 1 for build_3c_derivative_block_ctx, default 0
 ! **************************************************************************************************
-   SUBROUTINE gw_3c_ws_create(ws, ctx)
+   SUBROUTINE gw_3c_ws_create(ws, ctx, derivative_order)
 
       TYPE(gw_3c_ws_type), INTENT(OUT)                   :: ws
       TYPE(gw_3c_ctx_type), INTENT(IN)                   :: ctx
+      INTEGER, INTENT(IN), OPTIONAL                      :: derivative_order
 
+      INTEGER                                            :: my_derivative_order
+
+      my_derivative_order = 0
+      IF (PRESENT(derivative_order)) my_derivative_order = derivative_order
       CALL coulomb_integral_init(ws%integrals, max_am_3c=ctx%max_am, &
-                                 derivative_order=0, library=library_libint)
+                                 derivative_order=my_derivative_order, library=library_libint)
       ALLOCATE (ws%cpp_buffer(ctx%max_nsgfj*ctx%max_ncok), &
                 ws%ccp_buffer(ctx%max_nsgfj*ctx%max_nsgfk*ctx%max_ncoi))
 
@@ -308,27 +316,29 @@ CONTAINS
    END SUBROUTINE gw_3c_ws_release
 
 ! **************************************************************************************************
-!> \brief Computes the 3c integral block (mu(atom_j) nu(atom_k) | P(atom_i)) for ONE atom triple,
+!> \brief Computes the 3c integral block (μ(atom_j) ν(atom_k) | P(atom_i)) for ONE atom triple,
 !>        accumulating into the caller-zeroed int_3c at the given block offsets.
 !>        Thread-safe: reads the frozen ctx + read-only module tables, mutates only its arguments
 !>        and the per-thread ws.
 !> \param int_3c pre-zeroed target; the triple's contribution is accumulated in place
 !> \param ctx shared context from gw_3c_ctx_create
 !> \param ws per-thread workspace from gw_3c_ws_create
-!> \param atom_j ...
-!> \param atom_k ...
-!> \param atom_i ...
-!> \param cell_j ...
-!> \param cell_k ...
-!> \param cell_i ...
+!> \param atom_j atom of the AO function mu
+!> \param atom_k atom of the AO function nu
+!> \param atom_i atom of the RI function P
+!> \param cell_j cell of atom_j (default the reference cell)
+!> \param cell_k cell of atom_k (default the reference cell)
+!> \param cell_i cell of atom_i (default the reference cell)
 !> \param j_offset block offset of atom_j's first sgf in int_3c dim 1 (default 0)
 !> \param k_offset block offset of atom_k's first sgf in int_3c dim 2 (default 0)
 !> \param i_offset block offset of atom_i's first RI sgf in int_3c dim 3 (default 0)
 !> \param screened .TRUE. if the kind-radius screens killed the whole triple (int_3c untouched)
+!> \param i_sets only the RI sets i_sets(1), ..., i_sets(2) of atom_i are computed
+!>        (default all sets)
 ! **************************************************************************************************
    SUBROUTINE build_3c_integral_block_ctx(int_3c, ctx, ws, atom_j, atom_k, atom_i, &
                                           cell_j, cell_k, cell_i, &
-                                          j_offset, k_offset, i_offset, screened)
+                                          j_offset, k_offset, i_offset, screened, i_sets)
 
       REAL(KIND=dp), DIMENSION(:, :, :)                  :: int_3c
       TYPE(gw_3c_ctx_type), INTENT(IN)                   :: ctx
@@ -337,10 +347,11 @@ CONTAINS
       INTEGER, DIMENSION(3), INTENT(IN), OPTIONAL        :: cell_j, cell_k, cell_i
       INTEGER, INTENT(IN), OPTIONAL                      :: j_offset, k_offset, i_offset
       LOGICAL, INTENT(OUT), OPTIONAL                     :: screened
+      INTEGER, DIMENSION(2), INTENT(IN), OPTIONAL        :: i_sets
 
       INTEGER :: block_end_i, block_end_j, block_end_k, block_start_i, block_start_j, &
-         block_start_k, ikind, iset, jkind, jset, kkind, kset, my_i_offset, my_j_offset, &
-         my_k_offset, ncoi, ncoj, ncok, nseti, nsetj, nsetk, sgfi, sgfj, sgfk
+         block_start_k, first_iset, ikind, iset, jkind, jset, kkind, kset, last_iset, my_i_offset, &
+         my_j_offset, my_k_offset, ncoi, ncoj, ncok, nseti, nsetj, nsetk, sgfi, sgfj, sgfk
       INTEGER, DIMENSION(3)                              :: my_cell_i, my_cell_j, my_cell_k
       INTEGER, DIMENSION(:), POINTER                     :: lmax_i, lmax_j, lmax_k, lmin_i, lmin_j, &
                                                             lmin_k, npgfi, npgfj, npgfk, nsgfi, &
@@ -404,7 +415,13 @@ CONTAINS
          RETURN
       END IF
 
-      DO iset = 1, nseti
+      first_iset = 1
+      last_iset = nseti
+      IF (PRESENT(i_sets)) THEN
+         first_iset = i_sets(1)
+         last_iset = i_sets(2)
+      END IF
+      DO iset = first_iset, last_iset
          DO jset = 1, nsetj
             IF (set_radius_j(jset) + set_radius_i(iset) + ctx%dr_ij < dij) CYCLE
             DO kset = 1, nsetk
@@ -456,6 +473,149 @@ CONTAINS
       END DO
 
    END SUBROUTINE build_3c_integral_block_ctx
+
+! **************************************************************************************************
+!> \brief Image-summed 3c integral block for one atom triple, accumulated into int_3c,
+!>          (μ ν|P) = Σ_{R,S} (μ(atom_j, R) ν(atom_k, S) | P(atom_i, 0)),
+!>        R and S in [-image_extent, image_extent]. Screening and thread safety as in
+!>        build_3c_integral_block_ctx.
+!> \param int_3c accumulated target (atom_j sgf, atom_k sgf, atom_i RI sgf)
+!> \param ctx shared context from gw_3c_ctx_create
+!> \param ws per-thread workspace from gw_3c_ws_create
+!> \param atom_j ...
+!> \param atom_k ...
+!> \param atom_i ...
+!> \param image_extent largest image cell index of the AO atoms per direction
+!> \param any_kept .TRUE. if an image triple passed the kind-radius screen
+! **************************************************************************************************
+   SUBROUTINE build_3c_integral_block_images(int_3c, ctx, ws, atom_j, atom_k, atom_i, image_extent, &
+                                             any_kept)
+
+      REAL(KIND=dp), DIMENSION(:, :, :)                  :: int_3c
+      TYPE(gw_3c_ctx_type), INTENT(IN)                   :: ctx
+      TYPE(gw_3c_ws_type), INTENT(INOUT)                 :: ws
+      INTEGER, INTENT(IN)                                :: atom_j, atom_k, atom_i
+      INTEGER, DIMENSION(3), INTENT(IN)                  :: image_extent
+      LOGICAL, INTENT(OUT)                               :: any_kept
+
+      INTEGER :: ikind, img, iset, ix_R, ix_S, iy_R, iy_S, iz_R, iz_S, jkind, jset, kkind, kset, &
+         n_img, n_used, ncoi, ncoj, ncok, nseti, nsetj, nsetk, sgfi, sgfj, sgfk
+      INTEGER, DIMENSION(:), POINTER                     :: lmax_i, lmax_j, lmax_k, lmin_i, lmin_j, &
+                                                            lmin_k, npgfi, npgfj, npgfk, nsgfi, &
+                                                            nsgfj, nsgfk
+      INTEGER, DIMENSION(:, :), POINTER                  :: first_sgf_i, first_sgf_j, first_sgf_k
+      REAL(KIND=dp)                                      :: dij, dik, djk, kind_radius_i, &
+                                                            kind_radius_j, kind_radius_k
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: img_dist, img_rj, img_rk
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: sijk, sijk_contr, sijk_sum
+      REAL(KIND=dp), DIMENSION(3)                        :: ri, rj, rj0, rk, rk0
+      REAL(KIND=dp), DIMENSION(:), POINTER               :: set_radius_i, set_radius_j, set_radius_k
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rpgf_i, rpgf_j, rpgf_k, zeti, zetj, zetk
+
+      ikind = ctx%kind_of(atom_i)
+      jkind = ctx%kind_of(atom_j)
+      kkind = ctx%kind_of(atom_k)
+
+      CALL get_gto_basis_set(ctx%basis_i(ikind)%gto_basis_set, first_sgf=first_sgf_i, &
+                             lmax=lmax_i, lmin=lmin_i, npgf=npgfi, nset=nseti, &
+                             nsgf_set=nsgfi, pgf_radius=rpgf_i, set_radius=set_radius_i, &
+                             zet=zeti, kind_radius=kind_radius_i)
+      CALL get_gto_basis_set(ctx%basis_j(jkind)%gto_basis_set, first_sgf=first_sgf_j, &
+                             lmax=lmax_j, lmin=lmin_j, npgf=npgfj, nset=nsetj, &
+                             nsgf_set=nsgfj, pgf_radius=rpgf_j, set_radius=set_radius_j, &
+                             zet=zetj, kind_radius=kind_radius_j)
+      CALL get_gto_basis_set(ctx%basis_k(kkind)%gto_basis_set, first_sgf=first_sgf_k, &
+                             lmax=lmax_k, lmin=lmin_k, npgf=npgfk, nset=nsetk, &
+                             nsgf_set=nsgfk, pgf_radius=rpgf_k, set_radius=set_radius_k, &
+                             zet=zetk, kind_radius=kind_radius_k)
+
+      ! Image triples that pass the kind-radius triangle screen, in the loop order R, S.
+      ri = pbc(ctx%particle_set(atom_i)%r(1:3), ctx%cell)
+      rj0 = pbc(ctx%particle_set(atom_j)%r(1:3), ctx%cell)
+      rk0 = pbc(ctx%particle_set(atom_k)%r(1:3), ctx%cell)
+      n_img = PRODUCT(2*image_extent + 1)**2
+      ALLOCATE (img_rj(3, n_img), img_rk(3, n_img), img_dist(3, n_img))
+      n_img = 0
+      DO ix_R = -image_extent(1), image_extent(1)
+      DO iy_R = -image_extent(2), image_extent(2)
+      DO iz_R = -image_extent(3), image_extent(3)
+         rj = rj0 + MATMUL(ctx%hmat, REAL([ix_R, iy_R, iz_R], dp))
+         dij = NORM2(rj - ri)
+         IF (kind_radius_j + kind_radius_i + ctx%dr_ij < dij) CYCLE
+         DO ix_S = -image_extent(1), image_extent(1)
+         DO iy_S = -image_extent(2), image_extent(2)
+         DO iz_S = -image_extent(3), image_extent(3)
+            rk = rk0 + MATMUL(ctx%hmat, REAL([ix_S, iy_S, iz_S], dp))
+            djk = NORM2(rk - rj)
+            dik = NORM2(rk - ri)
+            IF (kind_radius_j + kind_radius_k + ctx%dr_jk < djk .OR. &
+                kind_radius_k + kind_radius_i + ctx%dr_ik < dik) CYCLE
+            n_img = n_img + 1
+            img_rj(:, n_img) = rj
+            img_rk(:, n_img) = rk
+            img_dist(:, n_img) = [djk, dij, dik]
+         END DO
+         END DO
+         END DO
+      END DO
+      END DO
+      END DO
+      any_kept = n_img > 0
+
+      DO iset = 1, nseti
+         DO jset = 1, nsetj
+            DO kset = 1, nsetk
+               ncoi = npgfi(iset)*ncoset(lmax_i(iset))
+               ncoj = npgfj(jset)*ncoset(lmax_j(jset))
+               ncok = npgfk(kset)*ncoset(lmax_k(kset))
+               IF (ncoj*ncok*ncoi <= 0) CYCLE
+
+               ! Σ over the images of the primitive integrals of this set triple
+               n_used = 0
+               DO img = 1, n_img
+                  djk = img_dist(1, img)
+                  dij = img_dist(2, img)
+                  dik = img_dist(3, img)
+                  IF (set_radius_j(jset) + set_radius_i(iset) + ctx%dr_ij < dij) CYCLE
+                  IF (set_radius_j(jset) + set_radius_k(kset) + ctx%dr_jk < djk) CYCLE
+                  IF (set_radius_k(kset) + set_radius_i(iset) + ctx%dr_ik < dik) CYCLE
+                  IF (n_used == 0) THEN
+                     ALLOCATE (sijk(ncoj, ncok, ncoi), sijk_sum(ncoj, ncok, ncoi))
+                     sijk_sum(:, :, :) = 0.0_dp
+                  END IF
+                  n_used = n_used + 1
+                  ! compute_coulomb_3c writes only the primitives that pass its own screen
+                  sijk(:, :, :) = 0.0_dp
+                  CALL compute_coulomb_3c(ws%integrals, lmin_j(jset), lmax_j(jset), lmin_k(kset), lmax_k(kset), &
+                                          lmin_i(iset), lmax_i(iset), npgfj(jset), npgfk(kset), npgfi(iset), &
+                                          zetj(:, jset), zetk(:, kset), zeti(:, iset), rpgf_j(:, jset), &
+                                          rpgf_k(:, kset), rpgf_i(:, iset), img_rj(:, img), img_rk(:, img), ri, &
+                                          sijk, ctx%potential_parameter, dab=djk, dac=dij, dbc=dik)
+                  sijk_sum(:, :, :) = sijk_sum(:, :, :) + sijk(:, :, :)
+               END DO
+               IF (n_used == 0) CYCLE
+
+               ALLOCATE (sijk_contr(nsgfj(jset), nsgfk(kset), nsgfi(iset)))
+               CALL abc_contract_xsmm(sijk_contr, sijk_sum, ctx%tspj(jset, jkind)%array, &
+                                      ctx%spk(kset, kkind)%array, ctx%spi(iset, ikind)%array, &
+                                      ncoj, ncok, ncoi, nsgfj(jset), nsgfk(kset), &
+                                      nsgfi(iset), ws%cpp_buffer, ws%ccp_buffer)
+               DEALLOCATE (sijk, sijk_sum)
+
+               sgfi = first_sgf_i(1, iset)
+               sgfj = first_sgf_j(1, jset)
+               sgfk = first_sgf_k(1, kset)
+               int_3c(sgfj:sgfj + nsgfj(jset) - 1, sgfk:sgfk + nsgfk(kset) - 1, sgfi:sgfi + nsgfi(iset) - 1) = &
+                  int_3c(sgfj:sgfj + nsgfj(jset) - 1, sgfk:sgfk + nsgfk(kset) - 1, sgfi:sgfi + nsgfi(iset) - 1) + &
+                  sijk_contr(:, :, :)
+               DEALLOCATE (sijk_contr)
+            END DO
+         END DO
+      END DO
+
+      DEALLOCATE (img_rj, img_rk, img_dist)
+
+   END SUBROUTINE build_3c_integral_block_images
 
 ! **************************************************************************************************
 !> \brief ...
@@ -564,5 +724,129 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE build_3c_integral_block
+
+! **************************************************************************************************
+!> \brief Derivatives of the 3c integrals (μ(atom_j) ν(atom_k) | P(atom_i)) of ONE atom triple
+!>        with respect to the centres R_j of atom_j and R_k of atom_k; the derivative with respect
+!>        to the centre of atom_i is minus their sum. Same screening and contraction as
+!>        build_3c_integral_block_ctx.
+!> \param der_j d/dR_j, indexed (μ, ν, P, Cartesian direction), overwritten
+!> \param der_k d/dR_k, same layout
+!> \param ctx shared context from gw_3c_ctx_create
+!> \param ws per-thread workspace from gw_3c_ws_create with derivative_order = 1
+!> \param atom_j atom of the AO function μ
+!> \param atom_k atom of the AO function ν
+!> \param atom_i atom of the RI function P
+!> \param cell_j cell of atom_j
+!> \param cell_k cell of atom_k
+!> \param cell_i cell of atom_i
+!> \param i_sets only the RI sets i_sets(1), ..., i_sets(2) of atom_i, stored from the first
+!>        function of set i_sets(1) on (default all sets)
+! **************************************************************************************************
+   SUBROUTINE build_3c_derivative_block_ctx(der_j, der_k, ctx, ws, atom_j, atom_k, atom_i, &
+                                            cell_j, cell_k, cell_i, i_sets)
+
+      REAL(KIND=dp), DIMENSION(:, :, :, :), INTENT(OUT)  :: der_j, der_k
+      TYPE(gw_3c_ctx_type), INTENT(IN)                   :: ctx
+      TYPE(gw_3c_ws_type), INTENT(INOUT)                 :: ws
+      INTEGER, INTENT(IN)                                :: atom_j, atom_k, atom_i
+      INTEGER, DIMENSION(3), INTENT(IN)                  :: cell_j, cell_k, cell_i
+      INTEGER, DIMENSION(2), INTENT(IN), OPTIONAL        :: i_sets
+
+      INTEGER                                            :: first_iset, i_xyz, ikind, iset, jkind, &
+                                                            jset, kkind, kset, last_iset, ncoi, &
+                                                            ncoj, ncok, nseti, nsetj, nsetk, sgfi, &
+                                                            sgfj, sgfk
+      INTEGER, DIMENSION(:), POINTER                     :: lmax_i, lmax_j, lmax_k, lmin_i, lmin_j, &
+                                                            lmin_k, npgfi, npgfj, npgfk, nsgfi, &
+                                                            nsgfj, nsgfk
+      INTEGER, DIMENSION(:, :), POINTER                  :: first_sgf_i, first_sgf_j, first_sgf_k
+      REAL(KIND=dp)                                      :: dij, dik, djk, kind_radius_i, &
+                                                            kind_radius_j, kind_radius_k
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: contracted
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :)  :: dijk_j, dijk_k
+      REAL(KIND=dp), DIMENSION(3)                        :: ri, rj, rk
+      REAL(KIND=dp), DIMENSION(:), POINTER               :: set_radius_i, set_radius_j, set_radius_k
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rpgf_i, rpgf_j, rpgf_k, zeti, zetj, zetk
+
+      der_j = 0.0_dp
+      der_k = 0.0_dp
+      ri = pbc(ctx%particle_set(atom_i)%r(1:3), ctx%cell) + MATMUL(ctx%hmat, REAL(cell_i, dp))
+      rj = pbc(ctx%particle_set(atom_j)%r(1:3), ctx%cell) + MATMUL(ctx%hmat, REAL(cell_j, dp))
+      rk = pbc(ctx%particle_set(atom_k)%r(1:3), ctx%cell) + MATMUL(ctx%hmat, REAL(cell_k, dp))
+      djk = NORM2(rk - rj)
+      dij = NORM2(rj - ri)
+      dik = NORM2(rk - ri)
+
+      ikind = ctx%kind_of(atom_i)
+      jkind = ctx%kind_of(atom_j)
+      kkind = ctx%kind_of(atom_k)
+      CALL get_gto_basis_set(ctx%basis_i(ikind)%gto_basis_set, first_sgf=first_sgf_i, &
+                             lmax=lmax_i, lmin=lmin_i, npgf=npgfi, nset=nseti, &
+                             nsgf_set=nsgfi, pgf_radius=rpgf_i, set_radius=set_radius_i, &
+                             zet=zeti, kind_radius=kind_radius_i)
+      CALL get_gto_basis_set(ctx%basis_j(jkind)%gto_basis_set, first_sgf=first_sgf_j, &
+                             lmax=lmax_j, lmin=lmin_j, npgf=npgfj, nset=nsetj, &
+                             nsgf_set=nsgfj, pgf_radius=rpgf_j, set_radius=set_radius_j, &
+                             zet=zetj, kind_radius=kind_radius_j)
+      CALL get_gto_basis_set(ctx%basis_k(kkind)%gto_basis_set, first_sgf=first_sgf_k, &
+                             lmax=lmax_k, lmin=lmin_k, npgf=npgfk, nset=nsetk, &
+                             nsgf_set=nsgfk, pgf_radius=rpgf_k, set_radius=set_radius_k, &
+                             zet=zetk, kind_radius=kind_radius_k)
+      IF (kind_radius_j + kind_radius_i + ctx%dr_ij < dij .OR. &
+          kind_radius_j + kind_radius_k + ctx%dr_jk < djk .OR. &
+          kind_radius_k + kind_radius_i + ctx%dr_ik < dik) RETURN
+
+      first_iset = 1
+      last_iset = nseti
+      IF (PRESENT(i_sets)) THEN
+         first_iset = i_sets(1)
+         last_iset = i_sets(2)
+      END IF
+      DO iset = first_iset, last_iset
+         DO jset = 1, nsetj
+            IF (set_radius_j(jset) + set_radius_i(iset) + ctx%dr_ij < dij) CYCLE
+            DO kset = 1, nsetk
+               IF (set_radius_j(jset) + set_radius_k(kset) + ctx%dr_jk < djk) CYCLE
+               IF (set_radius_k(kset) + set_radius_i(iset) + ctx%dr_ik < dik) CYCLE
+               ncoi = npgfi(iset)*ncoset(lmax_i(iset))
+               ncoj = npgfj(jset)*ncoset(lmax_j(jset))
+               ncok = npgfk(kset)*ncoset(lmax_k(kset))
+               IF (ncoj*ncok*ncoi <= 0) CYCLE
+               sgfi = first_sgf_i(1, iset) - first_sgf_i(1, first_iset) + 1
+               sgfj = first_sgf_j(1, jset)
+               sgfk = first_sgf_k(1, kset)
+               ALLOCATE (dijk_j(ncoj, ncok, ncoi, 3), dijk_k(ncoj, ncok, ncoi, 3), SOURCE=0.0_dp)
+               CALL compute_coulomb_3c_derivs(dijk_j, dijk_k, &
+                                              lmin_j(jset), lmax_j(jset), npgfj(jset), &
+                                              zetj(:, jset), rpgf_j(:, jset), rj, &
+                                              lmin_k(kset), lmax_k(kset), npgfk(kset), &
+                                              zetk(:, kset), rpgf_k(:, kset), rk, &
+                                              lmin_i(iset), lmax_i(iset), npgfi(iset), &
+                                              zeti(:, iset), rpgf_i(:, iset), ri, &
+                                              djk, dij, dik, ws%integrals, ctx%potential_parameter)
+               ALLOCATE (contracted(nsgfj(jset), nsgfk(kset), nsgfi(iset)))
+               DO i_xyz = 1, 3
+                  CALL abc_contract_xsmm(contracted, dijk_j(:, :, :, i_xyz), &
+                                         ctx%tspj(jset, jkind)%array, &
+                                         ctx%spk(kset, kkind)%array, ctx%spi(iset, ikind)%array, &
+                                         ncoj, ncok, ncoi, nsgfj(jset), nsgfk(kset), &
+                                         nsgfi(iset), ws%cpp_buffer, ws%ccp_buffer)
+                  der_j(sgfj:sgfj + nsgfj(jset) - 1, sgfk:sgfk + nsgfk(kset) - 1, &
+                        sgfi:sgfi + nsgfi(iset) - 1, i_xyz) = contracted
+                  CALL abc_contract_xsmm(contracted, dijk_k(:, :, :, i_xyz), &
+                                         ctx%tspj(jset, jkind)%array, &
+                                         ctx%spk(kset, kkind)%array, ctx%spi(iset, ikind)%array, &
+                                         ncoj, ncok, ncoi, nsgfj(jset), nsgfk(kset), &
+                                         nsgfi(iset), ws%cpp_buffer, ws%ccp_buffer)
+                  der_k(sgfj:sgfj + nsgfj(jset) - 1, sgfk:sgfk + nsgfk(kset) - 1, &
+                        sgfi:sgfi + nsgfi(iset) - 1, i_xyz) = contracted
+               END DO
+               DEALLOCATE (dijk_j, dijk_k, contracted)
+            END DO
+         END DO
+      END DO
+
+   END SUBROUTINE build_3c_derivative_block_ctx
 
 END MODULE gw_utils_compute_integrals

@@ -98,7 +98,7 @@ MODULE qs_linres_op
              fm_scale_by_pbc_AC, polar_operators, polar_operators_local, &
              polar_operators_local_wannier, polar_operators_berry
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_linres_op'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_linres_op'
 
 ! **************************************************************************************************
 
@@ -242,8 +242,7 @@ CONTAINS
       CALL dbcsr_create(matrix=op_ao(1)%matrix, &
                         name="op_ao", &
                         dist=dbcsr_dist, matrix_type=dbcsr_type_no_symmetry, &
-                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes, &
-                        mutable_work=.TRUE.)
+                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes)
       CALL cp_dbcsr_alloc_block_from_nbl(op_ao(1)%matrix, sab_all)
       CALL dbcsr_set(op_ao(1)%matrix, 0.0_dp)
 
@@ -307,8 +306,7 @@ CONTAINS
       CALL dbcsr_create(matrix=op_ao(1)%matrix, &
                         name="op_ao", &
                         dist=dbcsr_dist, matrix_type=dbcsr_type_antisymmetric, &
-                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes, &
-                        mutable_work=.TRUE.)
+                        row_blk_size=row_blk_sizes, col_blk_size=row_blk_sizes)
       CALL cp_dbcsr_alloc_block_from_nbl(op_ao(1)%matrix, sab_orb)
       CALL dbcsr_set(op_ao(1)%matrix, 0.0_dp)
 
@@ -1364,7 +1362,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE fm_scale_by_pbc_AC(matrix, ra, rc, cell, ixyz)
       TYPE(cp_fm_type), INTENT(IN)                       :: matrix
-      REAL(KIND=dp), DIMENSION(:, :), INTENT(in)         :: ra, rc
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: ra, rc
       TYPE(cell_type), POINTER                           :: cell
       INTEGER, INTENT(IN)                                :: ixyz
 

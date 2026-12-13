@@ -162,7 +162,7 @@ MODULE response_solver
 
    ! Global parameters
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'response_solver'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'response_solver'
 
    PUBLIC :: response_calculation, response_equation, response_force, response_force_xtb, &
              response_equation_new
@@ -480,7 +480,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: unit_nr
       LOGICAL, INTENT(IN), OPTIONAL                      :: silent
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'response_solver_write_input'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'response_solver_write_input'
 
       INTEGER                                            :: handle, max_iter_lanczos, s_sqrt_method, &
                                                             s_sqrt_order, solver_method
@@ -1250,9 +1250,9 @@ CONTAINS
          DO ispin = 1, nspins
             CALL pw_zero(vhxc_rspace)
             IF (gapw) THEN
-               CALL pw_transfer(v_hartree_rspace_gs, vhxc_rspace)
+               CALL pw_copy(v_hartree_rspace_gs, vhxc_rspace)
             ELSE IF (gapw_xc) THEN
-               CALL pw_transfer(vh_rspace, vhxc_rspace)
+               CALL pw_copy(vh_rspace, vhxc_rspace)
             END IF
             CALL integrate_v_rspace(v_rspace=vhxc_rspace, &
                                     hmat=scrm(ispin), pmat=mpa(ispin), &
@@ -1271,8 +1271,7 @@ CONTAINS
          END IF
       ELSE ! original GPW with Standard Hartree as Potential
          DO ispin = 1, nspins
-            CALL pw_transfer(vh_rspace, vhxc_rspace)
-            CALL pw_axpy(vxc_rspace(ispin), vhxc_rspace)
+            CALL pw_axpy(vhxc_rspace, vh_rspace, vxc_rspace(ispin))
             CALL integrate_v_rspace(v_rspace=vhxc_rspace, &
                                     hmat=scrm(ispin), pmat=mpa(ispin), &
                                     qs_env=qs_env, gapw=gapw, calculate_forces=.TRUE.)
@@ -2859,7 +2858,7 @@ CONTAINS
          POINTER                                         :: matrix_whz
       REAL(KIND=dp), INTENT(IN)                          :: eps_filter
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'calculate_whz_ao_matrix'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_whz_ao_matrix'
 
       INTEGER                                            :: handle, ispin, nspins
       REAL(KIND=dp)                                      :: scaling

@@ -38,6 +38,7 @@ MODULE qs_fgxc
                                               pw_env_type
    USE pw_grids,                        ONLY: pw_grid_compare
    USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy,&
                                               pw_scale,&
                                               pw_transfer,&
                                               pw_zero
@@ -82,7 +83,7 @@ MODULE qs_fgxc
    ! *** Public subroutines ***
    PUBLIC :: qs_fgxc_create, qs_fgxc_release
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_fgxc'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_fgxc'
 
 ! **************************************************************************************************
 
@@ -120,7 +121,7 @@ CONTAINS
       TYPE(rho_atom_type), DIMENSION(:), POINTER         :: rhof_atom_set, rhog_atom_set
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_fgxc_create'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_fgxc_create'
 
       INTEGER                                            :: handle, ispin, nspins, nsteps, order
       LOGICAL                                            :: analytic_2nd_deriv, analytic_3rd_deriv, &
@@ -194,7 +195,7 @@ CONTAINS
                   CALL auxbas_pw_pool%create_pw(weights_g)
                   CALL xc_pw_pool%create_pw(weights_g_uf)
                   CALL pw_transfer(weights, weights_g)
-                  CALL pw_transfer(weights_g, weights_g_uf)
+                  CALL pw_copy(weights_g, weights_g_uf)
                   CALL pw_transfer(weights_g_uf, weights_uf)
                   CALL xc_pw_pool%give_back_pw(weights_g_uf)
                   CALL auxbas_pw_pool%give_back_pw(weights_g)
@@ -240,14 +241,14 @@ CONTAINS
                   DO ispin = 1, SIZE(fxc_rho)
                      CALL auxbas_pw_pool%create_pw(fxc_rho(ispin))
                      CALL pw_transfer(fxc_rho_uf(ispin), xc_g_uf)
-                     CALL pw_transfer(xc_g_uf, xc_g)
+                     CALL pw_copy(xc_g_uf, xc_g)
                      CALL pw_transfer(xc_g, fxc_rho(ispin))
                      CALL xc_pw_pool%give_back_pw(fxc_rho_uf(ispin))
                   END DO
                   DO ispin = 1, SIZE(gxc_rho)
                      CALL auxbas_pw_pool%create_pw(gxc_rho(ispin))
                      CALL pw_transfer(gxc_rho_uf(ispin), xc_g_uf)
-                     CALL pw_transfer(xc_g_uf, xc_g)
+                     CALL pw_copy(xc_g_uf, xc_g)
                      CALL pw_transfer(xc_g, gxc_rho(ispin))
                      CALL xc_pw_pool%give_back_pw(gxc_rho_uf(ispin))
                   END DO
@@ -268,14 +269,14 @@ CONTAINS
                   DO ispin = 1, SIZE(fxc_tau)
                      CALL auxbas_pw_pool%create_pw(fxc_tau(ispin))
                      CALL pw_transfer(fxc_tau_uf(ispin), xc_g_uf)
-                     CALL pw_transfer(xc_g_uf, xc_g)
+                     CALL pw_copy(xc_g_uf, xc_g)
                      CALL pw_transfer(xc_g, fxc_tau(ispin))
                      CALL xc_pw_pool%give_back_pw(fxc_tau_uf(ispin))
                   END DO
                   DO ispin = 1, SIZE(gxc_tau)
                      CALL auxbas_pw_pool%create_pw(gxc_tau(ispin))
                      CALL pw_transfer(gxc_tau_uf(ispin), xc_g_uf)
-                     CALL pw_transfer(xc_g_uf, xc_g)
+                     CALL pw_copy(xc_g_uf, xc_g)
                      CALL pw_transfer(xc_g, gxc_tau(ispin))
                      CALL xc_pw_pool%give_back_pw(gxc_tau_uf(ispin))
                   END DO
@@ -369,7 +370,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: is_triplet, spinflip
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: fxc_rho, fxc_tau, gxc_rho, gxc_tau
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_fgxc_analytic'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_fgxc_analytic'
 
       INTEGER                                            :: handle, ispin, nspins, spindim
       INTEGER, DIMENSION(2, 3)                           :: bo
@@ -484,7 +485,7 @@ CONTAINS
       CALL xc_rho_set_update(rho1_set, rho1_r, rho1_g, tau1_r, needs, &
                              section_get_ival(xc_section, "XC_GRID%XC_DERIV"), &
                              section_get_ival(xc_section, "XC_GRID%XC_SMOOTH_RHO"), &
-                             pw_pool, spinflip=do_sf)
+                             pw_pool, spinflip=do_sf, ground_state_rho_set=rho0_set)
 
       ! Calculate exchange correlation kernel
       ! Needs
@@ -534,7 +535,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: is_triplet, spinflip
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: fxc_rho, fxc_tau, gxc_rho, gxc_tau
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_fgxc_gdiff'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_fgxc_gdiff'
 
       INTEGER                                            :: handle, ispin, istep, nspins, nstep
       LOGICAL                                            :: do_sf
@@ -692,7 +693,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: is_triplet, spinflip
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: fxc_rho, fxc_tau, gxc_rho, gxc_tau
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_fgxc_fgdiff'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_fgxc_fgdiff'
       REAL(KIND=dp), PARAMETER                           :: epsrho = 5.e-4_dp
 
       INTEGER                                            :: handle, ispin, istep, nspins, nstep

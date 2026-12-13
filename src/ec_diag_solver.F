@@ -90,7 +90,7 @@ MODULE ec_diag_solver
 
    ! Global parameters
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'ec_diag_solver'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ec_diag_solver'
 
    PUBLIC :: ec_diag_solver_gamma, ec_diag_solver_kp, ec_ot_diag_solver, ec_ls_init, ec_ls_solver
 
@@ -253,7 +253,7 @@ CONTAINS
                                     ec_env%sab_orb, fmwork, overlap_rs=matrix_s)
 
       ec_env%ekTS = 0.0_dp
-      mos => ec_env%kpoints%kp_env(1)%kpoint_env%mos
+      mos => ec_env%kpoints%kp_env(1)%mos
       DO ispin = 1, SIZE(mos)
          ec_env%ekTS = ec_env%ekTS + mos(ispin)%kTS
       END DO
@@ -288,7 +288,7 @@ CONTAINS
       TYPE(dbcsr_p_type), DIMENSION(:, :), &
          INTENT(INOUT), POINTER                          :: matrix_p, matrix_w
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'ec_ot_diag_solver'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'ec_ot_diag_solver'
 
       INTEGER                                            :: handle, homo, ikind, iounit, ispin, &
                                                             max_iter, nao, nkind, nmo, nspins
@@ -488,7 +488,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks, matrix_s
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'ec_ls_init'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'ec_ls_init'
 
       INTEGER                                            :: handle, ispin, nspins
       TYPE(dft_control_type), POINTER                    :: dft_control

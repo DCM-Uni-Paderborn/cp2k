@@ -36,7 +36,7 @@ MODULE eri_mme_lattice_summation
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .FALSE.
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'eri_mme_lattice_summation'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'eri_mme_lattice_summation'
 
    PUBLIC :: &
       ellipsoid_bounds, &
@@ -260,6 +260,7 @@ CONTAINS
       INTEGER                                            :: i, i_xyz, order_1, order_2
       REAL(KIND=dp)                                      :: ns1_G1, ns1_G2, ns2_G, ns2_R, ns3_R1, &
                                                             ns3_R2, vol_G
+
       CALL eri_mme_3c_get_rads(la_max, lb_max, lc_max, zeta, zetb, zetc, a_mm, G_min, R_min, sum_precision, &
                                G_rads_1=G_rads_1, R_rads_2=R_rads_2, R_rads_3=R_rads_3)
 
@@ -423,8 +424,8 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: pot_par
 
       COMPLEX(KIND=dp)                                   :: exp_tot
-      INTEGER, DIMENSION(3)                              :: l_xyz
       INTEGER                                            :: gx, gy, gz, k, l, lco, lx, ly, lz
+      INTEGER, DIMENSION(3)                              :: l_xyz
       COMPLEX(KIND=dp), DIMENSION(ncoset(l_max))         :: Ig
       REAL(KIND=dp)                                      :: G_rads_sq, G_sq
       REAL(KIND=dp), DIMENSION(3)                        :: G, G_x, G_y, G_z
@@ -736,7 +737,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE pgf_sum_3c_1d(S_G, RA, RB, RC, zeta, zetb, zetc, a_mm, lgth, R_bounds_3)
       REAL(KIND=dp), DIMENSION(0:, 0:, 0:), INTENT(OUT)  :: S_G
-      REAL(KIND=dp), INTENT(IN)                          :: RA, RB, RC, zeta, zetb, zetc, a_mm, lgth
+      REAL(KIND=dp), INTENT(IN)                          :: RA, RB, RC, zeta, zetb, zetc, a_mm, &
+                                                            lgth
       REAL(KIND=dp), DIMENSION(2), INTENT(IN)            :: R_bounds_3
 
       INTEGER                                            :: l_max, m_max, n_max
@@ -807,7 +809,7 @@ CONTAINS
 !> \return ...
 ! **************************************************************************************************
    PURE FUNCTION nsum_product_3c_gspace_1d(ns_G, ns_R)
-      REAL(KIND=dp), INTENT(IN) :: ns_G, ns_R
+      REAL(KIND=dp), INTENT(IN)                          :: ns_G, ns_R
       INTEGER(KIND=int_8)                                :: nsum_product_3c_gspace_1d
 
       nsum_product_3c_gspace_1d = MIN(19, NINT(ns_G*(3 + ns_R*2)))
@@ -849,9 +851,11 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: RA, RB, RC, zeta, zetb, zetc, a_mm, lgth
       REAL(KIND=dp), DIMENSION(2), INTENT(IN)            :: R_c
 
-      INTEGER                                            :: ll, mm, l, k, l_max, m, m_max, n, n_max, rr1, rr2, t, l_tot_max
-      REAL(KIND=dp)                                      :: alpha, dR, exp_tot, R, R1, R2, R_offset, &
-                                                            R_pow_t, R_tmp, rr1_delta, rr2_delta, c1, c2, c3
+      INTEGER                                            :: k, l, l_max, l_tot_max, ll, m, m_max, &
+                                                            mm, n, n_max, rr1, rr2, t
+      REAL(KIND=dp)                                      :: alpha, c1, c2, c3, dR, exp_tot, R, R1, &
+                                                            R2, R_offset, R_pow_t, R_tmp, &
+                                                            rr1_delta, rr2_delta
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: S_R_t
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: h_to_c
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: E
@@ -980,9 +984,11 @@ CONTAINS
                PURE SUBROUTINE pgf_sum_3c_rspace_1d_${l_max}$_${m_max}$_${n_max}$_exp_${prop_exp}$ ( &
                   S_R, RA, RB, RC, zeta, zetb, zetc, a_mm, lgth, R_c)
                   REAL(KIND=dp), DIMENSION(0:, 0:, 0:), INTENT(OUT)  :: S_R
-                  REAL(KIND=dp), INTENT(IN)                          :: RA, RB, RC, zeta, zetb, zetc, a_mm, lgth
+                  REAL(KIND=dp), INTENT(IN)                          :: RA, RB, RC, zeta, zetb, &
+                                                                        zetc, a_mm, lgth
                   REAL(KIND=dp), DIMENSION(2), INTENT(IN)            :: R_c
-                  INTEGER                                            :: rr1, rr2, rr2_l, rr2_r, rr1_l, rr1_r
+                  INTEGER                                            :: rr1, rr2, rr2_l, rr2_r, &
+                                                                        rr1_l, rr1_r
                   REAL(KIND=dp)                                      :: alpha, alpha_E, dR, exp2_Rsq, R, R1, R_offset, &
                                                                         R_pow_t, R_tmp, rr1_delta, rr2_delta
 
@@ -1018,7 +1024,7 @@ CONTAINS
                   #:endfor
 
                   #:if prop_exp
-                     exp_dRsq = exp(-alpha*dR*dR)
+                     exp_dRsq = EXP(-alpha*dR*dR)
                      exp_2dRsq = exp_dRsq*exp_dRsq
                   #:endif
 
@@ -1045,14 +1051,14 @@ CONTAINS
                      R = R_tmp + (rr2_l)*dR
 
                      #:if prop_exp
-                        exp2_2RdR = exp(-2*alpha*R*dR)
-                        exp2_Rsq = exp(-alpha*R*R)
+                        exp2_2RdR = EXP(-2*alpha*R*dR)
+                        exp2_Rsq = EXP(-alpha*R*R)
                      #:endif
 
                      DO rr2 = rr2_l, rr2_r
                         R_pow_t = 1.0_dp
                         #:if not prop_exp
-                           exp2_Rsq = exp(-alpha*R*R)
+                           exp2_Rsq = EXP(-alpha*R*R)
                         #:endif
                         #:for t in range(0, l_tot_max + 1)
                            S_R_t_${t}$ = S_R_t_${t}$+R_pow_t*exp2_Rsq
@@ -1076,7 +1082,7 @@ CONTAINS
                      #:endfor
 
                      ! H --> HH
-                     E_0_0_0 = exp(-alpha_E*(RA - RB - R1)*(RA - RB - R1))
+                     E_0_0_0 = EXP(-alpha_E*(RA - RB - R1)*(RA - RB - R1))
 
                      #:if l_tot_max > 0
                         c1 = 1.0_dp/(zeta + zetb)
@@ -1299,9 +1305,9 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: sum_order
       LOGICAL, INTENT(IN), OPTIONAL                      :: coulomb
 
-      INTEGER, DIMENSION(3)                              :: G1c, G2c, G3c
       INTEGER                                            :: g1x, g1y, g1z, g2x, g2y, g2z, g3x, g3y, &
                                                             g3z
+      INTEGER, DIMENSION(3)                              :: G1c, G2c, G3c
       COMPLEX(KIND=dp), DIMENSION(ncoset(l_max), ncoset( &
                                   m_max), ncoset(n_max))                          :: S_G_c
       LOGICAL                                            :: use_coulomb

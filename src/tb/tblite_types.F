@@ -56,7 +56,7 @@ MODULE tblite_types
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'tblite_types'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'tblite_types'
 
    PUBLIC :: tblite_type, deallocate_tblite_type, allocate_tblite_type
 #if defined(__TBLITE_GXTB)
@@ -171,21 +171,12 @@ MODULE tblite_types
       TYPE(xtb_calculator)                               :: calc
       ! Geometry-dependent caches: Coulomb, dispersion and additional interactions.
       ! Refreshed by tb_init_ham, reused for SCC potentials, energies and gradients.
-#if defined(__TBLITE_GXTB)
-      TYPE(container_cache)                              :: cache = container_cache()
-      TYPE(container_cache)                              :: dcache = container_cache()
-      TYPE(container_cache)                              :: icache = container_cache()
-      TYPE(wavefunction_type)                            :: wfn = wavefunction_type()
-      TYPE(potential_type)                               :: pot = potential_type()
-      TYPE(cp2k_tblite_broyden_mixer_type), ALLOCATABLE  :: mixer
-#else
       TYPE(container_cache)                              :: cache
       TYPE(container_cache)                              :: dcache
       TYPE(container_cache)                              :: icache
       TYPE(wavefunction_type)                            :: wfn
       TYPE(potential_type)                               :: pot
-      CLASS(mixer_type), ALLOCATABLE                     :: mixer
-#endif
+      TYPE(cp2k_tblite_broyden_mixer_type), ALLOCATABLE  :: mixer
       TYPE(param_record), ALLOCATABLE                    :: param
 #endif
 

@@ -163,6 +163,8 @@ MODULE force_env_methods
    USE qs_apt_fdiff_methods,            ONLY: apt_fdiff
    USE qs_basis_rotation_methods,       ONLY: qs_basis_rotation
    USE qs_energy_types,                 ONLY: qs_energy_type
+   USE qs_environment_methods,          ONLY: qs_env_rebuild_pw_env,&
+                                              qs_env_symmetry_grids
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type,&
                                               set_qs_env
@@ -187,7 +189,7 @@ MODULE force_env_methods
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'force_env_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'force_env_methods'
 
    PUBLIC :: force_env_create, &
              force_env_calc_energy_force, &
@@ -220,7 +222,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL :: calc_force, consistent_energies, skip_external_control, &
          eval_energy_forces, require_consistent_energy_force, linres, calc_stress_tensor
 
-      REAL(kind=dp), PARAMETER                           :: ateps = 1.0E-6_dp
+      REAL(KIND=dp), PARAMETER                           :: ateps = 1.0E-6_dp
 
       CHARACTER(LEN=default_string_length)               :: unit_string
       INTEGER                                            :: ikind, nat, ndigits, nfixed_atoms, &
@@ -651,6 +653,11 @@ CONTAINS
       CALL set_kpoint_info(kpoints, full_grid=use_full_grid, &
                            inversion_symmetry_only=use_inversion_symmetry_only)
 
+      IF (dynamic_symmetry .AND. ALLOCATED(kpoints%integration_grids)) THEN
+         ! A changing cell can alter the PW grids and their spatial group.
+         CALL qs_env_rebuild_pw_env(force_env%qs_env)
+         CALL qs_env_symmetry_grids(force_env%qs_env, kpoints%integration_grids, kpoints%angular_rotations)
+      END IF
       CALL kpoint_reset_initialization(kpoints)
       CALL kpoint_initialize(kpoints, particle_set, cell)
       CALL kpoint_env_initialize(kpoints, para_env, blacs_env, with_aux_fit=dft_control%do_admm)
@@ -724,7 +731,7 @@ CONTAINS
       TYPE(force_env_type), POINTER                      :: force_env
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: dx
 
-      REAL(kind=dp), PARAMETER                           :: default_dx = 0.001_dp
+      REAL(KIND=dp), PARAMETER                           :: default_dx = 0.001_dp
 
       CHARACTER(LEN=default_string_length)               :: unit_string
       INTEGER                                            :: i, ip, iq, j, k, method_id, natom, &

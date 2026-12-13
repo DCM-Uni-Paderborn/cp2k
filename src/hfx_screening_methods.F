@@ -37,11 +37,11 @@ MODULE hfx_screening_methods
    IMPLICIT NONE
    PRIVATE
 
-   PUBLIC :: update_pmax_mat, &
+   PUBLIC :: get_1D_idx, update_pmax_mat, &
              calc_screening_functions, &
              calc_pair_dist_radii
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'hfx_screening_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_screening_methods'
 
 !***
 

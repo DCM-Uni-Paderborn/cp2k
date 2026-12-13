@@ -35,6 +35,7 @@ MODULE qs_dispersion_utils
                                               qs_environment_type
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
+   USE skala_model_selection,           ONLY: skala_dispersion_reference
    USE string_utilities,                ONLY: lowercase,&
                                               uppercase
 #include "./base/base_uses.f90"
@@ -43,11 +44,12 @@ MODULE qs_dispersion_utils
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_dispersion_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_dispersion_utils'
 
    PUBLIC :: qs_dispersion_env_set, qs_write_dispersion, &
              qs_scaling_dftd3, qs_scaling_dftd3bj
-   PUBLIC :: cellhash, xc_functional_to_d_name, xc_functional_to_d4_name_int, xc_functional_detect_expanded
+   PUBLIC :: cellhash, xc_functional_to_d_name, xc_functional_to_d4_name_int, &
+             xc_functional_detect_expanded
 
 ! **************************************************************************************************
 CONTAINS
@@ -57,8 +59,8 @@ CONTAINS
 !> \param d_functional_name ...
 ! **************************************************************************************************
    SUBROUTINE xc_functional_to_d_name(xc_functional_name, d_functional_name)
-      CHARACTER(len=*), INTENT(IN)                       :: xc_functional_name
-      CHARACTER(len=*), INTENT(OUT)                      :: d_functional_name
+      CHARACTER(LEN=*), INTENT(IN)                       :: xc_functional_name
+      CHARACTER(LEN=*), INTENT(OUT)                      :: d_functional_name
 
       IF (TRIM(ADJUSTL(xc_functional_name)) == "BP") THEN
          d_functional_name = "bp86"
@@ -76,7 +78,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE xc_functional_to_d4_name_int(xc_functional_id, xc_functional_name)
       INTEGER, INTENT(IN)                                :: xc_functional_id
-      CHARACTER(len=*), INTENT(OUT)                      :: xc_functional_name
+      CHARACTER(LEN=*), INTENT(OUT)                      :: xc_functional_name
 
       SELECT CASE (xc_functional_id)
       CASE (xc_funct_pbe)
@@ -104,9 +106,9 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE xc_functional_detect_expanded(xc_fun_section, xc_functional_name)
       TYPE(section_vals_type), POINTER                   :: xc_fun_section
-      CHARACTER(len=*), INTENT(OUT)                      :: xc_functional_name
+      CHARACTER(LEN=*), INTENT(OUT)                      :: xc_functional_name
 
-      CHARACTER(len=20), ALLOCATABLE                     :: sub_names(:)
+      CHARACTER(LEN=20), ALLOCATABLE                     :: sub_names(:)
       INTEGER                                            :: i, n_explicit
       LOGICAL :: has_becke88, has_lyp, has_mgga_c_r2scan, has_mgga_c_scan, has_mgga_x_r2scan, &
          has_mgga_x_scan, has_optx, has_p86c, has_pbe0_13, has_vwn, has_xalpha
@@ -123,6 +125,10 @@ CONTAINS
 
       DO i = 1, xc_fun_section%section%n_subsections
          sub_section => xc_fun_section%subs_vals(i, 1)%section_vals
+         SELECT CASE (TRIM(ADJUSTL(sub_section%section%name)))
+         CASE ("GAUXC", "SKALA_NATIVE")
+            CYCLE
+         END SELECT
          IF (SIZE(sub_section%values, 2) > 0) THEN
             n_explicit = n_explicit + 1
             sub_names(n_explicit) = TRIM(ADJUSTL(sub_section%section%name))
@@ -175,9 +181,9 @@ CONTAINS
       TYPE(qs_dispersion_type), POINTER                  :: dispersion_env
       TYPE(section_vals_type), POINTER                   :: xc_section
 
-      CHARACTER(len=default_string_length)               :: xc_functional_name
+      CHARACTER(LEN=default_string_length)               :: xc_functional_name
       INTEGER                                            :: xc_functional_id
-      LOGICAL                                            :: exfun, explicit
+      LOGICAL                                            :: exfun, explicit, skala_reference
       REAL(dp), POINTER                                  :: params(:), scal(:)
       TYPE(section_vals_type), POINTER                   :: nl_section, pp_section, vdw_section, &
                                                             xc_fun_section
@@ -202,7 +208,10 @@ CONTAINS
       xc_fun_section => section_vals_get_subs_vals(xc_section, "XC_FUNCTIONAL")
       CALL section_vals_val_get(xc_fun_section, "_SECTION_PARAMETERS_", i_val=xc_functional_id)
       IF (xc_functional_id == xc_funct_no_shortcut .OR. xc_functional_id == xc_none) THEN
-         CALL xc_functional_detect_expanded(xc_fun_section, xc_functional_name)
+         CALL skala_dispersion_reference(xc_section, xc_functional_name, skala_reference)
+         IF (.NOT. skala_reference) THEN
+            CALL xc_functional_detect_expanded(xc_fun_section, xc_functional_name)
+         END IF
       ELSE
          CALL xc_functional_to_d4_name_int(xc_functional_id, xc_functional_name)
       END IF
@@ -225,13 +234,7 @@ CONTAINS
                CALL section_vals_val_get(pp_section, "REFERENCE_FUNCTIONAL", explicit=exfun)
                IF (.NOT. exfun) THEN
                   CALL xc_functional_to_d_name(xc_functional_name, dispersion_env%ref_functional)
-                  IF (dispersion_env%ref_functional == "none") THEN
-                     CALL cp_abort(__LOCATION__, &
-                                   "D2 vdW: XC_FUNCTIONAL not supported. "// &
-                                   "Set REFERENCE_FUNCTIONAL explicitly. "// &
-                                   "Go to https://www.chemie.uni-bonn.de/grimme/de/software/dft-d3/ "// &
-                                   "for a full list of supported functionals")
-                  END IF
+                  CALL require_dispersion_reference(dispersion_env%ref_functional, "D2")
                ELSE
                   CALL section_vals_val_get(vdw_section, &
                                             "PAIR_POTENTIAL%REFERENCE_FUNCTIONAL", &
@@ -279,13 +282,7 @@ CONTAINS
                CALL section_vals_val_get(pp_section, "REFERENCE_FUNCTIONAL", explicit=exfun)
                IF (.NOT. exfun) THEN
                   CALL xc_functional_to_d_name(xc_functional_name, dispersion_env%ref_functional)
-                  IF (dispersion_env%ref_functional == "none") THEN
-                     CALL cp_abort(__LOCATION__, &
-                                   "D3 vdW: XC_FUNCTIONAL not supported. "// &
-                                   "Set REFERENCE_FUNCTIONAL explicitly. "// &
-                                   "Go to https://www.chemie.uni-bonn.de/grimme/de/software/dft-d3/ for a full "// &
-                                   "list of supported functionals")
-                  END IF
+                  CALL require_dispersion_reference(dispersion_env%ref_functional, "D3")
                ELSE
                   CALL section_vals_val_get(vdw_section, &
                                             "PAIR_POTENTIAL%REFERENCE_FUNCTIONAL", &
@@ -362,9 +359,7 @@ CONTAINS
                                             "PAIR_POTENTIAL%REFERENCE_FUNCTIONAL", &
                                             c_val=dispersion_env%ref_functional)
                END IF
-               IF (TRIM(ADJUSTL(dispersion_env%ref_functional)) == "none") THEN
-                  CPABORT("D4: XC_FUNCTIONAL not supported. Set REFERENCE_FUNCTIONAL explicitly.")
-               END IF
+               CALL require_dispersion_reference(dispersion_env%ref_functional, "D4")
             ELSE
                CALL section_vals_val_get(pp_section, "D4_SCALING", r_vals=scal)
                dispersion_env%s6 = scal(1)
@@ -424,7 +419,7 @@ CONTAINS
    SUBROUTINE qs_write_dispersion(qs_env, dispersion_env, ounit)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(qs_dispersion_type), POINTER                  :: dispersion_env
-      INTEGER, INTENT(in), OPTIONAL                      :: ounit
+      INTEGER, INTENT(IN), OPTIONAL                      :: ounit
 
       CHARACTER(LEN=2)                                   :: symbol
       INTEGER                                            :: i, ikind, nkind, output_unit
@@ -562,13 +557,36 @@ CONTAINS
    END SUBROUTINE qs_write_dispersion
 
 ! **************************************************************************************************
+!> \brief Abort when no dispersion reference functional could be determined.
+!>        Shared by the D2, D3 and D4 setup so the check and message live in one place.
+!> \param ref_functional the resolved reference functional (may be "none")
+!> \param method dispersion method label (D2, D3 or D4)
+! **************************************************************************************************
+   SUBROUTINE require_dispersion_reference(ref_functional, method)
+      CHARACTER(LEN=*), INTENT(IN)                       :: ref_functional, method
+
+      CHARACTER(LEN=default_string_length)               :: functional
+
+      functional = ref_functional
+      CALL uppercase(functional)
+      IF (TRIM(ADJUSTL(functional)) == "NONE") THEN
+         CALL cp_abort(__LOCATION__, &
+                       TRIM(method)//" vdW: cannot determine the reference functional. "// &
+                       "Set REFERENCE_FUNCTIONAL explicitly (for GAUXC set FUNCTIONAL explicitly). "// &
+                       "See https://www.chemie.uni-bonn.de/grimme/de/software/dft-d3/ "// &
+                       "for the supported functionals.")
+      END IF
+
+   END SUBROUTINE require_dispersion_reference
+
+! **************************************************************************************************
 !> \brief ...
 !> \param scaling ...
 !> \param ref_functional ...
 ! **************************************************************************************************
    SUBROUTINE qs_scaling_dftd2(scaling, ref_functional)
-      REAL(KIND=dp), INTENT(inout)                       :: scaling
-      CHARACTER(LEN=default_string_length), INTENT(in)   :: ref_functional
+      REAL(KIND=dp), INTENT(INOUT)                       :: scaling
+      CHARACTER(LEN=default_string_length), INTENT(IN)   :: ref_functional
 
       CHARACTER(LEN=default_string_length)               :: functional
 
@@ -608,8 +626,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE qs_scaling_dftd3(s6, sr6, s8, sr8, ref_functional)
 
-      REAL(KIND=dp), INTENT(inout)                       :: s6, sr6, s8, sr8
-      CHARACTER(LEN=default_string_length), INTENT(in)   :: ref_functional
+      REAL(KIND=dp), INTENT(INOUT)                       :: s6, sr6, s8, sr8
+      CHARACTER(LEN=default_string_length), INTENT(IN)   :: ref_functional
 
       CHARACTER(LEN=default_string_length)               :: functional
 
@@ -622,6 +640,8 @@ CONTAINS
       ! alternatively see the parameter file for the s-dftd3 program:
       ! https://github.com/dftd3/simple-dftd3/blob/main/assets/parameters.toml
       SELECT CASE (TRIM(functional))
+      CASE ("SKALA", "SKALA-1.1", "SKALA1.1")
+         CPABORT("SKALA requires D3(BJ); use TYPE DFTD3(BJ), not zero damping.")
       CASE DEFAULT
          CPABORT("No DFT-D3 values available for this functional:"//TRIM(ref_functional))
       CASE ("B1B95")
@@ -989,8 +1009,8 @@ CONTAINS
 !> \param ref_functional ...
 ! **************************************************************************************************
    SUBROUTINE qs_scaling_dftd3bj(s6, a1, s8, a2, ref_functional)
-      REAL(KIND=dp), INTENT(inout)                       :: s6, a1, s8, a2
-      CHARACTER(LEN=default_string_length), INTENT(in)   :: ref_functional
+      REAL(KIND=dp), INTENT(INOUT)                       :: s6, a1, s8, a2
+      CHARACTER(LEN=default_string_length), INTENT(IN)   :: ref_functional
 
       CHARACTER(LEN=default_string_length)               :: functional
 

@@ -60,7 +60,6 @@ MODULE qs_neighbor_lists
                                               dp,&
                                               int_8
    USE kpoint_types,                    ONLY: kpoint_type
-   USE mathlib,                         ONLY: erfc_cutoff
    USE message_passing,                 ONLY: mp_para_env_type
    USE molecule_types,                  ONLY: molecule_type
    USE particle_types,                  ONLY: particle_type
@@ -117,7 +116,7 @@ MODULE qs_neighbor_lists
       INTEGER, DIMENSION(:), POINTER           :: list => NULL()
    END TYPE local_lists
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_neighbor_lists'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_neighbor_lists'
 
    ! private counter, used to version qs neighbor lists
    INTEGER, SAVE, PRIVATE :: last_qs_neighbor_list_id_nr = 0
@@ -136,7 +135,7 @@ CONTAINS
    SUBROUTINE atom2d_cleanup(atom2d)
       TYPE(local_atoms_type), DIMENSION(:)               :: atom2d
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'atom2d_cleanup'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'atom2d_cleanup'
 
       INTEGER                                            :: handle, ikind
 
@@ -184,7 +183,7 @@ CONTAINS
       LOGICAL                                            :: molecule_only
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'atom2d_build'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'atom2d_build'
 
       INTEGER                                            :: atom_a, handle, ia, iat, iatom, &
                                                             iatom_local, ikind, imol, natom, &
@@ -295,21 +294,20 @@ CONTAINS
       LOGICAL, OPTIONAL                                  :: molecular
       TYPE(section_vals_type), POINTER                   :: force_env_section
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'build_qs_neighbor_lists'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_qs_neighbor_lists'
 
       CHARACTER(LEN=2)                                   :: element_symbol, element_symbol2
       CHARACTER(LEN=default_string_length)               :: print_key_path
-      INTEGER                                            :: handle, hfx_pot, ikind, ingp, iw, jkind, &
-                                                            maxatom, ngp, nkind, zat
+      INTEGER                                            :: handle, ikind, ingp, iw, jkind, maxatom, &
+                                                            ngp, nkind, zat
       LOGICAL :: all_potential_present, almo, cneo_potential_present, dftb, do_hfx, dokp, &
          gth_potential_present, lri_optbas, lrigpw, mic, molecule_only, nddo, paw_atom, &
          paw_atom_present, rigpw, sgp_potential_present, stable_images, xtb
       LOGICAL, ALLOCATABLE, DIMENSION(:) :: all_present, aux_fit_present, aux_present, &
          cneo_present, core_present, default_present, nonbond1_atom, nonbond2_atom, oce_present, &
          orb_present, ppl_present, ppnl_present, ri_present, xb1_atom, xb2_atom
-      REAL(dp)                                           :: almo_rcov, almo_rvdw, eps_schwarz, &
-                                                            gxtb_radius, omega, pdist, rcut, &
-                                                            roperator, subcells
+      REAL(dp)                                           :: almo_rcov, almo_rvdw, gxtb_radius, &
+                                                            pdist, rcut, roperator, subcells
       REAL(dp), ALLOCATABLE, DIMENSION(:) :: all_pot_rad, aux_fit_radius, c_radius, calpha, &
          core_radius, nuc_orb_radius, oce_radius, orb_radius, ppl_radius, ppnl_radius, ri_radius, &
          zeff
@@ -667,23 +665,14 @@ CONTAINS
          ! plus a range for the operator
          IF (do_hfx) THEN
 
-            !case study on the HFX potential: TC, SR or Overlap?
-            CALL section_vals_val_get(hfx_sections, "INTERACTION_POTENTIAL%POTENTIAL_TYPE", i_val=hfx_pot)
-
-            SELECT CASE (hfx_pot)
-            CASE (do_potential_id)
-               roperator = 0.0_dp
-            CASE (do_potential_truncated)
-               CALL section_vals_val_get(hfx_sections, "INTERACTION_POTENTIAL%CUTOFF_RADIUS", r_val=roperator)
-            CASE (do_potential_mix_cl_trunc)
-               CALL section_vals_val_get(hfx_sections, "INTERACTION_POTENTIAL%CUTOFF_RADIUS", r_val=roperator)
-            CASE (do_potential_short)
-               CALL section_vals_val_get(hfx_sections, "INTERACTION_POTENTIAL%OMEGA", r_val=omega)
-               CALL section_vals_val_get(hfx_sections, "SCREENING%EPS_SCHWARZ", r_val=eps_schwarz)
-               CALL erfc_cutoff(eps_schwarz, omega, roperator)
-            CASE DEFAULT
-               CPABORT("HFX potential not available for K-points (NYI)")
-            END SELECT
+            ASSOCIATE (potential => qs_env%x_data(1, 1)%potential_parameter)
+               SELECT CASE (potential%potential_type)
+               CASE (do_potential_id, do_potential_mix_cl_trunc, do_potential_short, do_potential_truncated)
+                  roperator = potential%cutoff_radius
+               CASE DEFAULT
+                  CPABORT("HFX potential not available for K-points (NYI)")
+               END SELECT
+            END ASSOCIATE
 
             IF (dft_control%do_admm) THEN
                CALL pair_radius_setup(aux_fit_present, aux_fit_present, aux_fit_radius, aux_fit_radius, &
@@ -1183,7 +1172,7 @@ CONTAINS
       INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: atomb_to_keep
       LOGICAL, INTENT(IN), OPTIONAL                      :: stable_images
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'build_neighbor_lists'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_neighbor_lists'
 
       INTEGER :: atom_a, atom_b, handle, i, iab, iatom, iatom_local, iatom_subcell, icell, ikind, &
          inode, j, jatom, jatom_local, jcell, jkind, k, kcell, maxat, mol_a, mol_b, natom, nentry, &
@@ -1813,10 +1802,10 @@ CONTAINS
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: ab
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
-      INTEGER, INTENT(in)                                :: output_unit
+      INTEGER, INTENT(IN)                                :: output_unit
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'write_neighbor_distribution'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'write_neighbor_distribution'
       LOGICAL, PARAMETER                                 :: full_output = .FALSE.
 
       INTEGER                                            :: handle, ikind, inode, ipe, jkind, n, &

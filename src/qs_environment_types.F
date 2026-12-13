@@ -123,8 +123,6 @@ MODULE qs_environment_types
                                               qs_matrix_pools_type
    USE qs_mo_types,                     ONLY: deallocate_mo_set,&
                                               mo_set_type
-   USE qs_native_grid_cache,            ONLY: native_grid_cache_type,&
-                                              release_native_grid_cache
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_oce_types,                    ONLY: deallocate_oce_set,&
                                               oce_matrix_type
@@ -155,6 +153,11 @@ MODULE qs_environment_types
                                               semi_empirical_si_type
    USE semi_empirical_types,            ONLY: se_taper_release,&
                                               se_taper_type
+   USE skala_env_types,                 ONLY: skala_env_create,&
+                                              skala_env_finalize,&
+                                              skala_env_release,&
+                                              skala_gpw_state_type
+   USE skala_gpw_functional,            ONLY: skala_gpw_release_caches
    USE task_list_types,                 ONLY: task_list_type
    USE tblite_types,                    ONLY: deallocate_tblite_type,&
                                               tblite_type
@@ -172,7 +175,7 @@ MODULE qs_environment_types
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_environment_types'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_environment_types'
 
    ! Public data types
 
@@ -334,7 +337,7 @@ MODULE qs_environment_types
       ! tblite
       TYPE(tblite_type), POINTER                            :: tb_tblite => Null()
       TYPE(cp_gauxc_cache_type), POINTER                    :: gauxc_cache => NULL()
-      TYPE(native_grid_cache_type)                         :: native_grid_cache
+      TYPE(skala_gpw_state_type), POINTER                   :: skala => NULL()
    END TYPE qs_environment_type
 
 CONTAINS
@@ -508,6 +511,8 @@ CONTAINS
 !> \param rhs ...
 !> \param do_rixs ...
 !> \param tb_tblite ...
+!> \param matrix_metric Orbital normalization metric, including USPP augmentation when present.
+!> \param matrix_metric_kp Metric in the image-indexed representation.
 !> \date    23.01.2002
 !> \author  MK
 !> \version 1.0
@@ -540,7 +545,7 @@ CONTAINS
                          WannierCentres, atprop, ls_scf_env, do_transport, transport_env, v_hartree_rspace, &
                          s_mstruct_changed, rho_changed, potential_changed, forces_up_to_date, mscfg_env, almo_scf_env, &
                          gradient_history, variable_history, embed_pot, spin_embed_pot, polar_env, mos_last_converged, &
-                         eeq, rhs, do_rixs, tb_tblite)
+                         eeq, rhs, do_rixs, tb_tblite, matrix_metric, matrix_metric_kp)
 
       TYPE(qs_environment_type), INTENT(IN)              :: qs_env
       TYPE(atomic_kind_type), DIMENSION(:), OPTIONAL, &
@@ -638,7 +643,7 @@ CONTAINS
       TYPE(cp_ddapc_type), OPTIONAL, POINTER             :: cp_ddapc_env
       TYPE(cp_ddapc_ewald_type), OPTIONAL, POINTER       :: cp_ddapc_ewald
       REAL(KIND=dp), DIMENSION(:, :), OPTIONAL, POINTER  :: outer_scf_history
-      INTEGER, INTENT(out), OPTIONAL                     :: outer_scf_ihistory
+      INTEGER, INTENT(OUT), OPTIONAL                     :: outer_scf_ihistory
       TYPE(hfx_type), DIMENSION(:, :), OPTIONAL, POINTER :: x_data
       TYPE(et_coupling_type), OPTIONAL, POINTER          :: et_coupling
       TYPE(qs_dftb_pairpot_type), DIMENSION(:, :), &
@@ -682,6 +687,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), OPTIONAL, POINTER     :: eeq, rhs
       LOGICAL, OPTIONAL                                  :: do_rixs
       TYPE(tblite_type), OPTIONAL, POINTER               :: tb_tblite
+      TYPE(dbcsr_p_type), OPTIONAL, POINTER              :: matrix_metric(:), matrix_metric_kp(:, :)
 
       TYPE(rho0_mpole_type), POINTER                     :: rho0_m
 
@@ -825,6 +831,8 @@ CONTAINS
                       matrix_vxc=matrix_vxc, &
                       kinetic=kinetic, &
                       matrix_s=matrix_s, &
+                      matrix_metric=matrix_metric, &
+                      matrix_metric_kp=matrix_metric_kp, &
                       matrix_s_RI_aux=matrix_s_RI_aux, &
                       matrix_ks_im_kp=matrix_ks_im_kp, &
                       matrix_w=matrix_w, &
@@ -1029,6 +1037,8 @@ CONTAINS
 
       NULLIFY (qs_env%tb_tblite)
       NULLIFY (qs_env%gauxc_cache)
+
+      CALL skala_env_create(qs_env%skala)
 
    END SUBROUTINE init_qs_env
 
@@ -1714,7 +1724,8 @@ CONTAINS
          DEALLOCATE (qs_env%gauxc_cache)
       END IF
 
-      CALL release_native_grid_cache(qs_env%native_grid_cache)
+      CALL skala_gpw_release_caches(qs_env%skala)
+      CALL skala_env_finalize(qs_env%skala)
 
    END SUBROUTINE qs_env_release
 
@@ -1947,7 +1958,8 @@ CONTAINS
          DEALLOCATE (qs_env%gauxc_cache)
       END IF
 
-      CALL release_native_grid_cache(qs_env%native_grid_cache)
+      CALL skala_gpw_release_caches(qs_env%skala)
+      CALL skala_env_release(qs_env%skala)
 
    END SUBROUTINE qs_env_part_release
 

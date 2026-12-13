@@ -64,7 +64,7 @@ MODULE trexio_utils
    USE kpoint_methods, ONLY: kpoint_env_initialize, kpoint_init_cell_index, &
                              kpoint_initialize, kpoint_initialize_mo_set, &
                              kpoint_initialize_mos
-   USE kpoint_types, ONLY: kpoint_env_p_type, &
+   USE kpoint_types, ONLY: kpoint_env_type, &
                            get_kpoint_info, get_kpoint_env, kpoint_create, kpoint_release
    USE qs_neighbor_list_types, ONLY: neighbor_list_set_p_type
    USE qs_scf_diagonalization, ONLY: do_general_diag_kp
@@ -121,7 +121,7 @@ MODULE trexio_utils
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'trexio_utils'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'trexio_utils'
 
    PUBLIC :: write_trexio, read_trexio
 
@@ -136,13 +136,13 @@ CONTAINS
    SUBROUTINE write_trexio(qs_env, trexio_section, energy_derivative)
       TYPE(qs_environment_type), INTENT(IN), POINTER     :: qs_env
       TYPE(section_vals_type), INTENT(IN), POINTER       :: trexio_section
-      TYPE(dbcsr_p_type), INTENT(IN), DIMENSION(:), POINTER, OPTIONAL  :: energy_derivative
+      TYPE(dbcsr_p_type), INTENT(IN), DIMENSION(:), POINTER, OPTIONAL :: energy_derivative
 
 #ifdef __TREXIO
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'write_trexio'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'write_trexio'
 
       INTEGER                                            :: handle, output_unit, unit_trexio
-      CHARACTER(len=default_path_length)                 :: filename, filename_dE
+      CHARACTER(LEN=default_path_length)                 :: filename, filename_dE
       INTEGER(trexio_t)                                  :: f        ! The TREXIO file handle
       INTEGER(trexio_exit_code)                          :: rc       ! TREXIO return code
       LOGICAL                                            :: explicit, do_kpoints, ecp_semi_local, &
@@ -162,7 +162,7 @@ CONTAINS
       TYPE(sgp_potential_type), POINTER                  :: sgp_potential
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos_kp
-      TYPE(kpoint_env_p_type), DIMENSION(:), POINTER     :: kp_env
+      TYPE(kpoint_env_type), DIMENSION(:), POINTER       :: kp_env
       TYPE(mp_para_env_type), POINTER                    :: para_env, para_env_inter_kp
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct
@@ -802,7 +802,7 @@ CONTAINS
       mo_num = 0
       IF (do_kpoints) THEN
          CALL get_kpoint_info(trexio_kpoints, kp_env=kp_env, nkp=nkp, use_real_wfn=use_real_wfn)
-         CALL get_kpoint_env(kp_env(1)%kpoint_env, mos=mos_kp)
+         CALL get_kpoint_env(kp_env(1), mos=mos_kp)
          DO ispin = 1, nspins
             CALL get_mo_set(mos_kp(ispin), nmo=nmo)
             nmo_spin(ispin) = nmo
@@ -863,7 +863,7 @@ CONTAINS
                IF (ikp >= kp_range(1) .AND. ikp <= kp_range(2)) THEN
                   ikp_loc = ikp - kp_range(1) + 1
                   ! get the mo set for this kpoint
-                  CALL get_kpoint_env(kp_env(ikp_loc)%kpoint_env, mos=mos_kp)
+                  CALL get_kpoint_env(kp_env(ikp_loc), mos=mos_kp)
 
                   IF (use_real_wfn) THEN
                      IF (mos_kp(ispin)%use_mo_coeff_b) THEN
@@ -1170,7 +1170,7 @@ CONTAINS
       LOGICAL, INTENT(OUT)                               :: created
 
 #ifdef __TREXIO
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'prepare_trexio_kpoint_grid'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'prepare_trexio_kpoint_grid'
 
       CHARACTER(LEN=default_string_length)               :: kp_scheme, reuse_reason
       INTEGER                                            :: aligned_blocks, aligned_max_size, handle, &
@@ -1343,17 +1343,17 @@ CONTAINS
 !> \param energy_derivative the energy derivative to read from the trexio file
 ! **************************************************************************************************
    SUBROUTINE read_trexio(qs_env, trexio_filename, mo_set_trexio, energy_derivative)
-      TYPE(qs_environment_type), INTENT(IN), POINTER                    :: qs_env
-      CHARACTER(len=*), INTENT(IN), OPTIONAL                            :: trexio_filename
-      TYPE(mo_set_type), INTENT(OUT), DIMENSION(:), POINTER, OPTIONAL   :: mo_set_trexio
-      TYPE(dbcsr_p_type), INTENT(OUT), DIMENSION(:), POINTER, OPTIONAL  :: energy_derivative
+      TYPE(qs_environment_type), INTENT(IN), POINTER     :: qs_env
+      CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: trexio_filename
+      TYPE(mo_set_type), INTENT(OUT), DIMENSION(:), POINTER, OPTIONAL :: mo_set_trexio
+      TYPE(dbcsr_p_type), INTENT(OUT), DIMENSION(:), POINTER, OPTIONAL :: energy_derivative
 
 #ifdef __TREXIO
 
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'read_trexio'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'read_trexio'
 
       INTEGER                                            :: handle, output_unit, unit_dE
-      CHARACTER(len=default_path_length)                 :: filename, filename_dE
+      CHARACTER(LEN=default_path_length)                 :: filename, filename_dE
       INTEGER(trexio_t)                                  :: f        ! The TREXIO file handle
       INTEGER(trexio_exit_code)                          :: rc       ! TREXIO return code
 
@@ -1369,11 +1369,13 @@ CONTAINS
                                                             row, col, row_size, col_size, &
                                                             row_offset, col_offset, myprint
       INTEGER, DIMENSION(2)                              :: nmo_spin, electron_num
-      INTEGER, DIMENSION(:), ALLOCATABLE                 :: mo_spin, shell_ang_mom, trexio_to_cp2k_ang_mom
+      INTEGER, DIMENSION(:), ALLOCATABLE                 :: mo_spin, shell_ang_mom, &
+                                                            trexio_to_cp2k_ang_mom
 
       REAL(KIND=dp)                                      :: zeff, maxocc
       REAL(KIND=dp), DIMENSION(:), ALLOCATABLE           :: mo_energy, mo_occupation, charge
-      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: mo_coefficient, mos_sgf, coord, dEdP, temp
+      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: mo_coefficient, mos_sgf, coord, dEdP, &
+                                                            temp
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: data_block
 
       TYPE(cp_logger_type), POINTER                      :: logger

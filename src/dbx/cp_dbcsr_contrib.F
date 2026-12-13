@@ -36,11 +36,23 @@ MODULE cp_dbcsr_contrib
    PUBLIC :: dbcsr_dot, dbcsr_dot_batch
    PUBLIC :: dbcsr_trace
    PUBLIC :: dbcsr_get_block_diag
+   PUBLIC :: dbcsr_block_diag_type, dbcsr_block_diag_create, dbcsr_block_diag_sum_add, &
+             dbcsr_block_diag_release
    PUBLIC :: dbcsr_scale_by_vector
    PUBLIC :: dbcsr_get_diag
    PUBLIC :: dbcsr_set_diag
    PUBLIC :: dbcsr_checksum
    PUBLIC :: dbcsr_print
+
+   TYPE dbcsr_diag_block_type
+      REAL(KIND=dp), DIMENSION(:, :), POINTER :: block => NULL()
+   END TYPE dbcsr_diag_block_type
+
+   TYPE dbcsr_block_diag_type
+      TYPE(dbcsr_diag_block_type), ALLOCATABLE, DIMENSION(:) :: blocks
+      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:), POINTER       :: data => NULL()
+      TYPE(mp_comm_type)                                     :: group = mp_comm_type()
+   END TYPE dbcsr_block_diag_type
 
 CONTAINS
 
@@ -54,7 +66,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix_a, matrix_b
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix_c
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_hadamard_product'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_hadamard_product'
 
       INTEGER                                            :: col, handle, nblkrows_tot_a, &
                                                             nblkrows_tot_b, nblkrows_tot_c, row
@@ -99,7 +111,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       REAL(dp)                                           :: norm
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_maxabs'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_maxabs'
 
       INTEGER                                            :: handle
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
@@ -134,7 +146,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       REAL(dp)                                           :: norm
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_frobenius_norm'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_frobenius_norm'
 
       INTEGER                                            :: col, handle, row
       LOGICAL                                            :: has_symmetry
@@ -177,7 +189,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       REAL(dp)                                           :: norm
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_gershgorin_norm'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_gershgorin_norm'
 
       INTEGER                                            :: col, col_offset, handle, i, j, ncol, &
                                                             nrow, row, row_offset
@@ -236,7 +248,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
       LOGICAL, OPTIONAL                                  :: keep_sparsity
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_init_random'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_init_random'
 
       INTEGER                                            :: col, col_size, handle, ncol, nrow, row, &
                                                             row_size
@@ -276,7 +288,7 @@ CONTAINS
    SUBROUTINE dbcsr_reserve_diag_blocks(matrix)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_reserve_diag_blocks'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_reserve_diag_blocks'
 
       INTEGER                                            :: handle, i, k, mynode, nblkcols_total, &
                                                             nblkrows_total, owner
@@ -316,7 +328,7 @@ CONTAINS
    SUBROUTINE dbcsr_reserve_all_blocks(matrix)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_reserve_all_blocks'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_reserve_all_blocks'
 
       INTEGER                                            :: handle, i, j, k, n
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: cols, rows
@@ -351,9 +363,9 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE dbcsr_add_on_diag(matrix, alpha)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      REAL(kind=dp), INTENT(IN)                          :: alpha
+      REAL(KIND=dp), INTENT(IN)                          :: alpha
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_add_on_diag'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_add_on_diag'
 
       INTEGER                                            :: col, col_size, handle, i, row, row_size
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
@@ -411,10 +423,9 @@ CONTAINS
    SUBROUTINE dbcsr_dot_batch(matrix_a, matrix_b, trace, comm)
       TYPE(dbcsr_p_type), INTENT(IN)                     :: matrix_a(:), matrix_b(:)
       REAL(KIND=dp), INTENT(OUT)                         :: trace(SIZE(matrix_a))
-
       CLASS(mp_comm_type), INTENT(IN), OPTIONAL          :: comm
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_dot_batch'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_dot_batch'
 
       INTEGER                                            :: col, handle, i, row
       LOGICAL                                            :: found_b, has_symmetry
@@ -478,7 +489,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       REAL(KIND=dp), INTENT(OUT)                         :: trace
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_trace'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_trace'
 
       INTEGER                                            :: col, col_size, handle, i, row, row_size
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
@@ -519,9 +530,9 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       TYPE(dbcsr_type), INTENT(INOUT)                    :: diag
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_get_block_diag'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_get_block_diag'
 
-      CHARACTER(len=default_string_length)               :: name
+      CHARACTER(LEN=default_string_length)               :: name
       INTEGER                                            :: col, handle, row
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
       TYPE(dbcsr_iterator_type)                          :: iter
@@ -549,6 +560,113 @@ CONTAINS
    END SUBROUTINE dbcsr_get_block_diag
 
 ! **************************************************************************************************
+!> \brief Creates a replicated array of all diagonal blocks of matrix.
+!> \param diag ...
+!> \param matrix ...
+!> \param copy_data If .TRUE. (default), copies and replicates matrix's diagonal blocks;
+!>                  if .FALSE., initializes all diagonal blocks to zero.
+! **************************************************************************************************
+   SUBROUTINE dbcsr_block_diag_create(diag, matrix, copy_data)
+      TYPE(dbcsr_block_diag_type), INTENT(OUT)           :: diag
+      TYPE(dbcsr_type), INTENT(IN)                       :: matrix
+      LOGICAL, INTENT(IN), OPTIONAL                      :: copy_data
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_block_diag_create'
+
+      INTEGER                                            :: col, handle, i, nblk, nze, off, row
+      INTEGER, DIMENSION(:), POINTER                     :: col_blk_size, row_blk_size
+      LOGICAL                                            :: my_copy_data
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
+      TYPE(dbcsr_iterator_type)                          :: iter
+
+      CALL timeset(routineN, handle)
+      CPASSERT(omp_get_num_threads() == 1)
+
+      my_copy_data = .TRUE.
+      IF (PRESENT(copy_data)) my_copy_data = copy_data
+
+      CALL dbcsr_get_info(matrix, row_blk_size=row_blk_size, col_blk_size=col_blk_size, &
+                          group=diag%group)
+      nblk = MIN(SIZE(row_blk_size), SIZE(col_blk_size))
+      nze = SUM(row_blk_size(1:nblk)*col_blk_size(1:nblk))
+
+      ALLOCATE (diag%data(MAX(1, nze)))
+      diag%data(:) = 0.0_dp
+      ALLOCATE (diag%blocks(nblk))
+      off = 0
+      DO i = 1, nblk
+         IF (row_blk_size(i) > 0 .AND. col_blk_size(i) > 0) THEN
+            diag%blocks(i)%block(1:row_blk_size(i), 1:col_blk_size(i)) => &
+               diag%data(off + 1:off + row_blk_size(i)*col_blk_size(i))
+            off = off + row_blk_size(i)*col_blk_size(i)
+         ELSE
+            diag%blocks(i)%block(1:row_blk_size(i), 1:col_blk_size(i)) => diag%data(1:0)
+         END IF
+      END DO
+
+      IF (my_copy_data) THEN
+!$OMP PARALLEL DEFAULT(NONE) SHARED(matrix, diag) PRIVATE(iter, row, col, block)
+         CALL dbcsr_iterator_readonly_start(iter, matrix)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, row, col, block)
+            IF (row == col) THEN
+               diag%blocks(row)%block(:, :) = block(:, :)
+            END IF
+         END DO
+         CALL dbcsr_iterator_stop(iter)
+!$OMP END PARALLEL
+         IF (nze > 0) CALL diag%group%sum(diag%data(1:nze))
+      END IF
+
+      CALL timestop(handle)
+   END SUBROUTINE dbcsr_block_diag_create
+
+! **************************************************************************************************
+!> \brief Sums replicated diagonal blocks across ranks and adds them to matrix's diagonal blocks.
+!> \param diag ...
+!> \param matrix ...
+! **************************************************************************************************
+   SUBROUTINE dbcsr_block_diag_sum_add(diag, matrix)
+      TYPE(dbcsr_block_diag_type), INTENT(INOUT)         :: diag
+      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_block_diag_sum_add'
+
+      INTEGER                                            :: col, handle, row
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
+      TYPE(dbcsr_iterator_type)                          :: iter
+
+      CALL timeset(routineN, handle)
+      CPASSERT(omp_get_num_threads() == 1)
+
+      CALL diag%group%sum(diag%data)
+
+!$OMP PARALLEL DEFAULT(NONE) SHARED(matrix, diag) PRIVATE(iter, row, col, block)
+      CALL dbcsr_iterator_start(iter, matrix)
+      DO WHILE (dbcsr_iterator_blocks_left(iter))
+         CALL dbcsr_iterator_next_block(iter, row, col, block)
+         IF (row == col) THEN
+            block(:, :) = block(:, :) + diag%blocks(row)%block(:, :)
+         END IF
+      END DO
+      CALL dbcsr_iterator_stop(iter)
+!$OMP END PARALLEL
+
+      CALL timestop(handle)
+   END SUBROUTINE dbcsr_block_diag_sum_add
+
+! **************************************************************************************************
+!> \brief Releases a replicated block-diagonal container.
+!> \param diag ...
+! **************************************************************************************************
+   SUBROUTINE dbcsr_block_diag_release(diag)
+      TYPE(dbcsr_block_diag_type), INTENT(INOUT)         :: diag
+
+      IF (ALLOCATED(diag%blocks)) DEALLOCATE (diag%blocks)
+      IF (ASSOCIATED(diag%data)) DEALLOCATE (diag%data)
+   END SUBROUTINE dbcsr_block_diag_release
+
+! **************************************************************************************************
 !> \brief Scales the rows/columns of given matrix.
 !> \param matrix Matrix to be scaled in-place.
 !> \param alpha Vector with scaling factors.
@@ -559,7 +677,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: alpha
       CHARACTER(LEN=*), INTENT(IN)                       :: side
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_scale_by_vector'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_scale_by_vector'
 
       INTEGER                                            :: col_offset, col_size, handle, i, &
                                                             nfullcols_total, nfullrows_total, &
@@ -619,7 +737,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: diag
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_get_diag'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_get_diag'
 
       INTEGER                                            :: col, col_size, handle, i, &
                                                             nfullcols_total, nfullrows_total, row, &
@@ -663,7 +781,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: diag
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_set_diag'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_set_diag'
 
       INTEGER                                            :: col, col_size, handle, i, &
                                                             nfullcols_total, nfullrows_total, row, &
@@ -711,7 +829,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: pos
       REAL(KIND=dp)                                      :: checksum
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_checksum'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_checksum'
 
       INTEGER                                            :: col_offset, col_size, handle, i, j, &
                                                             row_offset, row_size
@@ -768,9 +886,9 @@ CONTAINS
       CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: variable_name
       INTEGER, INTENT(IN), OPTIONAL                      :: unit_nr
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'dbcsr_print'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'dbcsr_print'
 
-      CHARACTER(len=default_string_length)               :: my_variable_name, name
+      CHARACTER(LEN=default_string_length)               :: my_variable_name, name
       INTEGER :: col_offset, col_size, handle, i, iw, j, nblkcols_total, nblkrows_total, &
          nfullcols_total, nfullrows_total, row_offset, row_size
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block

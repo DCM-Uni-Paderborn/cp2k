@@ -19,6 +19,7 @@ MODULE qs_matrix_w
                                               cp_cfm_type
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_p_type,&
+                                              dbcsr_scale,&
                                               dbcsr_set
    USE cp_fm_pool_types,                ONLY: cp_fm_pool_type,&
                                               fm_pool_get_el_struct
@@ -28,10 +29,9 @@ MODULE qs_matrix_w
    USE cp_fm_types,                     ONLY: cp_fm_create,&
                                               cp_fm_release,&
                                               cp_fm_type
-   USE dft_plus_u,                      ONLY: lowdin_kp_apply_mo,&
-                                              plus_u
-   USE input_constants,                 ONLY: gxtb,&
-                                              plus_u_lowdin
+   USE dft_plus_u,                      ONLY: plus_u,&
+                                              plus_u_kp_apply_mo
+   USE input_constants,                 ONLY: gxtb
    USE kinds,                           ONLY: dp
    USE kpoint_methods,                  ONLY: kpoint_density_matrices,&
                                               kpoint_density_transform,&
@@ -55,6 +55,8 @@ MODULE qs_matrix_w
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_weighted_images
    USE scf_control_types,               ONLY: scf_control_type
 #include "./base/base_uses.f90"
 
@@ -64,7 +66,7 @@ MODULE qs_matrix_w
 
 ! *** Global parameters ***
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_matrix_w'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_matrix_w'
 
    PUBLIC :: compute_matrix_w
 
@@ -75,20 +77,20 @@ CONTAINS
 !>        into separate subroutine
 !> \param qs_env ...
 !> \param calc_forces ...
-!> \param include_lowdin_forces include the Lowdin overlap derivative before the W(k) transform
+!> \param include_hubbard_forces Include the Hubbard overlap derivative before the W(k) transform
 !> \par History
 !>      05.2013 created [Florian Schiffmann]
 ! **************************************************************************************************
 
-   SUBROUTINE compute_matrix_w(qs_env, calc_forces, include_lowdin_forces)
+   SUBROUTINE compute_matrix_w(qs_env, calc_forces, include_hubbard_forces)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN)                                :: calc_forces
-      LOGICAL, INTENT(IN), OPTIONAL                      :: include_lowdin_forces
+      LOGICAL, INTENT(IN), OPTIONAL                      :: include_hubbard_forces
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'compute_matrix_w'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_matrix_w'
 
       INTEGER                                            :: handle, is, ispin, nao, nspin
-      LOGICAL                                            :: do_kpoints, has_unit_metric
+      LOGICAL                                            :: do_kpoints, has_unit_metric, symmetrize
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_ks, matrix_s, matrix_w, &
                                                             mo_derivs, rho_ao
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -107,6 +109,7 @@ CONTAINS
 
          IF (do_kpoints) THEN
             BLOCK
+               LOGICAL :: project_hamiltonian
                TYPE(cp_fm_type), DIMENSION(2)                   :: fmwork
                TYPE(cp_fm_struct_type), POINTER                   :: ao_ao_fmstruct
                TYPE(cp_fm_type), POINTER                          :: mo_coeff
@@ -120,7 +123,7 @@ CONTAINS
                                dft_control=dft_control, &
                                matrix_w_kp=matrix_w_kp, &
                                matrix_ks_kp=matrix_ks_kp, &
-                               matrix_s_kp=matrix_s_kp, &
+                               matrix_metric_kp=matrix_s_kp, &
                                sab_kp=sab_kp, &
                                sab_orb=sab_nl, &
                                mos=mos, &
@@ -150,24 +153,32 @@ CONTAINS
                END DO
                CALL cp_fm_struct_release(ao_ao_fmstruct)
 
-               ! energy weighted density matrices in k-space
-               IF (scf_control%use_ot) THEN
-                  IF (ALLOCATED(kpoints%lowdin_v)) CALL plus_u(qs_env, matrix_h=matrix_ks_kp)
+               ! A DIIS Hamiltonian can give a stationary density but shifted eigenvalues.
+               ! Use the physical Hamiltonian in the occupied space for the overlap derivative.
+               project_hamiltonian = scf_control%use_ot
+               IF (ASSOCIATED(kpoints%scf_diis_buffer)) THEN
+                  project_hamiltonian = project_hamiltonian .OR. kpoints%scf_diis_buffer%extrapolated
+               END IF
+               IF (project_hamiltonian) THEN
+                  IF (ALLOCATED(kpoints%hubbard_v)) CALL plus_u(qs_env, matrix_h=matrix_ks_kp)
                   CALL kpoint_ot_energy_weighted_matrices(kpoints, matrix_ks_kp, fmwork(1))
                ELSE
                   CALL kpoint_density_matrices(kpoints, energy_weighted=.TRUE.)
                END IF
                ! Property callers need the ordinary energy-weighted density. Force callers
                ! also need -dE_U/dS; transform both together, once, on the overlap support.
-               IF (PRESENT(include_lowdin_forces)) THEN
-                  IF (include_lowdin_forces .AND. dft_control%dft_plus_u .AND. &
-                      dft_control%plus_u_method_id == plus_u_lowdin) THEN
+               IF (PRESENT(include_hubbard_forces)) THEN
+                  IF (include_hubbard_forces .AND. ALLOCATED(kpoints%hubbard_v)) THEN
                      CALL plus_u(qs_env, matrix_w=matrix_w_kp)
                   END IF
                END IF
-               ! energy weighted density matrices in real space
-               CALL kpoint_density_transform(kpoints, matrix_w_kp, .TRUE., &
-                                             matrix_s_kp(1, 1)%matrix, sab_w, fmwork)
+               ! Energy-weighted density matrices in real space.
+               IF (qs_upf_inverse_scf_active(qs_env%ks_env)) THEN
+                  CALL qs_upf_inverse_scf_weighted_images(qs_env%ks_env, matrix_w_kp)
+               ELSE
+                  CALL kpoint_density_transform(kpoints, matrix_w_kp, .TRUE., &
+                                                matrix_s_kp(1, 1)%matrix, sab_w, fmwork)
+               END IF
 
                DO is = 1, SIZE(fmwork)
                   CALL cp_fm_release(fmwork(is))
@@ -180,7 +191,7 @@ CONTAINS
             CALL get_qs_env(qs_env, &
                             matrix_w=matrix_w, &
                             matrix_ks=matrix_ks, &
-                            matrix_s=matrix_s, &
+                            matrix_metric=matrix_s, &
                             mo_derivs=mo_derivs, &
                             scf_control=scf_control, &
                             mos=mos, &
@@ -189,6 +200,9 @@ CONTAINS
 
             CALL qs_rho_get(rho, rho_ao=rho_ao)
 
+            ! The UPF overlap response needs a Hermitian energy-weighted density at finite OT tolerance.
+            symmetrize = .FALSE.
+            IF (scf_control%use_ot) symmetrize = qs_upf_inverse_scf_active(qs_env%ks_env)
             nspin = SIZE(mos)
             DO ispin = 1, nspin
                mo_set => mos(ispin)
@@ -199,7 +213,7 @@ CONTAINS
                         CALL dbcsr_set(matrix_w(ispin)%matrix, 0.0_dp)
                      ELSE
                         CALL calculate_w_matrix_ot(mo_set, mo_derivs(ispin)%matrix, &
-                                                   matrix_w(ispin)%matrix, matrix_s(1)%matrix)
+                                                   matrix_w(ispin)%matrix, matrix_s(1)%matrix, symmetrize)
                      END IF
                   ELSE
                      CALL calculate_w_matrix(mo_set=mo_set, &
@@ -210,7 +224,13 @@ CONTAINS
                ELSE
                   IF (scf_control%use_ot) THEN
                      CALL calculate_w_matrix_ot(mo_set, mo_derivs(ispin)%matrix, &
-                                                matrix_w(ispin)%matrix, matrix_s(1)%matrix)
+                                                matrix_w(ispin)%matrix, matrix_s(1)%matrix, symmetrize)
+                  ELSE IF (qs_upf_inverse_scf_active(qs_env%ks_env) .AND. mo_set%homo == mo_set%nao .AND. &
+                           ALL(mo_set%occupation_numbers == mo_set%maxocc)) THEN
+                     ! With a fully occupied basis the density can converge before the DIIS eigenvalues.
+                     ! Form W = P H P / f from the physical Hamiltonian and the common occupation f.
+                     CALL calculate_w_matrix(mo_set, matrix_ks(ispin)%matrix, rho_ao(ispin)%matrix, matrix_w(ispin)%matrix)
+                     CALL dbcsr_scale(matrix_w(ispin)%matrix, 1.0_dp/mo_set%maxocc)
                   ELSE
                      CALL calculate_w_matrix(mo_set, matrix_w(ispin)%matrix)
                   END IF
@@ -273,7 +293,7 @@ CONTAINS
                                      cmat=h_k, &
                                      matrix_row=ispin, slot=kpoint_slot_ks)
             IF (ikpgr <= kplocal) THEN
-               kp => kpoint%kp_env(ikpgr)%kpoint_env
+               kp => kpoint%kp_env(ikpgr)
                CALL get_mo_set(kp%mos(ispin), nmo=nmo, &
                                occupation_numbers=occupation)
                CALL cp_cfm_get_info(kp%mos(ispin)%cmo_coeff, nrow_global=nao)
@@ -284,8 +304,8 @@ CONTAINS
                CALL cp_cfm_create(hc, kp%mos(ispin)%cmo_coeff%matrix_struct, set_zero=.TRUE.)
                CALL parallel_gemm("N", "N", nao, nmo, nao, zone, h_k, &
                                   kp%mos(ispin)%cmo_coeff, zzero, hc)
-               IF (ALLOCATED(kpoint%lowdin_v)) THEN
-                  CALL lowdin_kp_apply_mo(kp, kpoint%lowdin_v(:, ispin), &
+               IF (ALLOCATED(kpoint%hubbard_v)) THEN
+                  CALL plus_u_kp_apply_mo(kp, kpoint%hubbard_v(:, ispin), &
                                           kp%mos(ispin)%cmo_coeff, hc)
                END IF
 

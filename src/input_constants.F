@@ -78,7 +78,9 @@ MODULE input_constants
                                                CHARGE_SCALE_FACTOR = 1.00_dp
    ! BAND
    INTEGER, PARAMETER, PUBLIC               :: band_md_opt = 0, &
-                                               band_diis_opt = 1
+                                               band_diis_opt = 1, &
+                                               band_fire_opt = 2, &
+                                               band_fire2_opt = 3
 
    INTEGER, PARAMETER, PUBLIC               :: do_band_cartesian = 0, &
                                                do_band_collective = 1
@@ -306,6 +308,8 @@ MODULE input_constants
                                                do_method_pm6fm = 18, &
                                                do_method_pw = 19, &
                                                do_method_xtb = 20
+
+   INTEGER, PARAMETER, PUBLIC               :: uspp_method_direct = 0, uspp_method_inverse = 1, uspp_method_inverse_1c = 2
 
    INTEGER, PARAMETER, PUBLIC               :: do_multipole_section_on = 0, &
                                                do_multipole_section_off = 1
@@ -584,7 +588,9 @@ MODULE input_constants
 
    INTEGER, PARAMETER, PUBLIC               :: default_lbfgs_method_id = 1, &
                                                default_bfgs_method_id = 2, &
-                                               default_cg_method_id = 3
+                                               default_cg_method_id = 3, &
+                                               default_fire_method_id = 4, &
+                                               default_fire2_method_id = 5
 
    INTEGER, PARAMETER, PUBLIC               :: bfgs_direct = 1, bfgs_inverse = 2
 
@@ -670,14 +676,8 @@ MODULE input_constants
    INTEGER, PARAMETER, PUBLIC               :: rel_none = 0, &
                                                rel_dkh = 1, &
                                                rel_zora = 2
-   INTEGER, PARAMETER, PUBLIC               :: rel_zora_full = 100, &
-                                               rel_zora_mp = 101, &
+   INTEGER, PARAMETER, PUBLIC               :: rel_zora_mp = 101, &
                                                rel_sczora_mp = 102
-   INTEGER, PARAMETER, PUBLIC               :: rel_trans_full = 0, &
-                                               rel_trans_molecule = 1, &
-                                               rel_trans_atom = 2
-   INTEGER, PARAMETER, PUBLIC               :: rel_pot_full = 0, &
-                                               rel_pot_erfc = 1
 
    INTEGER, PARAMETER, PUBLIC               :: do_add = 1, &
                                                do_remove = 2
@@ -994,9 +994,6 @@ MODULE input_constants
                                                diag_update_method_adiis = 2
 
    ! FFT library
-   ! these might need sync with fft_lib.F
-   INTEGER, PARAMETER, PUBLIC               :: do_fft_sg = 1, &
-                                               do_fft_fftw3 = 3
    INTEGER, PARAMETER, PUBLIC               :: fftw_plan_estimate = 1, &
                                                fftw_plan_measure = 2, &
                                                fftw_plan_patient = 3, &
@@ -1035,14 +1032,33 @@ MODULE input_constants
 
    INTEGER, PARAMETER, PUBLIC               :: rtp_method_tddft = 1, &
                                                rtp_method_bse = 2, &
-                                               rtp_method_bse_linearized = 3
+                                               rtp_method_bse_linearized = 3, &
+                                               rtp_method_sbe = 4
 
    INTEGER, PARAMETER, PUBLIC               :: rtp_bse_ham_ks = 1, &
-                                               rtp_bse_ham_gw = 2
+                                               rtp_bse_ham_gw = 2, &
+                                               rtp_bse_ham_ks_free = 3
 
    INTEGER, PARAMETER, PUBLIC               :: rtp_bse_kernel_ri_default = 0, &
                                                rtp_bse_kernel_ri_rs = 1, &
                                                rtp_bse_kernel_ri_ao = 2
+
+   ! header of RTBSE%KERNEL, the method of the linearized RT-BSE kernel
+   INTEGER, PARAMETER, PUBLIC               :: rtp_bse_header_bse = 1, &
+                                               rtp_bse_header_rpa = 2, &
+                                               rtp_bse_header_tdhf = 3, &
+                                               rtp_bse_header_ipa = 4
+
+   ! RTBSE%KERNEL%SCREENING, the interaction of the exchange kernel
+   INTEGER, PARAMETER, PUBLIC               :: rtp_bse_screening_screened = 1, &
+                                               rtp_bse_screening_bare = 2, &
+                                               rtp_bse_screening_alpha = 3, &
+                                               rtp_bse_screening_none = 4
+
+   INTEGER, PARAMETER, PUBLIC               :: sbe_kpoints_mpack = 1, &
+                                               sbe_kpoints_kset = 2, &
+                                               sbe_kpoints_kset_mpack = 3, & ! binary OR
+                                               sbe_kpoints_general = 4
 
    ! how to solve polarizable force fields
    INTEGER, PARAMETER, PUBLIC               :: do_fist_pol_none = 1, &
@@ -1157,8 +1173,14 @@ MODULE input_constants
                                                ri_rpa_method_gpw = 8, &
                                                ri_mp2_laplace = 9, &
                                                mp2_ri_optimize_basis = 10, &
+                                               ri_rs_rpa_method = 13, &
                                                wfc_mm_style_gemm = 11, &
                                                wfc_mm_style_syrk = 12
+
+   ! d_lP computation of periodic RI-RS with k-points
+   INTEGER, PARAMETER, PUBLIC               :: ri_rs_d_lP_auto = 0, &
+                                               ri_rs_d_lP_analytic = 1, &
+                                               ri_rs_d_lP_numeric = 2
 
    ! RPA exchange corrections
    INTEGER, PARAMETER, PUBLIC               :: rpa_exchange_none = 0, &
@@ -1192,15 +1214,17 @@ MODULE input_constants
                                                int_ldos_y = 20, &
                                                int_ldos_z = 21, &
                                                int_ldos_none = 22, &
-                                               tensor_small_cell_full_kp = 31, &
-                                               tensor_large_cell_Gamma = 32, &
+                                               tensor_kp = 31, &
+                                               tensor_Gamma = 32, &
                                                G0W0 = 35, &
                                                evGW0 = 36, &
                                                evGW = 37, &
                                                ri_rs_non_periodic = 38, &
-                                               ri_rs_large_cell_Gamma = 39, &
-                                               ri_rs_small_cell_full_kp = 41, &
-                                               tensor_static_cohsex = 40
+                                               ri_rs_Gamma = 39, &
+                                               ri_rs_kp = 41, &
+                                               tensor_Gamma_static_cohsex = 40, &
+                                               ri_rs_non_periodic_static_cohsex = 42, &
+                                               ri_rs_Gamma_static_cohsex = 43
 
    INTEGER, PARAMETER, PUBLIC               :: cohsex_off = 0, &
                                                cohsex_diagonal = 1, &
@@ -1547,5 +1571,10 @@ MODULE input_constants
 
    INTEGER, PARAMETER, PUBLIC               :: smeagol_runtype_bulktransport = 0, &
                                                smeagol_runtype_emtransport = 1
+
+   ! DFT%SOC%METHOD: spin-orbit coupling once after the SCF or in every SCF step
+   INTEGER, PARAMETER, PUBLIC               :: soc_method_none = 0, &
+                                               soc_method_perturbative = 1, &
+                                               soc_method_self_consistent = 2
 
 END MODULE input_constants

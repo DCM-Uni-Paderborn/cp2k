@@ -203,11 +203,8 @@ cmake_dependent_option(
   "CP2K_USE_ACCEL" OFF)
 
 cmake_dependent_option(
-  CP2K_ENABLE_PW_GPU "Enable the ffts accelerated backend (mostly GPU)." ON
+  CP2K_ENABLE_FFT_GPU "Enable the FFTs accelerated backend (mostly GPU)." ON
   "CP2K_USE_ACCEL MATCHES \"HIP|CUDA\"" OFF)
-
-cmake_dependent_option(CP2K_ENABLE_LIBXC_GPU "Enable the GPU backend of libxc."
-                       ON "CP2K_USE_ACCEL MATCHES \"CUDA\"" OFF)
 
 cmake_dependent_option(
   CP2K_ENABLE_NNP_GPU "Enable the GPU backend of the NNP force evaluation." ON
@@ -221,8 +218,8 @@ cmake_dependent_option(CP2K_ENABLE_ELPA_OPENMP_SUPPORT
                        "Enable ELPA OpenMP support" ON "CP2K_USE_ELPA" OFF)
 
 cmake_dependent_option(
-  CP2K_USE_CUSOLVER_MP "Enable cuSOLVERMp. Only active when CUDA is ON" OFF
-  "CP2K_USE_ACCEL MATCHES \"CUDA\"" OFF)
+  CP2K_USE_CUSOLVER_MP "Enable distributed eigensolves with cuSOLVERMp" OFF
+  "CP2K_USE_ACCEL MATCHES \"CUDA\" AND CP2K_USE_MPI" OFF)
 
 cmake_dependent_option(CP2K_USE_NVHPC "Enable Nvidia NVHPC kit" OFF
                        "CP2K_USE_ACCEL MATCHES \"CUDA\"" OFF)
@@ -705,14 +702,16 @@ if(CP2K_USE_LIBXC)
                       INTERFACE_INCLUDE_DIRECTORIES)
   get_target_property(LIBXC_CPU_LIBRARIES Libxc::xcf03 INTERFACE_LINK_LIBRARIES)
 
-  if(CP2K_USE_CUDA)
-    set(CP2K_LIBXC_CUDA_SUPPORT
-        ON
-        CACHE BOOL "libxc CUDA support available")
-    set(LIBXC_CUDA_FOUND TRUE)
-    message(STATUS "Found CUDA Libxc (${Libxc_VERSION})")
+  if(Libxc_ENABLE_CUDA OR Libxc_ENABLE_HIP)
+    cmake_dependent_option(
+      CP2K_ENABLE_LIBXC_GPU "Enable the GPU backend of libxc."
+      "${Libxc_ENABLE_CUDA} OR ${Libxc_ENABLE_HIP}"
+      "CP2K_USE_ACCEL MATCHES \"CUDA|HIP\"" OFF)
+  endif()
+
+  if(CP2K_ENABLE_LIBXC_GPU)
+    message(STATUS "Found CUDA|HIP Libxc (${Libxc_VERSION})")
   else()
-    set(LIBXC_CPU_FOUND TRUE)
     message(STATUS "Found CPU Libxc (${Libxc_VERSION})")
   endif()
 endif()
@@ -898,8 +897,9 @@ if(CP2K_USE_SPLA)
   endif()
 endif()
 
-if(CP2K_USE_DFTD4)
-  find_package(dftd4 REQUIRED)
+if(CP2K_USE_DFTD4 OR (CP2K_USE_TBLITE AND CP2K_TBLITE_PROVIDER STREQUAL
+                                          "UPSTREAM"))
+  find_package(dftd4 CONFIG REQUIRED)
   if(dftd4_VERSION VERSION_LESS "4.3.0")
     message(FATAL_ERROR "dftd4 >= 4.3.0 is required; found ${dftd4_VERSION}")
   endif()
@@ -939,7 +939,7 @@ if(CP2K_USE_TBLITE)
       FATAL_ERROR "SAVE tblite >= 0.6.0 is required; found ${tblite_VERSION}")
   elseif(NOT CP2K_TBLITE_PROVIDER STREQUAL "SAVE" AND tblite_VERSION
                                                       VERSION_LESS "0.8.0")
-    message(FATAL_ERROR "tblite >= 0.7.0 is required; found ${tblite_VERSION}")
+    message(FATAL_ERROR "tblite >= 0.8.0 is required; found ${tblite_VERSION}")
   endif()
   if(NOT tblite_INCLUDE_DIRS)
     get_target_property(tblite_INCLUDE_DIRS tblite::tblite
@@ -952,7 +952,6 @@ if(CP2K_USE_TBLITE)
   add_library(cp2k::tblite INTERFACE IMPORTED)
   target_link_libraries(cp2k::tblite INTERFACE tblite::tblite)
   if(CP2K_TBLITE_PROVIDER STREQUAL "UPSTREAM")
-    find_package(dftd4 4.2.0 CONFIG REQUIRED)
     set(CP2K_TBLITE_WITH_CP2K_DFTD4 ON)
   endif()
 
@@ -1195,7 +1194,7 @@ if(CP2K_USE_ACCEL MATCHES "CUDA" OR CP2K_USE_ACCEL MATCHES "HIP")
     "      - ELPA: ${CP2K_ENABLE_ELPA_GPU}\n"
     "      - GRID: ${CP2K_ENABLE_GRID_GPU}\n"
     "      - DBM: ${CP2K_ENABLE_DBM_GPU}\n"
-    "      - PW: ${CP2K_ENABLE_PW_GPU}\n"
+    "      - FFT: ${CP2K_ENABLE_FFT_GPU}\n"
     "      - LIBXC: ${CP2K_ENABLE_LIBXC_GPU}\n"
     "      - NNP: ${CP2K_ENABLE_NNP_GPU}\n")
 endif()

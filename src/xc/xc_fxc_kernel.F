@@ -36,7 +36,7 @@ MODULE xc_fxc_kernel
    PRIVATE
    PUBLIC :: calc_fxc_kernel
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'xc_fxc_kernel'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xc_fxc_kernel'
 
 CONTAINS
 
@@ -61,10 +61,10 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: triplet
       TYPE(pw_pool_type), POINTER                        :: pw_pool
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'calc_fxc_kernel'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'calc_fxc_kernel'
       REAL(KIND=dp), PARAMETER                           :: eps_rho = 1.E-10_dp
 
-      CHARACTER(len=20)                                  :: fxc_name
+      CHARACTER(LEN=20)                                  :: fxc_name
       INTEGER                                            :: handle, i, idir, j, k, nspins
       INTEGER, DIMENSION(2, 3)                           :: bo
       LOGICAL                                            :: lsd
@@ -123,8 +123,7 @@ CONTAINS
          ELSE IF (triplet) THEN
             CALL pw_copy(rho_g(1), rhog)
          ELSE
-            CALL pw_copy(rho_g(1), rhog)
-            CALL pw_scale(rhog, 0.5_dp)
+            CALL pw_axpy(rho_g(1), rhog, alpha=0.5_dp, beta=0.0_dp)
          END IF
          CALL xc_pw_gradient(rhoa, rhog, tmpg, drhoa(:), xc_deriv_pw)
          bo(1:2, 1:3) = rhoa%pw_grid%bounds_local(1:2, 1:3)
@@ -243,7 +242,7 @@ CONTAINS
 !> \param lsd ...
 ! **************************************************************************************************
    SUBROUTINE fxc_kernel_info(fxc_name, needs, lsd)
-      CHARACTER(len=20), INTENT(IN)                      :: fxc_name
+      CHARACTER(LEN=20), INTENT(IN)                      :: fxc_name
       TYPE(xc_rho_cflags_type), INTENT(INOUT)            :: needs
       LOGICAL, INTENT(IN)                                :: lsd
 

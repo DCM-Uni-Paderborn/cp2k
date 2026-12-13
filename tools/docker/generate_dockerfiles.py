@@ -255,8 +255,8 @@ def main() -> None:
                 mpi_mode="mpich",
                 base_image="nvidia/cuda:12.9.1-devel-ubuntu24.04",
                 gpu_model="A40",
-                feature_flags="-df elpa -df libtorch -df sirius -ef cusolver_mp",
-                testopts=f"{testopts} --mpiranks 1 --ompthreads 1 --maxtasks 4 --keepalive --timeout 400",
+                feature_flags="-df elpa -df libtorch -df sirius -ef cusolver_mp -ef libxc_gpu",
+                testopts=f"{testopts} --mpiranks 1 --ompthreads 1 --maxtasks 16 --keepalive --timeout 400",
                 image_tag=f.image_tag,
             )
         )
@@ -398,16 +398,28 @@ def main() -> None:
 
 # ======================================================================================
 def regtest(profile: str, version: str, testopts: str = "") -> str:
-    return install_cp2k(profile=profile, version=version) + rf"""
+    # Use keepalive mode for GPU tests.
+    if "_cuda_" in profile or "_hip_" in profile:
+        testopts = f"--keepalive --timeout=400 --ompthreads=1 {testopts}"
+    # Flag slow tests in debug runs.
+    if profile == "toolchain" and version.endswith("dbg"):
+        testopts = f"--flagslow {testopts}"
+    return (
+        install_cp2k(
+            profile=profile, version=version, install=True, testopts=testopts.strip()
+        )
+        + rf"""
 # Run regression tests.
-ARG TESTOPTS="{testopts}"
+# The TESTOPTS are passed in addition to the test options of the run_tests script.
+# COSMA_DIM_THRESHOLD=0 improves the code coverage of COSMA.
+ARG TESTOPTS=""
 COPY ./tests ./tests
-COPY ./tools/docker/scripts/test_regtest.sh ./
-RUN /bin/bash -o pipefail -c " \
-    TESTOPTS='${{TESTOPTS}}' \
-    ./test_regtest.sh {profile} {version} |& tee report.log && \
-    rm -rf regtesting"
-""" + print_cached_report()
+RUN COSMA_DIM_THRESHOLD=0 /opt/cp2k/install/bin/launch run_tests ${{TESTOPTS}} 2>&1 | tee report.log; \
+    grep -q '^Status:' report.log || printf "\nSummary: Regression test run failed\nStatus: FAILED\n" | tee -a report.log; \
+    rm -rf /opt/cp2k/install/regtesting
+"""
+        + print_cached_report()
+    )
 
 
 # ======================================================================================
@@ -421,14 +433,14 @@ RUN ./test_build.sh "{profile}" "{version}" 2>&1 | tee report.log
 
 # ======================================================================================
 def performance(profile: str) -> str:
-    return install_cp2k(profile=profile, version="psmp") + rf"""
+    benchmark_profile = "cuda" if "_cuda_" in profile else "openmp"
+    return install_cp2k(profile=profile, version="psmp", install=True) + rf"""
 # Run performance test for {profile}.
 COPY ./benchmarks ./benchmarks
 COPY ./tools/regtesting ./tools/regtesting
-COPY ./tools/docker/scripts/test_performance.sh  \
-     ./tools/docker/scripts/plot_performance.py  \
-     ./
-RUN ./test_performance.sh "{profile}" 2>&1 | tee report.log
+COPY ./tools/docker/scripts/plot_performance.py ./tools/docker/scripts/
+RUN /opt/cp2k/install/bin/launch run_benchmarks {benchmark_profile} 2>&1 | tee report.log; \
+    grep -q '^Status:' report.log || printf "\nSummary: Performance test run failed\nStatus: FAILED\n" | tee -a report.log
 """ + print_cached_report()
 
 
@@ -444,7 +456,7 @@ RUN apt-get update -qq && \
 
 # Run coverage test.
 COPY ./tests ./tests
-COPY ./tools/make_cp2k/common.sh ./tools/make_cp2k/test_coverage.sh ./tools/make_cp2k/
+COPY ./tools/make_cp2k/test_coverage.sh ./tools/make_cp2k/
 RUN ./tools/make_cp2k/test_coverage.sh \
     --setup /opt/cp2k-toolchain/install/setup \
     --regtest "--ompthreads=1 --keepalive /opt/cp2k/build/bin psmp" \
@@ -570,13 +582,35 @@ ENTRYPOINT []
 
 
 # ======================================================================================
-def install_cp2k(profile: str, version: str, revision: bool = False) -> str:
+def install_cp2k(
+    profile: str,
+    version: str,
+    revision: bool = False,
+    install: bool = False,
+    testopts: str = "",
+) -> str:
+    preset, cmake_args, extra_flags = cmake_options(profile, version)
+    # The installation provides the scripts launch and run_tests in /opt/cp2k/install/bin.
+    if install:
+        install_flags = "    --install_prefix /opt/cp2k/install \\\n"
+        if testopts:
+            install_flags += f"    --test_opts '{testopts}' \\\n"
+        no_install_flag = ""
+        lsan_copy = "COPY ./tools/spack/lsan.supp ./tools/spack/\n"
+    else:
+        install_flags = "    --install_prefix /opt/cp2k \\\n"
+        no_install_flag = "--no_install "
+        lsan_copy = ""
     output = ""
     if revision:
         output += "\n"
         output += "ARG GIT_COMMIT_SHA\n"
         output += "ENV GIT_COMMIT_SHA=${GIT_COMMIT_SHA}\n"
 
+    # The CMake arguments are single-quoted, since their ${VAR} references are
+    # expanded by build_cp2k.sh only after sourcing the toolchain setup file.
+    preset_flag = f"    --preset {preset} \\\n" if preset else ""
+    cmake_lines = " \\\n".join(f"      {arg}" for arg in cmake_args)
     output += rf"""
 # Install CP2K sources.
 WORKDIR /opt/cp2k
@@ -588,10 +622,181 @@ COPY ./CMakeLists.txt .
 COPY ./CMakePresets.json .
 
 # Compile CP2K.
-COPY ./tools/docker/scripts/build_cp2k.sh ./tools/docker/scripts/cmake_cp2k.sh ./
-RUN ./build_cp2k.sh {profile} {version}
+COPY ./tools/make_cp2k/common.sh ./tools/make_cp2k/build_cp2k.sh ./tools/make_cp2k/
+{lsan_copy}RUN ./tools/make_cp2k/build_cp2k.sh \
+    --setup /opt/cp2k-toolchain/install/setup \
+{preset_flag}{install_flags}    {no_install_flag}--ci_report --fail_on_warnings{extra_flags} \
+    --cmake_args ' \
+{cmake_lines}'
 """
     return output
+
+
+# ======================================================================================
+def cmake_options(profile: str, version: str) -> tuple[str, list[str], str]:
+    """Returns the CMake preset, the CMake arguments, and further build_cp2k.sh
+    flags for the given toolchain-based profile and version."""
+
+    debug = ["-DCMAKE_BUILD_TYPE=Debug"]
+    no_mpi = ["-DCP2K_USE_MPI=OFF"]
+    no_openpmd = ["-DCP2K_USE_OPENPMD=OFF"]
+    everything = ["-DCP2K_USE_EVERYTHING=ON"]
+    default_off = ["-DCP2K_USE_DLAF=OFF", "-DCP2K_USE_PEXSI=OFF"] + no_openpmd
+    # Libraries disabled for the MKL and Intel profiles
+    mkl_intel_off = [
+        "-DCP2K_USE_DEEPMD=OFF",
+        "-DCP2K_USE_GAUXC=OFF",
+        "-DCP2K_USE_SKALA_FTORCH=OFF",
+        "-DCP2K_USE_MIMIC=OFF",
+        "-DCP2K_USE_PEXSI=OFF",
+        "-DCP2K_USE_DLAF=OFF",
+    ]
+    no_libtorch = ["-DCP2K_USE_LIBTORCH=OFF"]
+    gnu = "native-gnu-x86_64"
+
+    if profile == "toolchain" and version == "pdbg":
+        return gnu, debug + everything + default_off, ""
+    if profile == "toolchain" and version == "sdbg":
+        return gnu, debug + everything + no_mpi + no_openpmd, ""
+    if profile == "toolchain" and version == "psmp":
+        return gnu, everything + default_off, ""
+    if profile == "toolchain" and version == "ssmp":
+        return gnu, everything + no_mpi + no_openpmd, ""
+    if profile == "toolchain_mkl" and version == "psmp":
+        args = ["-DCP2K_BLAS_VENDOR=MKL"] + everything + ["-DCP2K_USE_MPI=ON"]
+        return gnu, args + no_libtorch + no_openpmd + mkl_intel_off, ""
+    if profile == "toolchain_mkl" and version == "ssmp":
+        args = ["-DCP2K_BLAS_VENDOR=MKL"] + everything + no_mpi
+        return gnu, args + no_libtorch + mkl_intel_off, ""
+    if profile == "toolchain_intel" and version == "psmp":
+        args = everything + no_libtorch + no_openpmd + mkl_intel_off
+        return "native-intel", args, ""
+    if profile == "toolchain_intel" and version == "ssmp":
+        args = everything + no_mpi + no_libtorch + mkl_intel_off
+        return "native-intel", args, ""
+    if profile == "toolchain_arm64" and version == "psmp":
+        return (
+            "native-gnu-arm64",
+            everything
+            + [
+                "-DCP2K_USE_DLAF=OFF",
+                "-DCP2K_USE_PEXSI=OFF",
+                "-DCP2K_USE_ACE=OFF",
+                "-DCP2K_USE_DEEPMD=OFF",
+                "-DCP2K_USE_LIBTORCH=OFF",
+                "-DCP2K_USE_GAUXC=OFF",
+                "-DCP2K_USE_SKALA_FTORCH=OFF",
+                "-DCP2K_USE_OPENPMD=OFF",
+            ],
+            "",
+        )
+    if profile.startswith("toolchain_cuda_") and version == "psmp":
+        # TODO: CP2K_USE_SPLA_GEMM_OFFLOADING should get enabled automatically.
+        return (
+            gnu,
+            [
+                "-DSPLA_ROOT=${SPLA_ROOT}-cuda",
+                f"-DCP2K_WITH_GPU={profile[len('toolchain_cuda_'):]}",
+                "-DCP2K_USE_ACCEL=CUDA",
+            ]
+            + everything
+            + [
+                "-DCP2K_USE_DLAF=OFF",
+                "-DCP2K_USE_SPLA_GEMM_OFFLOADING=ON",
+                "-DCP2K_USE_PEXSI=OFF",
+                "-DCP2K_USE_ACE=OFF",
+                "-DCP2K_USE_DEEPMD=OFF",
+                "-DCP2K_USE_PLUMED=OFF",
+                "-DCP2K_USE_LIBSMEAGOL=OFF",
+                "-DCP2K_USE_LIBTORCH=OFF",
+                "-DCP2K_USE_GREENX=OFF",
+                "-DCP2K_USE_VORI=OFF",
+                "-DCP2K_USE_TREXIO=OFF",
+                "-DCP2K_USE_MIMIC=OFF",
+                "-DCP2K_USE_LIBFCI=OFF",
+                "-DCP2K_USE_GAUXC=OFF",
+                "-DCP2K_USE_SKALA_FTORCH=OFF",
+                "-DCP2K_USE_OPENPMD=OFF",
+                "-DCP2K_USE_SIRIUS=OFF",
+            ],
+            "",
+        )
+    if profile.startswith("toolchain_hip_") and version == "psmp":
+        return (
+            gnu,
+            [
+                f"-DCP2K_WITH_GPU={profile[len('toolchain_hip_'):]}",
+                "-DCP2K_USE_ACCEL=HIP",
+                "-DCP2K_USE_MPI=ON",
+                "-DCP2K_USE_LIBXC=ON",
+                "-DCP2K_USE_LIBINT2=ON",
+            ],
+            " --no_werror_dev",
+        )
+    if profile == "toolchain_generic" and version == "psmp":
+        # No preset to keep this build generic.
+        return (
+            "",
+            everything
+            + default_off
+            + ["-DCP2K_USE_GAUXC=OFF", "-DCP2K_USE_SKALA_FTORCH=OFF"],
+            "",
+        )
+    if profile == "toolchain_conventions" and version == "psmp":
+        return (
+            "conventions",
+            ["-DCMAKE_Fortran_COMPILER_LAUNCHER=redirect_gfortran_output.py"]
+            + everything
+            + default_off,
+            "",
+        )
+    if profile == "toolchain_coverage" and version == "psmp":
+        return "coverage", everything + default_off, ""
+    if profile == "toolchain_asan" and version == "psmp":
+        # TODO Re-enable GREENX. It currently leads to a heap-buffer-overflow
+        # in `greenx_refine_pade()` at greenx_interface.F:80.
+        return (
+            "asan",
+            everything
+            + [
+                "-DCP2K_USE_DLAF=OFF",
+                "-DCP2K_USE_PEXSI=OFF",
+                "-DCP2K_USE_GREENX=OFF",
+                "-DCP2K_USE_OPENPMD=OFF",
+            ],
+            "",
+        )
+    if profile == "ubuntu" and version == "ssmp":
+        # NOTE:
+        #  1. libxc 5.2.3 is provided, CP2K requires libxc 7
+        #  2. Spglib does not provide SpglibConfig.cmake
+        return (
+            gnu,
+            ["-DCMAKE_BUILD_TYPE=RelWithDebInfo"]
+            + everything
+            + [
+                "-DCP2K_USE_ACE=OFF",
+                "-DCP2K_USE_DEEPMD=OFF",
+                "-DCP2K_USE_DFTD4=OFF",
+                "-DCP2K_USE_TBLITE=OFF",
+                "-DCP2K_USE_GREENX=OFF",
+                "-DCP2K_USE_LIBTORCH=OFF",
+                "-DCP2K_USE_LIBXC=OFF",
+                "-DCP2K_USE_MPI=OFF",
+                "-DCP2K_USE_PEXSI=OFF",
+                "-DCP2K_USE_SPGLIB=OFF",
+                "-DCP2K_USE_VORI=OFF",
+                "-DCP2K_USE_TREXIO=OFF",
+                "-DCP2K_USE_LIBFCI=OFF",
+                "-DCP2K_USE_GAUXC=OFF",
+                "-DCP2K_USE_SKALA_FTORCH=OFF",
+                "-DCP2K_USE_OPENPMD=OFF",
+            ],
+            "",
+        )
+    if profile == "minimal" and version == "sdbg":
+        return gnu, debug, ""
+    raise ValueError(f"Unknown combination of profile {profile} and version {version}")
 
 
 # ======================================================================================
@@ -901,6 +1106,10 @@ ENV IMAGE_TAG="${{IMAGE_TAG}}"
 ARG NUM_PROCS=""
 ENV NUM_PROCS="${{NUM_PROCS}}"
 
+# Set number of packages built by spack in parallel
+ARG NUM_PACKAGES="2"
+ENV NUM_PACKAGES="${{NUM_PACKAGES}}"
+
 ARG SPACK_CACHE="s3://spack-cache --s3-endpoint-url=http://host.containers.internal:9000"
 ENV SPACK_CACHE="${{SPACK_CACHE}}"
 
@@ -910,7 +1119,9 @@ COPY ./tools/spack ./tools/spack
 COPY ./tools/docker ./tools/docker
 COPY ./make_cp2k.sh .
 COPY ./tools/make_cp2k ./tools/make_cp2k
-RUN ./make_cp2k.sh -bd_only -cv {version} -gpu {gpu_model} {gcc_version_flag} -j${{NUM_PROCS}} -mpi {mpi_mode} {use_externals} {feature_flags}
+# Keep downloaded source archives out of the dependency layer.
+RUN ./make_cp2k.sh -bd_only -cv {version} -gpu {gpu_model} {gcc_version_flag} -j${{NUM_PROCS}} -mpi {mpi_mode} -np ${{NUM_PACKAGES}} {use_externals} {feature_flags} \
+    && ./spack/spack/bin/spack clean --downloads
 
 ###### Stage 2: Build CP2K ######
 
@@ -965,6 +1176,7 @@ COPY ./benchmarks/QS_reference ./benchmarks/QS_reference
 COPY ./benchmarks/QS_kp ./benchmarks/QS_kp
 COPY ./benchmarks/QS_single_node ./benchmarks/QS_single_node
 COPY ./benchmarks/QMMM/MQAE ./benchmarks/QMMM/MQAE
+COPY ./tools/regtesting ./tools/regtesting
 RUN mkdir -p ./tools/docker/scripts
 COPY ./tools/docker/scripts/plot_performance.py ./tools/docker/scripts/
 

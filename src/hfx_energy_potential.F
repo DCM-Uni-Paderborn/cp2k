@@ -13,90 +13,95 @@
 !> \author Manuel Guidon
 ! **************************************************************************************************
 MODULE hfx_energy_potential
-   USE r12_fundamentals, ONLY: r12_fundamentals_init
-   USE admm_types, ONLY: get_admm_env
-   USE atomic_kind_types, ONLY: atomic_kind_type, &
-                                get_atomic_kind_set
-   USE bibliography, ONLY: cite_reference, &
-                           guidon2008, &
-                           guidon2009
-   USE cell_types, ONLY: cell_type, &
-                         pbc
-   USE cp_control_types, ONLY: dft_control_type
-   USE cp_files, ONLY: close_file, &
-                       open_file
-   USE cp_log_handling, ONLY: cp_get_default_logger, &
-                              cp_logger_type
-   USE cp_output_handling, ONLY: cp_p_file, &
-                                 cp_print_key_finished_output, &
-                                 cp_print_key_should_output, &
-                                 cp_print_key_unit_nr
-   USE message_passing, ONLY: mp_para_env_type
-   USE cp_dbcsr_api, ONLY: dbcsr_copy, &
-                           dbcsr_get_matrix_type, &
-                           dbcsr_p_type, &
-                           dbcsr_type_antisymmetric, &
-                           dbcsr_dot_threadsafe
-   USE four_center_integral_methods, ONLY: coulomb4
-   USE hfx_communication, ONLY: distribute_ks_matrix, &
-                                get_atomic_block_maps, &
-                                get_full_density
-   USE hfx_compression_methods, ONLY: hfx_add_mult_cache_elements, &
-                                      hfx_add_single_cache_element, &
-                                      hfx_decompress_first_cache, &
-                                      hfx_flush_last_cache, &
-                                      hfx_get_mult_cache_elements, &
-                                      hfx_get_single_cache_element, &
-                                      hfx_reset_cache_and_container
-   USE hfx_contract_block, ONLY: contract_block
-   USE hfx_load_balance_methods, ONLY: collect_load_balance_info, &
-                                       hfx_load_balance, &
-                                       hfx_update_load_balance
-   USE hfx_pair_list_methods, ONLY: build_atomic_pair_list, &
-                                    build_pair_list
-   USE hfx_screening_methods, ONLY: calc_pair_dist_radii, &
-                                    calc_screening_functions, &
-                                    update_pmax_mat
-   USE hfx_types, ONLY: &
-      alloc_containers, dealloc_containers, hfx_basis_info_type, hfx_basis_type, hfx_cache_type, &
-      hfx_cell_type, hfx_container_type, hfx_create_neighbor_cells, hfx_distribution, &
-      hfx_general_type, hfx_init_container, hfx_load_balance_type, hfx_memory_type, hfx_p_kind, &
-      hfx_pgf_list, hfx_potential_type, hfx_reset_memory_usage_counter, &
-      hfx_screen_coeff_type, hfx_screening_type, hfx_task_list_type, hfx_type, &
-      log_zero, pair_list_type, pair_set_list_type
-
-   USE input_constants, ONLY: do_potential_mix_cl_trunc, &
-                              do_potential_truncated, &
-                              do_potential_short, &
-                              do_potential_coulomb, &
-                              hfx_do_eval_energy, &
-                              hfx_library_is_libint, hfx_library_is_libGint, hfx_library_is_both
-
-   USE input_section_types, ONLY: section_vals_type
-   USE kinds, ONLY: default_string_length, &
-                    dp, &
-                    int_8
-   USE kpoint_types, ONLY: get_kpoint_info, &
-                           kpoint_type
-   USE machine, ONLY: m_flush, &
-                      m_memory, &
-                      m_walltime
-   USE mathconstants, ONLY: fac
-   USE orbital_pointers, ONLY: nco, &
-                               ncoset, &
-                               nso
-   USE particle_types, ONLY: particle_type
-   USE qs_environment_types, ONLY: get_qs_env, &
-                                   qs_environment_type
-   USE qs_ks_types, ONLY: get_ks_env, &
-                          qs_ks_env_type
-   USE util, ONLY: sort
-   use, intrinsic :: iso_c_binding, only: c_ptr
-
-   use cp2k_info, only: cp2k_flags
-   use offload_api, only: offload_get_chosen_device, offload_set_chosen_device, offload_activate_chosen_device
-   use libGint_wrapper, only: cp_libGint_init, libGint_update_env, libGint_set_density, libGint_coulomb4, &
-                              libGint_update_fock_matrix, libGint_get_fock_matrix
+   USE admm_types,                      ONLY: get_admm_env
+   USE atomic_kind_types,               ONLY: atomic_kind_type,&
+                                              get_atomic_kind_set
+   USE bibliography,                    ONLY: cite_reference,&
+                                              guidon2008,&
+                                              guidon2009
+   USE cell_types,                      ONLY: cell_type,&
+                                              pbc
+   USE cp2k_info,                       ONLY: cp2k_flags
+   USE cp_control_types,                ONLY: dft_control_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_copy,&
+                                              dbcsr_get_matrix_type,&
+                                              dbcsr_p_type,&
+                                              dbcsr_type_antisymmetric
+   USE cp_dbcsr_contrib,                ONLY: dbcsr_dot
+   USE cp_files,                        ONLY: close_file,&
+                                              open_file
+   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
+                                              cp_logger_type
+   USE cp_output_handling,              ONLY: cp_p_file,&
+                                              cp_print_key_finished_output,&
+                                              cp_print_key_should_output,&
+                                              cp_print_key_unit_nr
+   USE four_center_integral_methods,    ONLY: coulomb4
+   USE hfx_communication,               ONLY: distribute_ks_matrix,&
+                                              get_atomic_block_maps,&
+                                              get_full_density
+   USE hfx_compression_methods,         ONLY: hfx_add_mult_cache_elements,&
+                                              hfx_add_single_cache_element,&
+                                              hfx_decompress_first_cache,&
+                                              hfx_flush_last_cache,&
+                                              hfx_get_mult_cache_elements,&
+                                              hfx_get_single_cache_element,&
+                                              hfx_reset_cache_and_container
+   USE hfx_contract_block,              ONLY: contract_block
+   USE hfx_load_balance_methods,        ONLY: collect_load_balance_info,&
+                                              hfx_load_balance,&
+                                              hfx_update_load_balance
+   USE hfx_pair_list_methods,           ONLY: build_atomic_pair_list,&
+                                              build_pair_list
+   USE hfx_screening_methods,           ONLY: calc_pair_dist_radii,&
+                                              calc_screening_functions,&
+                                              update_pmax_mat
+   USE hfx_types,                       ONLY: &
+        alloc_containers, dealloc_containers, hfx_basis_info_type, hfx_basis_type, hfx_cache_type, &
+        hfx_cell_type, hfx_container_type, hfx_create_neighbor_cells, hfx_distribution, &
+        hfx_general_type, hfx_init_container, hfx_init_eri_storage, hfx_load_balance_type, &
+        hfx_memory_type, hfx_p_kind, hfx_pgf_list, hfx_potential_type, &
+        hfx_reset_memory_usage_counter, hfx_screen_coeff_type, hfx_screening_type, &
+        hfx_task_list_type, hfx_type, log_zero, pair_list_type, pair_set_list_type
+   USE input_constants,                 ONLY: do_potential_coulomb,&
+                                              do_potential_mix_cl_trunc,&
+                                              do_potential_short,&
+                                              do_potential_truncated,&
+                                              hfx_do_eval_energy,&
+                                              hfx_library_is_both,&
+                                              hfx_library_is_libGint,&
+                                              hfx_library_is_libint
+   USE input_section_types,             ONLY: section_vals_type
+   USE, INTRINSIC :: iso_c_binding,     ONLY: c_ptr
+   USE kinds,                           ONLY: default_string_length,&
+                                              dp,&
+                                              int_8
+   USE kpoint_types,                    ONLY: get_kpoint_info,&
+                                              kpoint_type
+   USE libGint_wrapper,                 ONLY: cp_libGint_init,&
+                                              libGint_coulomb4,&
+                                              libGint_get_fock_matrix,&
+                                              libGint_set_density,&
+                                              libGint_update_env,&
+                                              libGint_update_fock_matrix
+   USE machine,                         ONLY: m_flush,&
+                                              m_memory,&
+                                              m_walltime
+   USE mathconstants,                   ONLY: fac
+   USE message_passing,                 ONLY: mp_para_env_type
+   USE offload_api,                     ONLY: offload_activate_chosen_device,&
+                                              offload_get_chosen_device,&
+                                              offload_set_chosen_device
+   USE orbital_pointers,                ONLY: nco,&
+                                              ncoset,&
+                                              nso
+   USE particle_types,                  ONLY: particle_type
+   USE qs_environment_types,            ONLY: get_qs_env,&
+                                              qs_environment_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
+   USE r12_fundamentals,                ONLY: r12_fundamentals_init
+   USE util,                            ONLY: sort
 
 !$ USE OMP_LIB, ONLY: omp_get_max_threads, omp_get_thread_num, omp_get_num_threads
 
@@ -107,7 +112,7 @@ MODULE hfx_energy_potential
 
    PUBLIC :: integrate_four_center
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'hfx_energy_potential'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_energy_potential'
 
 !***
 
@@ -157,21 +162,20 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'integrate_four_center'
 
-      CHARACTER(len=default_string_length)               :: eps_scaling_str, eps_schwarz_min_str
+      CHARACTER(LEN=default_string_length)               :: eps_scaling_str, eps_schwarz_min_str
       INTEGER :: act_atomic_block_offset, act_set_offset, atomic_offset_ac, atomic_offset_ad, &
                  atomic_offset_bc, atomic_offset_bd, bin, bits_max_val, buffer_left, buffer_size, &
                  buffer_start, cache_size, current_counter, handle, handle_bin, handle_dist_ks, &
-                 handle_getP, handle_load, handle_main, i, inla, nla, i_list_ij, i_list_kl, i_set_list_ij, &
+                 handle_getP, handle_load, handle_main, i, i_list_ij, i_list_kl, i_set_list_ij, &
                  i_set_list_ij_start, i_set_list_ij_stop, i_set_list_kl, i_set_list_kl_start, &
-                 i_set_list_kl_stop, i_thread, iatom, iatom_block, iatom_end, iatom_start, ikind, img, &
-                 iset, iw, j, jatom, jatom_block, jatom_end, jatom_start, jkind, jset, katom, katom_block, &
-                 katom_end
-      INTEGER :: katom_start, kind_kind_idx, kkind, kset, l_max, latom, latom_block, latom_end, &
-                 latom_start, lkind, lset, ma, max_am, max_pgf, max_set, mb, my_bin_id, my_bin_size, &
-                 my_thread_id, n_threads, natom, nbits, ncob, ncos_max, nints, nkimages, nkind, nneighbors, &
-                 nseta, nsetb, nsgf_max, my_nspins, pa, sgfb, shm_task_counter, shm_total_bins, sphi_a_u1, &
-                 sphi_a_u2, sphi_a_u3, sphi_b_u1, sphi_b_u2, sphi_b_u3, sphi_c_u1, sphi_c_u2, sphi_c_u3, &
-                 sphi_d_u1, sphi_d_u2, sphi_d_u3, swap_id, tmp_i4
+                 i_set_list_kl_stop, i_thread, iatom, iatom_block, iatom_end, iatom_set, iatom_start, &
+                 ikind, img, inla, iset, iw, j, jatom, jatom_block, jatom_end, jatom_set, jatom_start, &
+                 jkind, jset, katom
+      INTEGER :: katom_block, katom_end, katom_set, katom_start, kind_kind_idx, kkind, kset, &
+                 l_max, latom, latom_block, latom_end, latom_set, latom_start, lkind, lset, ma, max_am, &
+                 max_pgf, max_set, mb, my_bin_id, my_bin_size, my_nspins, my_thread_id, n_threads, natom, &
+                 nbits, ncos_max, nints, nkimages, nkind, nla, nneighbors, nseta, nsetb, nsgf_max, &
+                 pa, shared_dev, shm_task_counter, shm_total_bins, swap_id, tmp_i4
       INTEGER(int_8) :: atom_block, counter, estimate_to_store_int, max_val_memory, &
                         mb_size_buffers, mb_size_f, mb_size_p, mem_compression_counter, &
                         mem_compression_counter_disk, mem_eris, mem_eris_disk, mem_max_val, memsize_after, &
@@ -180,40 +184,37 @@ CONTAINS
                         shm_mem_compression_counter, shm_neris_disk, shm_neris_incore, shm_neris_onthefly, &
                         shm_neris_total, shm_nprim_ints, shm_stor_count_int_disk, shm_stor_count_max_val, &
                         shm_storage_counter_integrals, stor_count_int_disk
-      INTEGER(int_8) :: stor_count_max_val, storage_counter_integrals, subtr_size_mb, tmp_block, tmp_i8(8)
+      INTEGER(int_8) :: stor_count_max_val, storage_counter_integrals, subtr_size_mb, tmp_block, &
+                        tmp_i8(8)
       INTEGER(int_8), ALLOCATABLE, DIMENSION(:)          :: tmp_task_list_cost
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: kind_of, last_sgf_global, nimages, &
-                                                            tmp_index, first_set_of_atom
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_set_of_atom, kind_of, &
+                                                            last_sgf_global, nimages, tmp_index
       INTEGER, DIMENSION(:), POINTER :: la_max, la_min, lb_max, lb_min, lc_max, lc_min, ld_max, &
                                         ld_min, npgfa, npgfb, npgfc, npgfd, nsgfa, nsgfb, nsgfc, nsgfd, shm_block_offset
-      INTEGER, DIMENSION(:, :), POINTER :: first_sgfb, nsgfl_a, nsgfl_b, nsgfl_c, nsgfl_d, &
+      INTEGER, DIMENSION(:, :), POINTER :: nsgfl_a, nsgfl_b, nsgfl_c, nsgfl_d, &
                                            offset_ac_set, offset_ad_set, offset_bc_set, offset_bd_set, shm_atomic_block_offset
       INTEGER, DIMENSION(:, :), POINTER, SAVE            :: shm_is_assoc_atomic_block
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
       INTEGER, DIMENSION(:, :, :, :), POINTER            :: shm_set_offset
       INTEGER, SAVE                                      :: shm_number_of_p_entries
-      LOGICAL :: bins_left, buffer_overflow, do_disk_storage, do_dynamic_load_balancing, do_it, &
-                 do_kpoints, do_p_screening, do_periodic, do_print_load_balance_info, is_anti_symmetric, &
-                 ks_fully_occ, my_geo_change, treat_lsd_in_core, use_disk_storage
+      LOGICAL :: bins_left, buffer_overflow, cp2k_was_compiled_with_cuda_offload, &
+                 cp2k_was_compiled_with_libGint, cp2k_was_compiled_with_libint, do_disk_storage, &
+                 do_dynamic_load_balancing, do_it, do_kpoints, do_p_screening, do_periodic, &
+                 do_print_load_balance_info, is_anti_symmetric, ks_fully_occ, my_geo_change, screened, &
+                 treat_lsd_in_core, use_disk_storage, use_libgint, use_libint, use_only_alpha_spin
       LOGICAL, DIMENSION(:, :), POINTER                  :: shm_atomic_pair_list
       REAL(dp) :: afac, bintime_start, bintime_stop, cartesian_estimate, compression_factor, &
                   compression_factor_disk, ene_x_aa, ene_x_aa_diag, ene_x_bb, ene_x_bb_diag, eps_schwarz, &
                   eps_storage, etmp, fac, hf_fraction, ln_10, log10_eps_schwarz, log10_pmax, &
-                  max_contraction_val, max_val1, max_val2, max_val2_set, pmax_atom, pmax_blocks, &
-                  pmax_entry, ra(3), rab2, rb(3), rc(3), rcd2, rd(3), screen_kind_ij, screen_kind_kl, &
-                  spherical_estimate, symm_fac
-      REAL(dp), ALLOCATABLE, DIMENSION(:) :: ee_buffer1, ee_buffer2, ee_primitives_tmp, ee_work2, &
-                                         kac_buf, kad_buf, kbc_buf, kbd_buf, pac_buf, pad_buf, pbc_buf, pbd_buf, primitive_integrals
-
+                  max_abs_delta_KS, max_contraction_val, max_val1, max_val2, max_val2_set, pmax_atom, &
+                  pmax_blocks, pmax_entry, ra(3), rab2, rb(3), rc(3), rcd2, rd(3), screen_kind_ij, &
+                  screen_kind_kl, spherical_estimate, symm_fac
+      REAL(dp), ALLOCATABLE, DIMENSION(:) :: ee_buffer1, ee_buffer2, ee_work2, kac_buf, kad_buf, &
+                                             kbc_buf, kbd_buf, pac_buf, pad_buf, pbc_buf, pbd_buf, primitive_integrals
       REAL(dp), DIMENSION(:, :), POINTER :: full_density_alpha, full_density_beta, full_ks_alpha, &
-                                            full_ks_beta, max_contraction, ptr_p_1, ptr_p_2, ptr_p_3, ptr_p_4, shm_pmax_atom, &
-                                            shm_pmax_block, sphi_b, zeta, zetb, zetc, zetd, &
-                                            full_ks_alpha_from_gpu, full_ks_beta_from_gpu
-      REAL(dp), DIMENSION(:, :, :), POINTER              :: sphi_a_ext_set, sphi_b_ext_set, &
-                                                            sphi_c_ext_set, sphi_d_ext_set
-      REAL(dp), DIMENSION(:, :, :, :), POINTER           :: sphi_a_ext, sphi_b_ext, sphi_c_ext, &
-                                                            sphi_d_ext
-      REAL(dp), DIMENSION(:, :, :), POINTER             :: gcc
+                                            full_ks_alpha_from_gpu, full_ks_beta, full_ks_beta_from_gpu, ptr_p_1, &
+                                            ptr_p_2, ptr_p_3, ptr_p_4, shm_pmax_atom, shm_pmax_block, zeta, zetb, zetc, zetd
+      REAL(dp), DIMENSION(:, :, :), POINTER              :: gcc
       REAL(KIND=dp)                                      :: coeffs_kind_max0
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: cell
@@ -250,13 +251,6 @@ CONTAINS
          DIMENSION(:)                                    :: set_list_ij, set_list_kl
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
-
-      logical :: screened
-      real(dp) :: max_abs_delta_KS
-      integer :: iatom_set, jatom_set, katom_set, latom_set, shared_dev
-      logical :: use_libint, use_libgint, use_only_alpha_spin
-      logical :: cp2k_was_compiled_with_cuda_offload, cp2k_was_compiled_with_libint
-      logical :: cp2k_was_compiled_with_libGint
 
       NULLIFY (dft_control, matrix_ks_aux_fit_hfx)
 
@@ -326,8 +320,10 @@ CONTAINS
       shm_neris_disk = 0
       shm_stor_count_max_val = 0
 
+      ! The basis is identical for all threads of the same HF replica and is read-only here.
+      basis_parameter => x_data(irep, 1)%basis_parameter
 !$OMP PARALLEL DEFAULT(NONE) &
-!$OMP SHARED(qs_env,&
+!$OMP SHARED(basis_parameter,qs_env,&
 !$OMP                                  x_data,&
 !$OMP                                  ks_matrix,&
 !$OMP                                  ehfx,&
@@ -387,13 +383,13 @@ CONTAINS
 !$OMP                                  my_nspins) &
 !$OMP PRIVATE(ln_10,i_thread,actual_x_data,do_periodic,screening_parameter,potential_parameter,&
 !$OMP         general_parameter,load_balance_parameter,memory_parameter,cache_size,bits_max_val,&
-!$OMP         basis_parameter,basis_info,treat_lsd_in_core,ncpu,n_processes,neris_total,neris_incore,&
+!$OMP         basis_info,treat_lsd_in_core,ncpu,n_processes,neris_total,neris_incore,&
 !$OMP         neris_disk,neris_onthefly,mem_eris,mem_eris_disk,mem_max_val,compression_factor,&
 !$OMP         compression_factor_disk,nprim_ints,neris_tmp,max_val_memory,max_am,do_p_screening,&
 !$OMP         max_set,particle_set,atomic_kind_set,natom,kind_of,ncos_max,nsgf_max,ikind,&
 !$OMP         nseta,npgfa,la_max,nsgfa,primitive_integrals,pbd_buf,pbc_buf,pad_buf,pac_buf,kbd_buf,kbc_buf,&
-!$OMP         kad_buf,kac_buf,ee_work2,ee_buffer1,ee_buffer2,ee_primitives_tmp,max_contraction,&
-!$OMP         max_pgf,jkind,lb_max,nsetb,npgfb,first_sgfb,sphi_b,nsgfb,ncob,sgfb,nneighbors,pgf_list_ij,pgf_list_kl,&
+!$OMP         kad_buf,kac_buf,ee_work2,ee_buffer1,ee_buffer2,&
+!$OMP         max_pgf,jatom,jkind,jset,lb_max,nsetb,npgfb,nsgfb,nneighbors,pgf_list_ij,pgf_list_kl,&
 !$OMP         nimages,ks_fully_occ,subtr_size_mb,use_disk_storage,counter,do_disk_storage,&
 !$OMP         maxval_container_disk,maxval_cache_disk,integral_containers_disk,integral_caches_disk,eps_schwarz,&
 !$OMP         log10_eps_schwarz,eps_storage,hf_fraction,buffer_overflow,logger,last_sgf_global,handle_getp,&
@@ -402,19 +398,19 @@ CONTAINS
 !$OMP         set_list_kl,iatom_start,iatom_end,jatom_start,jatom_end,nblocks,bins_left,do_it,distribution_energy,&
 !$OMP         my_thread_id,my_bin_id,handle_bin,bintime_start,my_istart,my_current_counter,latom_block,tmp_block,&
 !$OMP         katom_block,katom_start,katom_end,latom_start,latom_end,pmax_blocks,list_ij,list_kl,i_set_list_ij_start,&
-!$OMP         i_set_list_ij_stop,ra,rb,rab2,la_min,zeta,sphi_a_ext,nsgfl_a,sphi_a_u1,sphi_a_u2,sphi_a_u3,&
-!$OMP         lb_min,zetb,sphi_b_ext,nsgfl_b,sphi_b_u1,sphi_b_u2,sphi_b_u3,katom,latom,i_set_list_kl_start,i_set_list_kl_stop,&
-!$OMP         kkind,lkind,rc,rd,rcd2,pmax_atom,screen_kind_ij,screen_kind_kl,symm_fac,lc_max,lc_min,npgfc,zetc,nsgfc,sphi_c_ext,&
-!$OMP         nsgfl_c,sphi_c_u1,sphi_c_u2,sphi_c_u3,ld_max,ld_min,npgfd,zetd,nsgfd,sphi_d_ext,nsgfl_d,sphi_d_u1,sphi_d_u2,&
-!$OMP         sphi_d_u3,atomic_offset_bd,atomic_offset_bc,atomic_offset_ad,atomic_offset_ac,offset_bd_set,offset_bc_set,&
+!$OMP         i_set_list_ij_stop,ra,rb,rab2,la_min,zeta,nsgfl_a,&
+!$OMP         lb_min,zetb,nsgfl_b,katom,latom,i_set_list_kl_start,i_set_list_kl_stop,&
+!$OMP         kkind,lkind,rc,rd,rcd2,pmax_atom,screen_kind_ij,screen_kind_kl,symm_fac,lc_max,lc_min,npgfc,zetc,nsgfc,&
+!$OMP         nsgfl_c,ld_max,ld_min,npgfd,zetd,nsgfd,nsgfl_d,&
+!$OMP         atomic_offset_bd,atomic_offset_bc,atomic_offset_ad,atomic_offset_ac,offset_bd_set,offset_bc_set,&
 !$OMP         offset_ad_set,offset_ac_set,swap_id,kind_kind_idx,ptr_p_1,ptr_p_2,ptr_p_3,ptr_p_4,mem_compression_counter,&
-!$OMP         mem_compression_counter_disk,max_val1,sphi_a_ext_set,sphi_b_ext_set,kset,lset,max_val2_set,max_val2,&
-!$OMP         sphi_c_ext_set,sphi_d_ext_set,pmax_entry,log10_pmax,current_counter,nints,estimate_to_store_int,&
+!$OMP         mem_compression_counter_disk,max_val1,kset,lset,max_val2_set,max_val2,&
+!$OMP         pmax_entry,log10_pmax,current_counter,nints,estimate_to_store_int,&
 !$OMP         spherical_estimate,nbits,buffer_left,buffer_start,buffer_size,max_contraction_val,tmp_r_1,tmp_r_2,&
 !$OMP         tmp_screen_pgf1,tmp_screen_pgf2,cartesian_estimate,bintime_stop,iw,memsize_after,storage_counter_integrals,&
 !$OMP         stor_count_int_disk,stor_count_max_val,ene_x_aa,ene_x_bb,mb_size_p,mb_size_f,mb_size_buffers,afac,ene_x_aa_diag,&
 !$OMP         ene_x_bb_diag,act_atomic_block_offset,act_set_offset,j,handle_dist_ks,tmp_i8,tmp_i4,dft_control,&
-!$OMP         etmp,nkimages,img,bin,eps_scaling_str,eps_schwarz_min_str, &
+!$OMP         nkimages,img,bin,eps_scaling_str,eps_schwarz_min_str, &
 !$OMP         i,inla,nla,gcc,first_set_of_atom,max_abs_delta_KS, screened, &
 !$OMP         iatom_set,jatom_set,katom_set,latom_set,use_only_alpha_spin)
 
@@ -423,6 +419,7 @@ CONTAINS
 !$    i_thread = omp_get_thread_num()
 
       actual_x_data => x_data(irep, i_thread + 1)
+      CALL hfx_init_eri_storage(actual_x_data)
 !$OMP MASTER
       shm_master_x_data => x_data(irep, 1)
 !$OMP END MASTER
@@ -447,7 +444,6 @@ CONTAINS
       cache_size = memory_parameter%cache_size
       bits_max_val = memory_parameter%bits_max_val
 
-      basis_parameter => actual_x_data%basis_parameter
       basis_info => actual_x_data%basis_info
 
       treat_lsd_in_core = general_parameter%treat_lsd_in_core
@@ -471,16 +467,16 @@ CONTAINS
 
       ! Set the integral engine
       IF (general_parameter%hfx_library == hfx_library_is_libint) THEN
-         use_libint = .true.
-         use_libGint = .false.
+         use_libint = .TRUE.
+         use_libGint = .FALSE.
       END IF
       IF (general_parameter%hfx_library == hfx_library_is_libGint) THEN
-         use_libint = .false.
-         use_libGint = .true.
+         use_libint = .FALSE.
+         use_libGint = .TRUE.
       END IF
       IF (general_parameter%hfx_library == hfx_library_is_both) THEN
-         use_libint = .true.
-         use_libGint = .true.
+         use_libint = .TRUE.
+         use_libGint = .TRUE.
       END IF
 
       max_am = basis_info%max_am
@@ -511,20 +507,8 @@ CONTAINS
 
       CALL get_atomic_kind_set(atomic_kind_set=atomic_kind_set, kind_of=kind_of)
 
-      !! precompute maximum nco and allocate scratch
-      ncos_max = 0
-      nsgf_max = 0
-      DO iatom = 1, natom
-         ikind = kind_of(iatom)
-         nseta = basis_parameter(ikind)%nset
-         npgfa => basis_parameter(ikind)%npgf
-         la_max => basis_parameter(ikind)%lmax
-         nsgfa => basis_parameter(ikind)%nsgf
-         DO iset = 1, nseta
-            ncos_max = MAX(ncos_max, ncoset(la_max(iset)))
-            nsgf_max = MAX(nsgf_max, nsgfa(iset))
-         END DO
-      END DO
+      ncos_max = ncoset(max_am)
+      nsgf_max = basis_info%max_sgf_set
       !! Allocate the arrays for the integrals.
       ALLOCATE (primitive_integrals(nsgf_max**4))
       primitive_integrals = 0.0_dp
@@ -540,32 +524,10 @@ CONTAINS
       ALLOCATE (ee_work2(ncos_max**4))
       ALLOCATE (ee_buffer1(ncos_max**4))
       ALLOCATE (ee_buffer2(ncos_max**4))
-      ALLOCATE (ee_primitives_tmp(nsgf_max**4))
 
       IF (my_nspins == 0) my_nspins = dft_control%nspins
 
-      ALLOCATE (max_contraction(max_set, natom))
-
-      max_contraction = 0.0_dp
-      max_pgf = 0
-      DO jatom = 1, natom
-         jkind = kind_of(jatom)
-         lb_max => basis_parameter(jkind)%lmax
-         nsetb = basis_parameter(jkind)%nset
-         npgfb => basis_parameter(jkind)%npgf
-         first_sgfb => basis_parameter(jkind)%first_sgf
-         sphi_b => basis_parameter(jkind)%sphi
-         nsgfb => basis_parameter(jkind)%nsgf
-         DO jset = 1, nsetb
-            ! takes the primitive to contracted transformation into account
-            ncob = npgfb(jset)*ncoset(lb_max(jset))
-            sgfb = first_sgfb(1, jset)
-            ! if the primitives are assumed to be all of max_val2, max_val2*p2s_b becomes
-            ! the maximum value after multiplication with sphi_b
-            max_contraction(jset, jatom) = MAXVAL([(SUM(ABS(sphi_b(1:ncob, i))), i=sgfb, sgfb + nsgfb(jset) - 1)])
-            max_pgf = MAX(max_pgf, npgfb(jset))
-         END DO
-      END DO
+      max_pgf = basis_info%max_pgf
 
       ! ** Allocate buffers for pgf_lists
       nneighbors = SIZE(actual_x_data%neighbor_cells)
@@ -681,11 +643,11 @@ CONTAINS
       counter = 0_int_8
       do_disk_storage = memory_parameter%do_disk_storage
       IF (do_disk_storage) THEN
-         maxval_container_disk => actual_x_data%store_ints%maxval_container_disk
-         maxval_cache_disk => actual_x_data%store_ints%maxval_cache_disk
+         maxval_container_disk => actual_x_data%store_disk%maxval_container(1)
+         maxval_cache_disk => actual_x_data%store_disk%maxval_cache(1)
 
-         integral_containers_disk => actual_x_data%store_ints%integral_containers_disk
-         integral_caches_disk => actual_x_data%store_ints%integral_caches_disk
+         integral_containers_disk => actual_x_data%store_disk%integral_containers(:, 1)
+         integral_caches_disk => actual_x_data%store_disk%integral_caches(:, 1)
       END IF
 
       IF (my_geo_change) THEN
@@ -742,7 +704,7 @@ CONTAINS
          CALL timeset(routineN//"_getP", handle_getP)
          DO img = 1, nkimages
             CALL get_full_density(para_env, full_density_alpha(:, img), rho_ao(ispin, img)%matrix, shm_number_of_p_entries, &
-                                  shm_master_x_data%block_offset, &
+                                  shm_master_x_data%block_offset, shm_master_x_data%map_atoms_to_cpus, &
                                   kind_of, basis_parameter, get_max_vals_spin=.FALSE., antisymmetric=is_anti_symmetric)
          END DO
 
@@ -750,7 +712,7 @@ CONTAINS
             ALLOCATE (full_density_beta(shm_block_offset(ncpu + 1), nkimages))
             DO img = 1, nkimages
                CALL get_full_density(para_env, full_density_beta(:, img), rho_ao(2, img)%matrix, shm_number_of_p_entries, &
-                                     shm_master_x_data%block_offset, &
+                                     shm_master_x_data%block_offset, shm_master_x_data%map_atoms_to_cpus, &
                                      kind_of, basis_parameter, get_max_vals_spin=.FALSE., antisymmetric=is_anti_symmetric)
             END DO
          END IF
@@ -779,7 +741,7 @@ CONTAINS
             CALL timeset(routineN//"_getP", handle_getP)
             DO img = 1, nkimages
                CALL get_full_density(para_env, full_density_alpha(:, img), rho_ao(1, img)%matrix, shm_number_of_p_entries, &
-                                     shm_master_x_data%block_offset, &
+                                     shm_master_x_data%block_offset, shm_master_x_data%map_atoms_to_cpus, &
                                      kind_of, basis_parameter, get_max_vals_spin=.TRUE., &
                                      rho_beta=rho_ao(2, img)%matrix, antisymmetric=is_anti_symmetric)
             END DO
@@ -805,7 +767,7 @@ CONTAINS
          ! ** Now get the density(ispin)
          DO img = 1, nkimages
             CALL get_full_density(para_env, full_density_alpha(:, img), rho_ao(ispin, img)%matrix, shm_number_of_p_entries, &
-                                  shm_master_x_data%block_offset, &
+                                  shm_master_x_data%block_offset, shm_master_x_data%map_atoms_to_cpus, &
                                   kind_of, basis_parameter, get_max_vals_spin=.FALSE., &
                                   antisymmetric=is_anti_symmetric)
          END DO
@@ -893,27 +855,27 @@ CONTAINS
 !$OMP END MASTER
 !$OMP BARRIER
 
-      use_only_alpha_spin = treat_lsd_in_core .or. .not. my_nspins == 2
+      use_only_alpha_spin = treat_lsd_in_core .OR. .NOT. my_nspins == 2
 
       ! Set up the gpu enviroment for libGint
-      if (use_libGint) then
+      IF (use_libGint) THEN
 
-         call offload_activate_chosen_device()
+         CALL offload_activate_chosen_device()
 
          ! At least once, and before any other call from all OMP threads
-         call cp_libGint_init(actual_x_data)
+         CALL cp_libGint_init(actual_x_data)
 
          ! At least at geo change
-         call libGint_update_env(fac, memory_parameter, do_periodic, cell, actual_x_data, &
+         CALL libGint_update_env(fac, memory_parameter, do_periodic, cell, actual_x_data, &
                                  nneighbors, max_pgf, natom, kind_of, particle_set, basis_parameter)
 
          ! Every cycle, comunicate the updated density to libGint
-         if (use_only_alpha_spin) then
-            call libGint_set_density(full_density_alpha)
-         else
-            call libGint_set_density(full_density_alpha, full_density_beta)
-         end if
-      end if
+         IF (use_only_alpha_spin) THEN
+            CALL libGint_set_density(full_density_alpha)
+         ELSE
+            CALL libGint_set_density(full_density_alpha, full_density_beta)
+         END IF
+      END IF
       !!!
 
       !! Start calculating integrals of the form (ab|cd) or (ij|kl)
@@ -1239,11 +1201,7 @@ CONTAINS
                nseta = basis_parameter(ikind)%nset
                zeta => basis_parameter(ikind)%zet
                nsgfa => basis_parameter(ikind)%nsgf
-               sphi_a_ext => basis_parameter(ikind)%sphi_ext(:, :, :, :)
                nsgfl_a => basis_parameter(ikind)%nsgfl
-               sphi_a_u1 = UBOUND(sphi_a_ext, 1)
-               sphi_a_u2 = UBOUND(sphi_a_ext, 2)
-               sphi_a_u3 = UBOUND(sphi_a_ext, 3)
 
                lb_max => basis_parameter(jkind)%lmax
                lb_min => basis_parameter(jkind)%lmin
@@ -1251,11 +1209,7 @@ CONTAINS
                nsetb = basis_parameter(jkind)%nset
                zetb => basis_parameter(jkind)%zet
                nsgfb => basis_parameter(jkind)%nsgf
-               sphi_b_ext => basis_parameter(jkind)%sphi_ext(:, :, :, :)
                nsgfl_b => basis_parameter(jkind)%nsgfl
-               sphi_b_u1 = UBOUND(sphi_b_ext, 1)
-               sphi_b_u2 = UBOUND(sphi_b_ext, 2)
-               sphi_b_u3 = UBOUND(sphi_b_ext, 3)
 
                DO i_list_kl = 1, list_kl%n_element
                   katom = list_kl%elements(i_list_kl)%pair(1)
@@ -1307,22 +1261,14 @@ CONTAINS
                   npgfc => basis_parameter(kkind)%npgf
                   zetc => basis_parameter(kkind)%zet
                   nsgfc => basis_parameter(kkind)%nsgf
-                  sphi_c_ext => basis_parameter(kkind)%sphi_ext(:, :, :, :)
                   nsgfl_c => basis_parameter(kkind)%nsgfl
-                  sphi_c_u1 = UBOUND(sphi_c_ext, 1)
-                  sphi_c_u2 = UBOUND(sphi_c_ext, 2)
-                  sphi_c_u3 = UBOUND(sphi_c_ext, 3)
 
                   ld_max => basis_parameter(lkind)%lmax
                   ld_min => basis_parameter(lkind)%lmin
                   npgfd => basis_parameter(lkind)%npgf
                   zetd => basis_parameter(lkind)%zet
                   nsgfd => basis_parameter(lkind)%nsgf
-                  sphi_d_ext => basis_parameter(lkind)%sphi_ext(:, :, :, :)
                   nsgfl_d => basis_parameter(lkind)%nsgfl
-                  sphi_d_u1 = UBOUND(sphi_d_ext, 1)
-                  sphi_d_u2 = UBOUND(sphi_d_ext, 2)
-                  sphi_d_u3 = UBOUND(sphi_d_ext, 3)
 
                   ! Note: shm_atomic_block_offset is already symmetric
                   ! see get_atomic_block_maps in hfx_communication.F
@@ -1468,7 +1414,6 @@ CONTAINS
                      iset = set_list_ij(i_set_list_ij)%pair(1)
                      jset = set_list_ij(i_set_list_ij)%pair(2)
 
-                     ncob = npgfb(jset)*ncoset(lb_max(jset))
                      max_val1 = screen_coeffs_set(jset, iset, jkind, ikind)%x(1)*rab2 + &
                                 screen_coeffs_set(jset, iset, jkind, ikind)%x(2)
 
@@ -1499,12 +1444,12 @@ CONTAINS
 
                         ! libGint can only run in direct mode at the moment
                         ! so there is no need to check the buffers
-                        if (use_libGint) then
+                        IF (use_libGint) THEN
                            tmp_screen_pgf1 => screen_coeffs_pgf(:, :, jset, iset, jkind, ikind)
                            tmp_screen_pgf2 => screen_coeffs_pgf(:, :, lset, kset, lkind, kkind)
                            ! TODO a more modern approach in which the call is more like
                            ! call coulom_4_gpu( HFX_data, iset, jset, kset, lset )
-                           call libGint_coulomb4( &
+                           CALL libGint_coulomb4( &
                               iatom, jatom, katom, latom, iset, jset, kset, lset, &
                               ra, rb, rc, rd, &
                               npgfa(iset), npgfb(jset), npgfc(kset), npgfd(lset), &
@@ -1515,11 +1460,11 @@ CONTAINS
                               tmp_screen_pgf1, tmp_screen_pgf2, &
                               actual_x_data%neighbor_cells, cell, do_periodic, screened)
 
-                           if (.not. screened) then
+                           IF (.NOT. screened) THEN
 
                               ! TODO a more modern approach in which the call is more like
                               ! call update_fock_matrix_gpu( HFX_data, iset, jset, kset, lset )
-                              call libGint_update_fock_matrix( &
+                              CALL libGint_update_fock_matrix( &
                                  symm_fac, &
                                  iatom, jatom, katom, latom, &
                                  iset, jset, kset, lset, &
@@ -1530,10 +1475,10 @@ CONTAINS
                                  lc_min(kset), lc_max(kset), ld_min(lset), ld_max(lset), &
                                  nsgfl_a, nsgfl_b, nsgfl_c, nsgfl_d)
 
-                           end if
-                        end if
+                           END IF
+                        END IF
                         ! Run using libint as integral engine
-                        if_use_libint: if (use_libint) then
+                        if_use_libint: IF (use_libint) THEN
                            !! store current number of integrals, update total number and number of integrals in buffer
                            current_counter = nsgfa(iset)*nsgfb(jset)*nsgfc(kset)*nsgfd(lset)
                            IF (buffer_overflow) THEN
@@ -1589,15 +1534,11 @@ CONTAINS
                            END IF
                            !! Calculate integrals if we run out of buffer or the geometry did change
                            IF (my_geo_change .OR. buffer_overflow) THEN
-                              sphi_a_ext_set => sphi_a_ext(:, :, :, iset)
-                              sphi_b_ext_set => sphi_b_ext(:, :, :, jset)
-                              sphi_c_ext_set => sphi_c_ext(:, :, :, kset)
-                              sphi_d_ext_set => sphi_d_ext(:, :, :, lset)
 
-                              max_contraction_val = max_contraction(iset, iatom)* &
-                                                    max_contraction(jset, jatom)* &
-                                                    max_contraction(kset, katom)* &
-                                                    max_contraction(lset, latom)*pmax_entry
+                              max_contraction_val = basis_parameter(ikind)%max_contraction(iset)* &
+                                                    basis_parameter(jkind)%max_contraction(jset)* &
+                                                    basis_parameter(kkind)%max_contraction(kset)* &
+                                                    basis_parameter(lkind)%max_contraction(lset)*pmax_entry
                               tmp_R_1 => radii_pgf(:, :, jset, iset, jkind, ikind)
                               tmp_R_2 => radii_pgf(:, :, lset, kset, lkind, kkind)
                               tmp_screen_pgf1 => screen_coeffs_pgf(:, :, jset, iset, jkind, ikind)
@@ -1608,10 +1549,6 @@ CONTAINS
                                             la_min(iset), la_max(iset), lb_min(jset), lb_max(jset), &
                                             lc_min(kset), lc_max(kset), ld_min(lset), ld_max(lset), &
                                             nsgfa(iset), nsgfb(jset), nsgfc(kset), nsgfd(lset), &
-                                            sphi_a_u1, sphi_a_u2, sphi_a_u3, &
-                                            sphi_b_u1, sphi_b_u2, sphi_b_u3, &
-                                            sphi_c_u1, sphi_c_u2, sphi_c_u3, &
-                                            sphi_d_u1, sphi_d_u2, sphi_d_u3, &
                                             zeta(1:npgfa(iset), iset), zetb(1:npgfb(jset), jset), &
                                             zetc(1:npgfc(kset), kset), zetd(1:npgfd(lset), lset), &
                                             primitive_integrals, &
@@ -1621,13 +1558,12 @@ CONTAINS
                                             max_contraction_val, cartesian_estimate, cell, neris_tmp, &
                                             log10_pmax, log10_eps_schwarz, &
                                             tmp_R_1, tmp_R_2, tmp_screen_pgf1, tmp_screen_pgf2, &
-                                            pgf_list_ij, pgf_list_kl, nsgfl_a(:, iset), nsgfl_b(:, jset), &
-                                            nsgfl_c(:, kset), nsgfl_d(:, lset), &
-                                            sphi_a_ext_set, &
-                                            sphi_b_ext_set, &
-                                            sphi_c_ext_set, &
-                                            sphi_d_ext_set, &
-                                            ee_work2, ee_buffer1, ee_buffer2, ee_primitives_tmp, &
+                                            pgf_list_ij, pgf_list_kl, &
+                                            basis_parameter(ikind)%contraction(:, iset), &
+                                            basis_parameter(jkind)%contraction(:, jset), &
+                                            basis_parameter(kkind)%contraction(:, kset), &
+                                            basis_parameter(lkind)%contraction(:, lset), &
+                                            ee_work2, ee_buffer1, ee_buffer2, &
                                             nimages, do_periodic)
 
                               nints = nsgfa(iset)*nsgfb(jset)*nsgfc(kset)*nsgfd(lset)
@@ -1804,13 +1740,13 @@ CONTAINS
 
       !!!
       ! IF running both libint and libGint, uses the values from libint to check libGint values
-      IF (use_libGint .and. use_libint) THEN
+      IF (use_libGint .AND. use_libint) THEN
          ! barrier needed after allocate  full_ks_alpha(beta)_from_gpu before libGint get K
          ! to feed libgint a valid position for full_ks_alpha(beta)_from_gpu
          ALLOCATE (full_ks_alpha_from_gpu, Mold=full_ks_alpha)
          !$OMP BARRIER
          IF (use_only_alpha_spin) THEN
-            call libGint_get_fock_matrix(full_ks_alpha_from_gpu)
+            CALL libGint_get_fock_matrix(full_ks_alpha_from_gpu)
          ELSE
             ALLOCATE (full_ks_beta_from_gpu, Mold=full_ks_beta)
             !$OMP BARRIER
@@ -1818,7 +1754,7 @@ CONTAINS
          END IF
 
          !$OMP BARRIER
-         !$omp single
+         !$OMP SINGLE
          max_abs_delta_KS = 0.0_dp
          DO i = 1, SIZE(full_ks_alpha)
             max_abs_delta_KS = MAX(max_abs_delta_ks, ABS(full_ks_alpha(i, 1) - full_ks_alpha_from_gpu(i, 1)))
@@ -1832,10 +1768,10 @@ CONTAINS
 
          ! Print all F if delta is too large or (suspiciously) too small
          IF (iw > 0) THEN
-            if (max_abs_delta_KS > 100.0_dp*eps_schwarz .or. max_abs_delta_KS < 1.0E-20_dp) THEN
+            IF (max_abs_delta_KS > 100.0_dp*eps_schwarz .OR. max_abs_delta_KS < 1.0E-20_dp) THEN
                WRITE (UNIT=iw, FMT=*) " K from CPU  |  K from GPU  |  Delta | Ratio "
                DO i = 1, SIZE(full_ks_alpha)
-                  write (UNIT=iw, FMT=*) i, full_ks_alpha(i, 1), full_ks_alpha_from_gpu(i, 1), &
+                  WRITE (UNIT=iw, FMT=*) i, full_ks_alpha(i, 1), full_ks_alpha_from_gpu(i, 1), &
                      full_ks_alpha(i, 1) - full_ks_alpha_from_gpu(i, 1), &
                      full_ks_alpha(i, 1)/full_ks_alpha_from_gpu(i, 1)
                END DO
@@ -1844,8 +1780,8 @@ CONTAINS
 
          IF (.NOT. use_only_alpha_spin) THEN
             max_abs_delta_KS = 0.0_dp
-            DO i = 1, size(full_ks_beta)
-               max_abs_delta_KS = max(max_abs_delta_ks, abs(full_ks_beta(i, 1) - full_ks_beta_from_gpu(i, 1)))
+            DO i = 1, SIZE(full_ks_beta)
+               max_abs_delta_KS = MAX(max_abs_delta_ks, ABS(full_ks_beta(i, 1) - full_ks_beta_from_gpu(i, 1)))
             END DO
             IF (iw > 0) THEN
                WRITE (UNIT=iw, FMT=*) " ------------------------------------ "
@@ -1855,10 +1791,10 @@ CONTAINS
             END IF
 
             ! Print all F if delta is too large or (suspiciously) too small
-            IF (max_abs_delta_KS > 100.0_dp*eps_schwarz .or. max_abs_delta_KS < 1.0E-18_dp) THEN
+            IF (max_abs_delta_KS > 100.0_dp*eps_schwarz .OR. max_abs_delta_KS < 1.0E-18_dp) THEN
                IF (iw > 0) THEN
                   WRITE (UNIT=iw, FMT=*) " BETA K from CPU  |  K from GPU  |  Delta | Ratio "
-                  DO i = 1, size(full_ks_beta)
+                  DO i = 1, SIZE(full_ks_beta)
                      WRITE (UNIT=iw, FMT=*) i, full_ks_beta(i, 1), full_ks_beta_from_gpu(i, 1), &
                         full_ks_beta(i, 1) - full_ks_beta_from_gpu(i, 1), &
                         full_ks_beta(i, 1)/full_ks_beta_from_gpu(i, 1)
@@ -1866,7 +1802,7 @@ CONTAINS
                END IF
             END IF
          END IF
-         !$omp end single
+         !$OMP END SINGLE
       END IF
 
       ! Copy the KS matrix from device to host.
@@ -2049,7 +1985,7 @@ CONTAINS
          CALL timeset(routineN//"_dist_KS", handle_dist_ks)
          DO img = 1, nkimages
             CALL distribute_ks_matrix(para_env, full_ks_alpha(:, img), ks_matrix(ispin, img)%matrix, shm_number_of_p_entries, &
-                                      shm_block_offset, kind_of, basis_parameter, &
+                                      shm_block_offset, shm_master_x_data%map_atoms_to_cpus, kind_of, basis_parameter, &
                                       off_diag_fac=0.5_dp, diag_fac=afac)
          END DO
 
@@ -2059,7 +1995,7 @@ CONTAINS
             IF (my_nspins == 2) THEN
                DO img = 1, nkimages
                   CALL distribute_ks_matrix(para_env, full_ks_beta(:, img), ks_matrix(2, img)%matrix, shm_number_of_p_entries, &
-                                            shm_block_offset, kind_of, basis_parameter, &
+                                            shm_block_offset, shm_master_x_data%map_atoms_to_cpus, kind_of, basis_parameter, &
                                             off_diag_fac=0.5_dp, diag_fac=afac)
                END DO
                NULLIFY (full_ks_beta)
@@ -2069,37 +2005,7 @@ CONTAINS
          CALL timestop(handle_dist_ks)
       END IF
 
-      IF (distribute_fock_matrix) THEN
-         !! ** Calculate the exchange energy
-         ene_x_aa = 0.0_dp
-         DO img = 1, nkimages
-            CALL dbcsr_dot_threadsafe(ks_matrix(ispin, img)%matrix, rho_ao(ispin, img)%matrix, etmp)
-            ene_x_aa = ene_x_aa + etmp
-         END DO
-         !for ADMMS, we need the exchange matrix k(d) for both spins
-         IF (dft_control%do_admm) THEN
-            CPASSERT(nkimages == 1)
-            CALL dbcsr_copy(matrix_ks_aux_fit_hfx(ispin)%matrix, ks_matrix(ispin, 1)%matrix, &
-                            name="HF exch. part of matrix_ks_aux_fit for ADMMS")
-         END IF
-
-         ene_x_bb = 0.0_dp
-         IF (my_nspins == 2 .AND. .NOT. treat_lsd_in_core) THEN
-            DO img = 1, nkimages
-               CALL dbcsr_dot_threadsafe(ks_matrix(2, img)%matrix, rho_ao(2, img)%matrix, etmp)
-               ene_x_bb = ene_x_bb + etmp
-            END DO
-            !for ADMMS, we need the exchange matrix k(d) for both spins
-            IF (dft_control%do_admm) THEN
-               CPASSERT(nkimages == 1)
-               CALL dbcsr_copy(matrix_ks_aux_fit_hfx(2)%matrix, ks_matrix(2, 1)%matrix, &
-                               name="HF exch. part of matrix_ks_aux_fit for ADMMS")
-            END IF
-         END IF
-
-         !! Update energy type
-         ehfx = 0.5_dp*(ene_x_aa + ene_x_bb)
-      ELSE
+      IF (.NOT. distribute_fock_matrix) THEN
          ! ** It is easier to correct the following expression by the diagonal energy contribution,
          ! ** than explicitly going throuhg the diagonal elements
          DO img = 1, nkimages
@@ -2294,14 +2200,49 @@ CONTAINS
       DEALLOCATE (pgf_list_ij)
       DEALLOCATE (pgf_list_kl)
 
-      DEALLOCATE (max_contraction, kind_of)
+      DEALLOCATE (kind_of)
 
-      DEALLOCATE (ee_work2, ee_buffer1, ee_buffer2, ee_primitives_tmp)
+      DEALLOCATE (ee_work2, ee_buffer1, ee_buffer2)
 
       DEALLOCATE (nimages)
 
 !$OMP BARRIER
 !$OMP END PARALLEL
+
+      IF (distribute_fock_matrix) THEN
+         CALL get_qs_env(qs_env=qs_env, dft_control=dft_control)
+         nkimages = dft_control%nimages
+         treat_lsd_in_core = x_data(irep, 1)%general_parameter%treat_lsd_in_core
+         !! ** Calculate the exchange energy
+         ene_x_aa = 0.0_dp
+         DO img = 1, nkimages
+            CALL dbcsr_dot(ks_matrix(ispin, img)%matrix, rho_ao(ispin, img)%matrix, etmp)
+            ene_x_aa = ene_x_aa + etmp
+         END DO
+         !for ADMMS, we need the exchange matrix k(d) for both spins
+         IF (dft_control%do_admm) THEN
+            CPASSERT(nkimages == 1)
+            CALL dbcsr_copy(matrix_ks_aux_fit_hfx(ispin)%matrix, ks_matrix(ispin, 1)%matrix, &
+                            name="HF exch. part of matrix_ks_aux_fit for ADMMS")
+         END IF
+
+         ene_x_bb = 0.0_dp
+         IF (my_nspins == 2 .AND. .NOT. treat_lsd_in_core) THEN
+            DO img = 1, nkimages
+               CALL dbcsr_dot(ks_matrix(2, img)%matrix, rho_ao(2, img)%matrix, etmp)
+               ene_x_bb = ene_x_bb + etmp
+            END DO
+            !for ADMMS, we need the exchange matrix k(d) for both spins
+            IF (dft_control%do_admm) THEN
+               CPASSERT(nkimages == 1)
+               CALL dbcsr_copy(matrix_ks_aux_fit_hfx(2)%matrix, ks_matrix(2, 1)%matrix, &
+                               name="HF exch. part of matrix_ks_aux_fit for ADMMS")
+            END IF
+         END IF
+
+         !! Update energy type
+         ehfx = 0.5_dp*(ene_x_aa + ene_x_bb)
+      END IF
 
       CALL timestop(handle)
    END SUBROUTINE integrate_four_center
@@ -2390,7 +2331,7 @@ CONTAINS
       REAL(dp), DIMENSION(*), INTENT(INOUT)              :: pbd, pbc, pad, pac, kbd, kbc, kad, kac
       INTEGER, INTENT(IN)                                :: iatom, jatom, katom, latom, iset, jset, &
                                                             kset, lset
-      INTEGER, DIMENSION(:, :), POINTER, INTENT(IN)      :: offset_bd_set, offset_bc_set, &
+      INTEGER, DIMENSION(:, :), INTENT(IN), POINTER      :: offset_bd_set, offset_bc_set, &
                                                             offset_ad_set, offset_ac_set
       INTEGER, INTENT(IN)                                :: atomic_offset_bd, atomic_offset_bc, &
                                                             atomic_offset_ad, atomic_offset_ac

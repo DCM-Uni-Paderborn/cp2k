@@ -44,7 +44,8 @@ MODULE cp_dbcsr_operations
                                               int_8
    USE mathlib,                         ONLY: gcd,&
                                               lcm
-   USE message_passing,                 ONLY: mp_para_env_type
+   USE message_passing,                 ONLY: mp_cart_type,&
+                                              mp_para_env_type
 
 !$ USE OMP_LIB, ONLY: omp_get_max_threads, omp_get_thread_num, omp_get_num_threads
 #include "base/base_uses.f90"
@@ -52,7 +53,7 @@ MODULE cp_dbcsr_operations
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'cp_dbcsr_operations'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp_dbcsr_operations'
    LOGICAL, PARAMETER :: debug_mod = .FALSE.
 
    INTEGER, SAVE, PUBLIC :: max_elements_per_block = 32
@@ -179,8 +180,6 @@ CONTAINS
 
       CPASSERT(dbcsr_get_matrix_type(matrix) == dbcsr_type_no_symmetry)
       dense(:, :) = 0.0_dp
-!$OMP PARALLEL DEFAULT(NONE) SHARED(matrix, dense) &
-!$OMP PRIVATE(iter, block, transposed, nr, nc, row, col)
       CALL dbcsr_iterator_readonly_start(iter, matrix)
       DO WHILE (dbcsr_iterator_blocks_left(iter))
          CALL dbcsr_iterator_next_block(iter, block=block, transposed=transposed, &
@@ -192,7 +191,6 @@ CONTAINS
          END IF
       END DO
       CALL dbcsr_iterator_stop(iter)
-!$OMP END PARALLEL
    END SUBROUTINE copy_dbcsr_to_local
 
 ! **************************************************************************************************
@@ -211,8 +209,6 @@ CONTAINS
 
       CPASSERT(dbcsr_get_matrix_type(matrix) == dbcsr_type_no_symmetry)
       CALL dbcsr_reserve_all_blocks(matrix)
-!$OMP PARALLEL DEFAULT(NONE) SHARED(matrix, dense) &
-!$OMP PRIVATE(iter, block, transposed, nr, nc, row, col)
       CALL dbcsr_iterator_start(iter, matrix)
       DO WHILE (dbcsr_iterator_blocks_left(iter))
          CALL dbcsr_iterator_next_block(iter, block=block, transposed=transposed, &
@@ -224,7 +220,6 @@ CONTAINS
          END IF
       END DO
       CALL dbcsr_iterator_stop(iter)
-!$OMP END PARALLEL
    END SUBROUTINE copy_local_to_dbcsr
 
 ! **************************************************************************************************
@@ -236,20 +231,23 @@ CONTAINS
 !> \param[out] matrix         DBCSR matrix
 !> \param[in] keep_sparsity   (optional) retains the sparsity of the input
 !>                            matrix
+!> \param[in] ncol            (optional) copy only the first ncol columns of fm
 !> \date    2009-10-13
 !> \par History
 !>          2009-10-13 rewritten based on copy_dbcsr_to_fm
 !> \author  Urban Borstnik
 !> \version 2.0
 ! **************************************************************************************************
-   SUBROUTINE copy_fm_to_dbcsr(fm, matrix, keep_sparsity)
+   SUBROUTINE copy_fm_to_dbcsr(fm, matrix, keep_sparsity, ncol)
       TYPE(cp_fm_type), INTENT(IN)                       :: fm
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
       LOGICAL, INTENT(IN), OPTIONAL                      :: keep_sparsity
+      INTEGER, INTENT(IN), OPTIONAL                      :: ncol
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'copy_fm_to_dbcsr'
 
-      INTEGER                                            :: handle
+      INTEGER                                            :: handle, my_ncol, nfullcols_total, &
+                                                            nfullrows_total
       LOGICAL                                            :: my_keep_sparsity
       TYPE(dbcsr_type)                                   :: bc_mat, redist_mat
 
@@ -258,7 +256,17 @@ CONTAINS
       my_keep_sparsity = .FALSE.
       IF (PRESENT(keep_sparsity)) my_keep_sparsity = keep_sparsity
 
-      CALL copy_fm_to_dbcsr_bc(fm, bc_mat)
+      my_ncol = fm%matrix_struct%ncol_global
+      IF (PRESENT(ncol)) THEN
+         CPASSERT(ncol >= 0 .AND. ncol <= fm%matrix_struct%ncol_global)
+         my_ncol = ncol
+      END IF
+
+      CALL dbcsr_get_info(matrix, nfullrows_total=nfullrows_total, nfullcols_total=nfullcols_total)
+      CPASSERT(fm%matrix_struct%nrow_global <= nfullrows_total)
+      CPASSERT(my_ncol <= nfullcols_total)
+
+      CALL copy_fm_to_dbcsr_bc(fm, bc_mat, ncol=my_ncol)
 
       IF (my_keep_sparsity) THEN
          CALL dbcsr_create(redist_mat, template=matrix)
@@ -279,10 +287,12 @@ CONTAINS
 !>           which requires no complete redistribution.
 !> \param fm ...
 !> \param bc_mat ...
+!> \param ncol (optional) copy only the first ncol columns of fm
 ! **************************************************************************************************
-   SUBROUTINE copy_fm_to_dbcsr_bc(fm, bc_mat)
+   SUBROUTINE copy_fm_to_dbcsr_bc(fm, bc_mat, ncol)
       TYPE(cp_fm_type), INTENT(IN)                       :: fm
       TYPE(dbcsr_type), INTENT(INOUT)                    :: bc_mat
+      INTEGER, INTENT(IN), OPTIONAL                      :: ncol
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'copy_fm_to_dbcsr_bc'
 
@@ -290,27 +300,32 @@ CONTAINS
                                                             nrow_block, nrow_global, row
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_col, first_row, last_col, last_row
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, row_blk_size
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: dbcsr_block, fm_block
       TYPE(dbcsr_distribution_type)                      :: bc_dist
       TYPE(dbcsr_iterator_type)                          :: iter
 
       CALL timeset(routineN, handle)
 
-      ! Create processor grid
-      pgrid => fm%matrix_struct%context%blacs2mpi
-
       ! Create a block-cyclic distribution compatible with the FM matrix.
       nrow_block = fm%matrix_struct%nrow_block
       ncol_block = fm%matrix_struct%ncol_block
       nrow_global = fm%matrix_struct%nrow_global
       ncol_global = fm%matrix_struct%ncol_global
-      NULLIFY (col_blk_size, row_blk_size)
-      CALL dbcsr_create_dist_block_cyclic(bc_dist, &
-                                          nrows=nrow_global, ncolumns=ncol_global, & ! Actual full matrix size
-                                          nrow_block=nrow_block, ncol_block=ncol_block, & ! BLACS parameters
-                                          group_handle=fm%matrix_struct%para_env%get_handle(), pgrid=pgrid, &
-                                          row_blk_sizes=row_blk_size, col_blk_sizes=col_blk_size) ! block-cyclic row/col sizes
+      IF (PRESENT(ncol)) THEN
+         CPASSERT(ncol >= 0 .AND. ncol <= ncol_global)
+         ncol_global = ncol
+      END IF
+      ASSOCIATE (context => fm%matrix_struct%context)
+         CPASSERT(ALL(context%cart_comm%mepos_cart == context%mepos))
+         NULLIFY (col_blk_size, row_blk_size)
+         CALL dbcsr_create_dist_block_cyclic(bc_dist, &
+                                             nrows=nrow_global, ncolumns=ncol_global, & ! Actual full matrix size
+                                             nrow_block=nrow_block, ncol_block=ncol_block, & ! BLACS parameters
+                                             group_handle=context%cart_comm%get_handle(), &
+                                             nprows=context%num_pe(1), &
+                                             npcols=context%num_pe(2), &
+                                             row_blk_sizes=row_blk_size, col_blk_sizes=col_blk_size) ! block-cyclic row/col sizes
+      END ASSOCIATE
 
       ! Create the block-cyclic DBCSR matrix
       CALL dbcsr_create(bc_mat, "Block-cyclic ", bc_dist, &
@@ -345,22 +360,24 @@ CONTAINS
 !> \param plan optional S/A routing plan; discard before releasing the FM structure
 !> \param check_plan check for layout changes and collectively rebuild the plan;
 !>        defaults to false for callers that guarantee fixed layouts and threads
+!> \param ncol (optional) copy into the first ncol columns of fm, leaving remaining columns untouched
 ! **************************************************************************************************
-   SUBROUTINE copy_dbcsr_to_fm(matrix, fm, plan, check_plan)
+   SUBROUTINE copy_dbcsr_to_fm(matrix, fm, plan, check_plan, ncol)
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix
       TYPE(cp_fm_type), INTENT(INOUT)                    :: fm
       TYPE(dbcsr_fm_copy_plan_type), INTENT(INOUT), &
          OPTIONAL                                        :: plan
       LOGICAL, INTENT(IN), OPTIONAL                      :: check_plan
+      INTEGER, INTENT(IN), OPTIONAL                      :: ncol
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'copy_dbcsr_to_fm'
 
-      CHARACTER(len=default_string_length)               :: name
-      INTEGER                                            :: group_handle, handle, ncol_block, &
-                                                            nfullcols_total, nfullrows_total, &
+      CHARACTER(LEN=default_string_length)               :: name
+      INTEGER                                            :: group_handle, handle, my_ncol, &
+                                                            ncol_block, nfullcols_total, &
+                                                            nfullrows_total, npcols, nprows, &
                                                             nrow_block
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, row_blk_size
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
       LOGICAL                                            :: validate_plan
       TYPE(dbcsr_distribution_type)                      :: bc_dist, dist
       TYPE(dbcsr_fm_copy_plan_type)                      :: local_plan
@@ -370,6 +387,12 @@ CONTAINS
       validate_plan = .FALSE.
       IF (PRESENT(check_plan)) validate_plan = check_plan
 
+      my_ncol = fm%matrix_struct%ncol_global
+      IF (PRESENT(ncol)) THEN
+         CPASSERT(ncol >= 0 .AND. ncol <= fm%matrix_struct%ncol_global)
+         my_ncol = ncol
+      END IF
+
       ! check compatibility
       CALL dbcsr_get_info(matrix, &
                           name=name, &
@@ -378,10 +401,11 @@ CONTAINS
                           nfullcols_total=nfullcols_total)
 
       CPASSERT(fm%matrix_struct%nrow_global == nfullrows_total)
-      CPASSERT(fm%matrix_struct%ncol_global == nfullcols_total)
+      CPASSERT(my_ncol == nfullcols_total)
 
       SELECT CASE (dbcsr_get_matrix_type(matrix))
       CASE (dbcsr_type_symmetric, dbcsr_type_antisymmetric)
+         CPASSERT(my_ncol == fm%matrix_struct%ncol_global)
          IF (PRESENT(plan)) THEN
             CALL copy_dbcsr_to_fm_sym(matrix, fm, plan, validate_plan)
          ELSE
@@ -400,11 +424,11 @@ CONTAINS
 
       ! Convert DBCSR to a block-cyclic
       NULLIFY (col_blk_size, row_blk_size)
-      CALL dbcsr_distribution_get(dist, group=group_handle, pgrid=pgrid)
+      CALL dbcsr_distribution_get(dist, group=group_handle, nprows=nprows, npcols=npcols)
       CALL dbcsr_create_dist_block_cyclic(bc_dist, &
                                           nrows=nfullrows_total, ncolumns=nfullcols_total, &
                                           nrow_block=nrow_block, ncol_block=ncol_block, &
-                                          group_handle=group_handle, pgrid=pgrid, &
+                                          group_handle=group_handle, nprows=nprows, npcols=npcols, &
                                           row_blk_sizes=row_blk_size, col_blk_sizes=col_blk_size)
 
       CALL dbcsr_create(bc_mat, "Block-cyclic"//name, bc_dist, &
@@ -673,18 +697,19 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'copy_dbcsr_to_fm_bc'
 
-      INTEGER                                            :: col, handle, row
+      INTEGER                                            :: col, handle, ncol_local, row
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_col, first_row, last_col, last_row
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: dbcsr_block, fm_block
       TYPE(dbcsr_iterator_type)                          :: iter
 
       CALL timeset(routineN, handle)
 
-      CALL calculate_fm_block_ranges(bc_mat, first_row, last_row, first_col, last_col)
+      CALL calculate_fm_block_ranges(bc_mat, first_row, last_row, first_col, last_col, &
+                                     ncol_local=ncol_local)
 
-      ! Now copy data to the FM matrix
+      ! Now copy data to the FM matrix, leaving columns beyond bc_mat untouched.
       fm_block => fm%local_data
-      fm_block = REAL(0.0, KIND=dp)
+      IF (ncol_local > 0) fm_block(:, 1:ncol_local) = 0.0_dp
 !$OMP PARALLEL DEFAULT(NONE) PRIVATE(iter, row, col, dbcsr_block) &
 !$OMP SHARED(bc_mat, last_row, first_row, last_col, first_col, fm_block)
       CALL dbcsr_iterator_readonly_start(iter, bc_mat)
@@ -705,11 +730,13 @@ CONTAINS
 !> \param last_row ...
 !> \param first_col ...
 !> \param last_col ...
+!> \param ncol_local ...
 !> \author Ole Schuett
 ! **************************************************************************************************
-   SUBROUTINE calculate_fm_block_ranges(bc_mat, first_row, last_row, first_col, last_col)
+   SUBROUTINE calculate_fm_block_ranges(bc_mat, first_row, last_row, first_col, last_col, ncol_local)
       TYPE(dbcsr_type), INTENT(IN)                       :: bc_mat
       INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: first_row, last_row, first_col, last_col
+      INTEGER, INTENT(OUT), OPTIONAL                     :: ncol_local
 
       INTEGER                                            :: col, nblkcols_local, nblkcols_total, &
                                                             nblkrows_local, nblkrows_total, row
@@ -747,6 +774,7 @@ CONTAINS
             local_col_sizes(local_cols(col)) = col_blk_size(local_cols(col))
          END DO
       END IF
+      IF (PRESENT(ncol_local)) ncol_local = SUM(local_col_sizes)
       ALLOCATE (first_col(nblkcols_total), last_col(nblkcols_total))
       CALL dbcsr_convert_sizes_to_offsets(local_col_sizes, first_col, last_col)
       DEALLOCATE (local_col_sizes)
@@ -814,17 +842,18 @@ CONTAINS
       TYPE(dbcsr_distribution_type), INTENT(OUT)         :: dist
 
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_dist, row_dist
-      INTEGER, CONTIGUOUS, DIMENSION(:, :), POINTER      :: col_dist_data, pgrid, row_dist_data
+      INTEGER, CONTIGUOUS, DIMENSION(:, :), POINTER      :: col_dist_data, row_dist_data
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(distribution_2d_type), POINTER                :: dist2d_p
-      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(mp_cart_type)                                 :: cart_comm
 
       dist2d_p => dist2d
       CALL distribution_2d_get(dist2d_p, &
                                row_distribution=row_dist_data, &
                                col_distribution=col_dist_data, &
                                blacs_env=blacs_env)
-      CALL blacs_env%get(para_env=para_env, blacs2mpi=pgrid)
+      CALL blacs_env%get(cart_comm=cart_comm)
+      CPASSERT(ALL(cart_comm%mepos_cart == blacs_env%mepos))
 
       ! map to 1D arrays
       row_dist => row_dist_data(:, 1)
@@ -833,7 +862,7 @@ CONTAINS
       !col_cluster => col_dist_data(:, 2)
 
       CALL dbcsr_distribution_new(dist, &
-                                  group=para_env%get_handle(), pgrid=pgrid, &
+                                  group=cart_comm%get_handle(), &
                                   row_dist=row_dist, &
                                   col_dist=col_dist)
 
@@ -853,7 +882,7 @@ CONTAINS
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix_a
       REAL(dp), DIMENSION(:, :), INTENT(IN)              :: vec_b
       REAL(dp), DIMENSION(:, :), INTENT(INOUT)           :: vec_c
-      INTEGER, INTENT(in), OPTIONAL                      :: ncol
+      INTEGER, INTENT(IN), OPTIONAL                      :: ncol
       REAL(dp), INTENT(IN), OPTIONAL                     :: alpha
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_multiply_local'
@@ -950,17 +979,13 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'cp_dbcsr_sm_fm_multiply'
 
-      INTEGER                                            :: a_ncol, a_nrow, b_ncol, b_nrow, c_ncol, &
-                                                            c_nrow, icol_local, k_in, k_out, &
-                                                            ncol_local, timing_handle, &
+      INTEGER                                            :: k_in, k_out, timing_handle, &
                                                             timing_handle_mult
-      INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, col_blk_size_right_in, &
-                                                            col_blk_size_right_out, col_dist, &
-                                                            row_blk_size, row_dist
-      INTEGER, DIMENSION(:), POINTER                     :: col_indices
-      TYPE(dbcsr_type)                                   :: in, out
-      TYPE(dbcsr_distribution_type)                      :: dist, dist_right_in, product_dist
+      INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_blk_size, col_blk_size_right, &
+                                                            col_dist, row_blk_size, row_dist
       REAL(dp)                                           :: my_alpha, my_beta
+      TYPE(dbcsr_distribution_type)                      :: dist, dist_right_in, product_dist
+      TYPE(dbcsr_type)                                   :: in, out
 
       CALL timeset(routineN, timing_handle)
 
@@ -969,67 +994,40 @@ CONTAINS
       IF (PRESENT(alpha)) my_alpha = alpha
       IF (PRESENT(beta)) my_beta = beta
 
-      ! TODO
-      CALL cp_fm_get_info(fm_in, ncol_global=b_ncol, nrow_global=b_nrow)
-      CALL cp_fm_get_info(fm_out, ncol_global=c_ncol, nrow_global=c_nrow)
-      CALL dbcsr_get_info(matrix, nfullrows_total=a_nrow, nfullcols_total=a_ncol)
-      !WRITE(*,*) "cp_dbcsr_sm_fm_multiply: A ", a_nrow, "x", a_ncol
-      !WRITE(*,*) "cp_dbcsr_sm_fm_multiply: B ", b_nrow, "x", b_ncol
-      !WRITE(*,*) "cp_dbcsr_sm_fm_multiply: C ", c_nrow, "x", c_ncol
-
       CALL cp_fm_get_info(fm_out, ncol_global=k_out)
-
       CALL cp_fm_get_info(fm_in, ncol_global=k_in)
-      !write(*,*)routineN//" -----------------------------------"
-      !IF (k_in /= k_out) &
-      !   WRITE(*,'(3(A,I5,1X),2(A,F5.2,1X))')&
-      !   routineN//" ncol", ncol,'k_in',k_in,'k_out',k_out,&
-      !   'alpha',my_alpha,'beta',my_beta
 
       IF (ncol > 0 .AND. k_out > 0 .AND. k_in > 0) THEN
+         CPASSERT(ncol <= k_in)
+         CPASSERT(ncol <= k_out)
          CALL dbcsr_get_info(matrix, row_blk_size=row_blk_size, col_blk_size=col_blk_size, distribution=dist)
-         CALL dbcsr_create_dist_r_unrot(dist_right_in, dist, k_in, col_blk_size_right_in)
+         CALL dbcsr_create_dist_r_unrot(dist_right_in, dist, ncol, col_blk_size_right)
 
          CALL dbcsr_create(in, "D", dist_right_in, dbcsr_type_no_symmetry, &
-                           col_blk_size, col_blk_size_right_in)
+                           col_blk_size, col_blk_size_right)
 
          CALL dbcsr_distribution_get(dist, row_dist=row_dist)
          CALL dbcsr_distribution_get(dist_right_in, col_dist=col_dist)
          CALL dbcsr_distribution_new(product_dist, template=dist, &
                                      row_dist=row_dist, col_dist=col_dist)
-         ALLOCATE (col_blk_size_right_out(SIZE(col_blk_size_right_in)))
-         col_blk_size_right_out = col_blk_size_right_in
-         CALL match_col_sizes(col_blk_size_right_out, col_blk_size_right_in, k_out)
-
-         !if (k_in .ne. k_out) then
-         !   write(*,*)routineN//" in cs", col_blk_size_right_in
-         !   write(*,*)routineN//" out cs", col_blk_size_right_out
-         !endif
 
          CALL dbcsr_create(out, "D", product_dist, dbcsr_type_no_symmetry, &
-                           row_blk_size, col_blk_size_right_out)
+                           row_blk_size, col_blk_size_right)
 
-         CALL copy_fm_to_dbcsr(fm_in, in)
-         IF (ncol /= k_out .OR. my_beta /= 0.0_dp) THEN
-            IF (my_beta == 0.0_dp) THEN
-               CALL cp_fm_get_info(fm_out, ncol_local=ncol_local, col_indices=col_indices)
-               DO icol_local = 1, ncol_local
-                  IF (col_indices(icol_local) <= ncol) fm_out%local_data(:, icol_local) = 0.0_dp
-               END DO
-            END IF
-            CALL copy_fm_to_dbcsr(fm_out, out)
+         CALL copy_fm_to_dbcsr(fm_in, in, ncol=ncol)
+         IF (my_beta /= 0.0_dp) THEN
+            CALL copy_fm_to_dbcsr(fm_out, out, ncol=ncol)
          END IF
 
          CALL timeset(routineN//'_core', timing_handle_mult)
-         CALL dbcsr_multiply("N", "N", my_alpha, matrix, in, my_beta, out, &
-                             last_column=ncol)
+         CALL dbcsr_multiply("N", "N", my_alpha, matrix, in, my_beta, out)
          CALL timestop(timing_handle_mult)
 
-         CALL copy_dbcsr_to_fm(out, fm_out)
+         CALL copy_dbcsr_to_fm(out, fm_out, ncol=ncol)
 
          CALL dbcsr_release(in)
          CALL dbcsr_release(out)
-         DEALLOCATE (col_blk_size_right_in, col_blk_size_right_out)
+         DEALLOCATE (col_blk_size_right)
          CALL dbcsr_distribution_release(dist_right_in)
          CALL dbcsr_distribution_release(product_dist)
 
@@ -1038,43 +1036,6 @@ CONTAINS
       CALL timestop(timing_handle)
 
    END SUBROUTINE cp_dbcsr_sm_fm_multiply
-
-! **************************************************************************************************
-!> \brief ...
-!> \param sizes1 ...
-!> \param sizes2 ...
-!> \param full_num ...
-! **************************************************************************************************
-   SUBROUTINE match_col_sizes(sizes1, sizes2, full_num)
-      INTEGER, DIMENSION(:), INTENT(INOUT)               :: sizes1
-      INTEGER, DIMENSION(:), INTENT(IN)                  :: sizes2
-      INTEGER, INTENT(IN)                                :: full_num
-
-      INTEGER                                            :: left, n1, n2, p, rm, used
-
-      n1 = SIZE(sizes1)
-      n2 = SIZE(sizes2)
-      IF (n1 /= n2) THEN
-         CPABORT("distributions must be equal!")
-      END IF
-      sizes1(1:n1) = sizes2(1:n1)
-      used = SUM(sizes1(1:n1))
-      ! If sizes1 does not cover everything, then we increase the
-      ! size of the last block; otherwise we reduce the blocks
-      ! (from the end) until it is small enough.
-      IF (used < full_num) THEN
-         sizes1(n1) = sizes1(n1) + full_num - used
-      ELSE
-         left = used - full_num
-         p = n1
-         DO WHILE (left > 0 .AND. p > 0)
-            rm = MIN(left, sizes1(p))
-            sizes1(p) = sizes1(p) - rm
-            left = left - rm
-            p = p - 1
-         END DO
-      END IF
-   END SUBROUTINE match_col_sizes
 
 ! **************************************************************************************************
 !> \brief performs the multiplication sparse_matrix+dense_mat*dens_mat^T
@@ -1136,24 +1097,24 @@ CONTAINS
          !
          ! Setup matrix_v
          CALL cp_fm_get_info(matrix_v, ncol_global=k)
-         !WRITE(*,*)routineN//'truncated mult k, ncol',k,ncol,' PRESENT (matrix_g)',PRESENT (matrix_g)
+         CPASSERT(ncol <= k)
          CALL dbcsr_get_info(sparse_matrix, distribution=sparse_dist)
          CALL dbcsr_distribution_get(sparse_dist, npcols=npcols, row_dist=row_dist)
-         CALL create_bl_distribution(col_dist_left, col_blk_size_left, k, npcols)
+         CALL create_bl_distribution(col_dist_left, col_blk_size_left, ncol, npcols)
          CALL dbcsr_distribution_new(dist_left, template=sparse_dist, &
                                      row_dist=row_dist, col_dist=col_dist_left)
          DEALLOCATE (col_dist_left)
          CALL dbcsr_get_info(sparse_matrix, row_blk_size=row_blk_size)
          CALL dbcsr_create(mat_v, "DBCSR matrix_v", dist_left, dbcsr_type_no_symmetry, &
                            row_blk_size, col_blk_size_left)
-         CALL copy_fm_to_dbcsr(matrix_v, mat_v)
+         CALL copy_fm_to_dbcsr(matrix_v, mat_v, ncol=ncol)
          CALL dbcsr_verify_matrix(mat_v)
          !
          ! Setup matrix_g
          IF (PRESENT(matrix_g)) THEN
             CALL dbcsr_create(mat_g, "DBCSR matrix_g", dist_left, dbcsr_type_no_symmetry, &
                               row_blk_size, col_blk_size_left)
-            CALL copy_fm_to_dbcsr(matrix_g, mat_g)
+            CALL copy_fm_to_dbcsr(matrix_g, mat_g, ncol=ncol)
          END IF
          !
          DEALLOCATE (col_blk_size_left)
@@ -1177,34 +1138,28 @@ CONTAINS
                ! Symmetric mode
                CALL dbcsr_multiply("N", "T", 0.5_dp*my_alpha, mat_v, mat_g, &
                                    1.0_dp, sparse_matrix, &
-                                   retain_sparsity=my_keep_sparsity, &
-                                   last_k=ncol)
+                                   retain_sparsity=my_keep_sparsity)
                CALL dbcsr_multiply("N", "T", 0.5_dp*my_alpha, mat_g, mat_v, &
                                    1.0_dp, sparse_matrix, &
-                                   retain_sparsity=my_keep_sparsity, &
-                                   last_k=ncol)
+                                   retain_sparsity=my_keep_sparsity)
             ELSE IF (my_symmetry_mode == -1) THEN
                ! Skewsymmetric mode
                CALL dbcsr_multiply("N", "T", 0.5_dp*my_alpha, mat_v, mat_g, &
                                    1.0_dp, sparse_matrix, &
-                                   retain_sparsity=my_keep_sparsity, &
-                                   last_k=ncol)
+                                   retain_sparsity=my_keep_sparsity)
                CALL dbcsr_multiply("N", "T", -0.5_dp*my_alpha, mat_g, mat_v, &
                                    1.0_dp, sparse_matrix, &
-                                   retain_sparsity=my_keep_sparsity, &
-                                   last_k=ncol)
+                                   retain_sparsity=my_keep_sparsity)
             ELSE
                ! Normal mode
                CALL dbcsr_multiply("N", "T", my_alpha, mat_v, mat_g, &
                                    1.0_dp, sparse_matrix, &
-                                   retain_sparsity=my_keep_sparsity, &
-                                   last_k=ncol)
+                                   retain_sparsity=my_keep_sparsity)
             END IF
          ELSE
             CALL dbcsr_multiply("N", "T", my_alpha, mat_v, mat_v, &
                                 1.0_dp, sparse_matrix, &
-                                retain_sparsity=my_keep_sparsity, &
-                                last_k=ncol)
+                                retain_sparsity=my_keep_sparsity)
          END IF
 
          IF (check_product) THEN
@@ -1383,7 +1338,7 @@ CONTAINS
       INTEGER, DIMENSION(:), INTENT(OUT), POINTER        :: block_distribution, block_size
       INTEGER, INTENT(IN)                                :: nelements, nbins
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'create_bl_distribution', &
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'create_bl_distribution', &
          routineP = moduleN//':'//routineN
 
       INTEGER                                            :: bin, blk_layer, element_stack, els, &
@@ -1599,22 +1554,22 @@ CONTAINS
 !> \param[in] nrow_block      size of row blocks
 !> \param[in] ncol_block      size of column blocks
 !> \param group_handle ...
-!> \param pgrid ...
+!> \param nprows ...
+!> \param npcols ...
 !> \param[out] row_blk_sizes  row block sizes
 !> \param[out] col_blk_sizes  column block sizes
 ! **************************************************************************************************
    SUBROUTINE dbcsr_create_dist_block_cyclic(dist, nrows, ncolumns, &
-                                             nrow_block, ncol_block, group_handle, pgrid, row_blk_sizes, col_blk_sizes)
+                                             nrow_block, ncol_block, group_handle, nprows, npcols, &
+                                             row_blk_sizes, col_blk_sizes)
       TYPE(dbcsr_distribution_type), INTENT(OUT)         :: dist
       INTEGER, INTENT(IN)                                :: nrows, ncolumns, nrow_block, ncol_block, &
-                                                            group_handle
-      INTEGER, DIMENSION(:, :), POINTER                  :: pgrid
+                                                            group_handle, nprows, npcols
       INTEGER, DIMENSION(:), INTENT(OUT), POINTER        :: row_blk_sizes, col_blk_sizes
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'dbcsr_create_dist_block_cyclic'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_create_dist_block_cyclic'
 
-      INTEGER                                            :: nblkcols, nblkrows, npcols, nprows, &
-                                                            pdim, sz
+      INTEGER                                            :: nblkcols, nblkrows, pdim, sz
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: cd_data, rd_data
 
       ! Row sizes
@@ -1650,12 +1605,10 @@ CONTAINS
             ncolumns, ncol_block, nblkcols
       END IF
       ! Calculate process row distribution
-      nprows = SIZE(pgrid, 1)
       DO pdim = 0, MIN(nprows - 1, nblkrows - 1)
          rd_data(1 + pdim:nblkrows:nprows) = pdim
       END DO
       ! Calculate process column distribution
-      npcols = SIZE(pgrid, 2)
       DO pdim = 0, MIN(npcols - 1, nblkcols - 1)
          cd_data(1 + pdim:nblkcols:npcols) = pdim
       END DO
@@ -1668,7 +1621,7 @@ CONTAINS
       END IF
       !
       CALL dbcsr_distribution_new(dist, &
-                                  group=group_handle, pgrid=pgrid, &
+                                  group=group_handle, &
                                   row_dist=rd_data, &
                                   col_dist=cd_data, &
                                   reuse_arrays=.TRUE.)

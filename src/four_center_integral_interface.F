@@ -22,6 +22,7 @@ MODULE four_center_integral_interface
                                               prepare_eri4_primitive,&
                                               prepare_eri4_product
    USE four_center_integral_types,      ONLY: eri4_cell_type,&
+                                              eri4_image_group_type,&
                                               eri4_pgf_image_type,&
                                               eri4_pgf_pair_type
    USE hfx_contraction_methods,         ONLY: contract
@@ -32,18 +33,20 @@ MODULE four_center_integral_interface
    USE kinds,                           ONLY: dp,&
                                               int_8
    USE libint_wrapper,                  ONLY: &
-        cp_libint_cleanup_eri, cp_libint_cleanup_eri1, cp_libint_get_derivs, cp_libint_get_eris, &
-        cp_libint_init_eri, cp_libint_init_eri1, cp_libint_set_contrdepth, &
-        cp_libint_set_params_eri, cp_libint_set_params_eri_deriv, cp_libint_t, &
-        eri_primitive_data_type, get_eri_permutation, reorder_eri_block
-   USE orbital_pointers,                ONLY: nco
+        cp_libint_cleanup_eri, cp_libint_cleanup_eri1, cp_libint_eri_work_bytes, &
+        cp_libint_get_derivs, cp_libint_get_eris, cp_libint_get_image_derivs, &
+        cp_libint_get_image_eris, cp_libint_image_workspace_type, cp_libint_init_eri, &
+        cp_libint_init_eri1, cp_libint_set_contrdepth, cp_libint_set_params_eri, cp_libint_t, &
+        eri_primitive_data_type, get_eri_permutation, libint_can_contract_images, reorder_eri_block
+   USE orbital_pointers,                ONLY: nco,&
+                                              ncoset
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
-   PUBLIC :: four_center_integral_init, four_center_integral_cleanup, &
-             prepare_four_center_batch, evaluate_eri, &
-             evaluate_deriv_eri, &
+   PUBLIC :: four_center_integral_init, four_center_integral_cleanup, four_center_work_bytes, &
+             prepare_four_center_batch, prepare_four_center_image, evaluate_eri, &
+             evaluate_deriv_eri, contract_image_derivatives, &
              evaluate_eri_screen
 
 !> \brief Context owning the energy and first-derivative backend workspaces.
@@ -51,8 +54,10 @@ MODULE four_center_integral_interface
    TYPE, PUBLIC :: four_center_integral_context_type
       PRIVATE
       TYPE(cp_libint_t) :: eri, deriv
+      TYPE(cp_libint_image_workspace_type), ALLOCATABLE :: image_workspace
       TYPE(eri_primitive_data_type), ALLOCATABLE :: products(:)
-      INTEGER :: nproducts = 0
+      TYPE(eri4_image_group_type), ALLOCATABLE :: image_groups(:)
+      INTEGER :: nproducts = 0, nimage_groups = 0
    END TYPE four_center_integral_context_type
 
 CONTAINS
@@ -70,10 +75,11 @@ CONTAINS
 !> \param potential_parameter physical radial operator
 !> \param m_max maximum radial order including any derivative increment
 !> \param do_periodic whether to enumerate periodic translations
+!> \param group_images whether the caller can consume unweighted sums over images
 ! **************************************************************************************************
    SUBROUTINE prepare_four_center_batch(context, list1, list2, nproducts, &
                                         log10_pmax, log10_eps_schwarz, neighbor_cells, &
-                                        cell, potential_parameter, m_max, do_periodic)
+                                        cell, potential_parameter, m_max, do_periodic, group_images)
 
       TYPE(four_center_integral_context_type), &
          INTENT(INOUT)                                   :: context
@@ -84,16 +90,17 @@ CONTAINS
       TYPE(cell_type), POINTER                           :: cell
       TYPE(coulomb_operator_type)                        :: potential_parameter
       INTEGER, INTENT(IN)                                :: m_max
-      LOGICAL, INTENT(IN)                                :: do_periodic
+      LOGICAL, INTENT(IN)                                :: do_periodic, group_images
 
       REAL(dp), PARAMETER                                :: r_cutoff_eps = 1.0E-12_dp
 
-      INTEGER                                            :: i, j, k, k_max, nimages1, nimages2, &
-                                                            tmp_i4
+      INTEGER                                            :: first, i, j, k, k_max, nimages1, &
+                                                            nimages2, tmp_i4
       LOGICAL                                            :: has_r_cutoff
       REAL(dp) :: C11(3), EtaInv, min_img_delta, P(3), pgf_max_1, pgf_max_2, PQ(3), pq2, Q(3), R1, &
          R2, r_cutoff_sq, r_cutoff_sq_guard, rc(3), rcut_eff, rd(3), rpq2, S1234, S1234a, S1234b, &
          shift(3), temp(3), temp_CC(3), temp_DD(3), tmp_D(3), Zeta_C, Zeta_D
+      TYPE(eri4_image_group_type), ALLOCATABLE           :: tmp_groups(:)
       TYPE(eri4_pgf_image_type)                          :: shifted_image
       TYPE(eri_primitive_data_type)                      :: product
       TYPE(eri_primitive_data_type), ALLOCATABLE, &
@@ -103,6 +110,7 @@ CONTAINS
       nimages2 = list2%nimages
       nproducts = 0
       context%nproducts = 0
+      context%nimage_groups = 0
       IF (nimages1 == 0 .OR. nimages2 == 0) RETURN
       CALL prepare_eri4_product(list1, list2, m_max, product)
       EtaInv = list2%ZetaInv
@@ -156,6 +164,7 @@ CONTAINS
             END IF
 
             S1234 = EXP(S1234a + S1234b)
+            first = nproducts + 1
 
             DO k = 1, k_max
                IF (do_periodic) THEN
@@ -191,11 +200,148 @@ CONTAINS
                CALL prepare_eri4_primitive(product, list1%image_list(i), shifted_image, S1234, rpq2, potential_parameter, &
                                            context%products(nproducts))
             END DO
+
+            IF (libint_can_contract_images .AND. group_images .AND. do_periodic .AND. nproducts > first) THEN
+               IF (context%nimage_groups == SIZE(context%image_groups)) THEN
+                  ALLOCATE (tmp_groups((3*context%nimage_groups + 2)/2))
+                  tmp_groups(1:context%nimage_groups) = context%image_groups
+                  CALL MOVE_ALLOC(tmp_groups, context%image_groups)
+               END IF
+               context%nimage_groups = context%nimage_groups + 1
+               ASSOCIATE (group => context%image_groups(context%nimage_groups))
+                  group%first = first
+                  group%last = nproducts
+                  group%displacements(:, 1) = list1%image_list(i)%ra - list1%image_list(i)%rb
+                  group%displacements(:, 2) = rc - rd
+               END ASSOCIATE
+            END IF
          END DO
       END DO
 
       context%nproducts = nproducts
    END SUBROUTINE prepare_four_center_batch
+
+! **************************************************************************************************
+!> \brief Prepare a screened pair of Gaussian products whose ket geometry is relative to C.
+!> \param context thread-local integral workspace
+!> \param bra primitive exponents on A and B
+!> \param ket primitive exponents on C and D
+!> \param ab product data relative to A
+!> \param cd product data relative to C
+!> \param rc displacement from A to C
+!> \param pq2 squared distance between the translated product centers
+!> \param potential_parameter radial operator
+!> \param max_l maximum radial order
+! **************************************************************************************************
+   SUBROUTINE prepare_four_center_image(context, bra, ket, ab, cd, rc, pq2, potential_parameter, max_l)
+      TYPE(four_center_integral_context_type), &
+         INTENT(INOUT)                                   :: context
+      TYPE(eri4_pgf_pair_type), INTENT(IN)               :: bra, ket
+      TYPE(eri4_pgf_image_type), INTENT(IN)              :: ab, cd
+      REAL(dp), INTENT(IN)                               :: rc(3), pq2
+      TYPE(coulomb_operator_type), INTENT(IN)            :: potential_parameter
+      INTEGER, INTENT(IN)                                :: max_l
+
+      TYPE(eri4_pgf_image_type)                          :: shifted
+      TYPE(eri_primitive_data_type)                      :: product
+
+      shifted%ra = rc
+      shifted%rb = rc + cd%rb
+      shifted%P = rc + cd%P
+      CALL prepare_eri4_product(bra, ket, max_l, product)
+      CALL prepare_eri4_primitive(product, ab, shifted, EXP(ab%S1234 + cd%S1234), pq2, potential_parameter, context%products(1))
+      context%nproducts = 1
+      context%nimage_groups = 0
+   END SUBROUTINE prepare_four_center_image
+
+! **************************************************************************************************
+!> \brief Contract the first derivatives of a single image product with two Cartesian densities.
+!> \param context thread-local integral engine with one prepared image quartet
+!> \param lmin lowest angular momentum on each center
+!> \param lmax highest angular momentum on each center
+!> \param pgf primitive indices in the four shell sets
+!> \param pac AC density in the primitive Cartesian basis by spin
+!> \param pbd BD density in the primitive Cartesian basis by spin
+!> \param bound shell contraction bound, including the density if requested
+!> \param eps threshold on contracted derivatives
+!> \param gradient accumulated Cartesian derivatives in the original A,B,C,D order
+!> \param work contiguous thread-local storage for twelve derivatives and one density product
+! **************************************************************************************************
+   SUBROUTINE contract_image_derivatives(context, lmin, lmax, pgf, pac, pbd, bound, eps, gradient, work)
+      TYPE(four_center_integral_context_type), &
+         INTENT(INOUT)                                   :: context
+      INTEGER, INTENT(IN)                                :: lmin(4), lmax(4), pgf(4)
+      REAL(dp), INTENT(IN)                               :: pac(:, :, :), pbd(:, :, :), bound, eps
+      REAL(dp), INTENT(INOUT)                            :: gradient(3, 4)
+      REAL(dp), CONTIGUOUS, INTENT(OUT), TARGET          :: work(:)
+
+      INTEGER                                            :: axis, center, extent(4), l(4), la, lb, &
+                                                            lc, ld, p(4), primitive(4), size_block
+      REAL(dp), CONTIGUOUS, POINTER                      :: deriv(:, :), weight(:)
+
+      CPASSERT(context%nproducts == 1)
+      primitive = (pgf - 1)*ncoset(lmax)
+      DO la = lmin(1), lmax(1)
+         DO lb = lmin(2), lmax(2)
+            DO lc = lmin(3), lmax(3)
+               DO ld = lmin(4), lmax(4)
+                  l = [la, lb, lc, ld]
+                  CALL get_eri_permutation(la, lb, lc, ld, p)
+                  extent = nco(l(p))
+                  size_block = PRODUCT(extent)
+                  deriv(1:size_block, 1:12) => work(1:12*size_block)
+                  weight => work(12*size_block + 1:13*size_block)
+                  CALL pack_density_product(pac, pbd, p, extent, primitive + ncoset(l - 1), weight)
+                  IF (ALL(weight == 0.0_dp)) CYCLE
+                  CALL cp_libint_get_derivs(context%deriv, l(p), context%products(1), p, deriv)
+                  IF (bound*MAXVAL(ABS(deriv)) < eps) CYCLE
+                  DO center = 1, 4
+                     DO axis = 1, 3
+                        gradient(axis, p(center)) = gradient(axis, p(center)) + &
+                                                    DOT_PRODUCT(weight, deriv(:, 3*(center - 1) + axis))
+                     END DO
+                  END DO
+               END DO
+            END DO
+         END DO
+      END DO
+   END SUBROUTINE contract_image_derivatives
+
+! **************************************************************************************************
+!> \brief Pack the spin-summed density product in the order of the Libint angular quartet.
+!> \param pac first Cartesian density block
+!> \param pbd second Cartesian density block
+!> \param p original center index for each Libint center
+!> \param extent angular shell sizes in Libint order
+!> \param offset first Cartesian index minus one on each original center
+!> \param weight density weights shared by all twelve derivatives
+! **************************************************************************************************
+   PURE SUBROUTINE pack_density_product(pac, pbd, p, extent, offset, weight)
+      REAL(dp), INTENT(IN)                               :: pac(:, :, :), pbd(:, :, :)
+      INTEGER, INTENT(IN)                                :: p(4), extent(4), offset(4)
+      REAL(dp), INTENT(OUT)                              :: weight(:)
+
+      INTEGER                                            :: i, idx(4), j, k, m, n, spin
+
+      weight = 0.0_dp
+      DO spin = 1, SIZE(pac, 3)
+         n = 0
+         DO i = 1, extent(1)
+            idx(p(1)) = offset(p(1)) + i
+            DO j = 1, extent(2)
+               idx(p(2)) = offset(p(2)) + j
+               DO k = 1, extent(3)
+                  idx(p(3)) = offset(p(3)) + k
+                  DO m = 1, extent(4)
+                     idx(p(4)) = offset(p(4)) + m
+                     n = n + 1
+                     weight(n) = weight(n) + pac(idx(1), idx(3), spin)*pbd(idx(2), idx(4), spin)
+                  END DO
+               END DO
+            END DO
+         END DO
+      END DO
+   END SUBROUTINE pack_density_product
 
 ! **************************************************************************************************
 !> \brief Initialize the four-center energy and first-derivative workspaces.
@@ -212,7 +358,28 @@ CONTAINS
       CALL cp_libint_set_contrdepth(context%eri, 1)
       CALL cp_libint_set_contrdepth(context%deriv, 1)
       ALLOCATE (context%products(128))
+      IF (libint_can_contract_images) ALLOCATE (context%image_workspace, context%image_groups(16))
    END SUBROUTINE four_center_integral_init
+
+! **************************************************************************************************
+!> \brief Account for the dynamic storage owned by one thread's four-center integral context.
+!> \param context integral context
+!> \param max_am angular momentum used at initialization
+!> \return workspace size in bytes
+! **************************************************************************************************
+   FUNCTION four_center_work_bytes(context, max_am) RESULT(bytes)
+      TYPE(four_center_integral_context_type), &
+         INTENT(IN)                                      :: context
+      INTEGER, INTENT(IN)                                :: max_am
+      INTEGER(int_8)                                     :: bytes
+
+      bytes = cp_libint_eri_work_bytes(max_am, context%image_workspace)
+      bytes = bytes + SIZE(context%products, KIND=int_8)*(STORAGE_SIZE(context%products)/8)
+      IF (ALLOCATED(context%image_groups)) THEN
+         bytes = bytes + SIZE(context%image_groups, KIND=int_8)*(STORAGE_SIZE(context%image_groups)/8)
+      END IF
+      IF (ALLOCATED(context%image_workspace)) bytes = bytes + STORAGE_SIZE(context%image_workspace)/8
+   END FUNCTION four_center_work_bytes
 
 ! **************************************************************************************************
 !> \brief Release the workspaces of an owning four-center context.
@@ -222,10 +389,12 @@ CONTAINS
       TYPE(four_center_integral_context_type), &
          INTENT(INOUT)                                   :: context
 
+      IF (ALLOCATED(context%image_workspace)) DEALLOCATE (context%image_workspace, context%image_groups)
       CALL cp_libint_cleanup_eri(context%eri)
       CALL cp_libint_cleanup_eri1(context%deriv)
       DEALLOCATE (context%products)
       context%nproducts = 0
+      context%nimage_groups = 0
    END SUBROUTINE four_center_integral_cleanup
 
 ! **************************************************************************************************
@@ -260,20 +429,22 @@ CONTAINS
 !> \param nsob ...
 !> \param nsoc ...
 !> \param nsod ...
-!> \param sphi_a ...
-!> \param sphi_b ...
-!> \param sphi_c ...
-!> \param sphi_d ...
+!> \param angular_a ...
+!> \param angular_b ...
+!> \param angular_c ...
+!> \param angular_d ...
+!> \param weight_a radial weights of the selected primitive on A
+!> \param weight_b radial weights of the selected primitive on B
+!> \param weight_c radial weights of the selected primitive on C
+!> \param weight_d radial weights of the selected primitive on D
 !> \param work ...
 !> \param work2 ...
 !> \param work_forces ...
 !> \param buffer1 ...
 !> \param buffer2 ...
-!> \param primitives_tmp ...
 !> \param use_virial ...
 !> \param work_virial ...
 !> \param work2_virial ...
-!> \param primitives_tmp_virial ...
 !> \param primitives_virial ...
 !> \param cell ...
 !> \param tmp_max_all_virial ...
@@ -290,9 +461,10 @@ CONTAINS
                                  eps_schwarz, neris, &
                                  s_offset_a, s_offset_b, s_offset_c, s_offset_d, &
                                  nl_a, nl_b, nl_c, nl_d, nsoa, nsob, nsoc, nsod, &
-                                 sphi_a, sphi_b, sphi_c, sphi_d, &
-                                 work, work2, work_forces, buffer1, buffer2, primitives_tmp, &
-                                 use_virial, work_virial, work2_virial, primitives_tmp_virial, &
+                                 angular_a, angular_b, angular_c, angular_d, &
+                                 weight_a, weight_b, weight_c, weight_d, &
+                                 work, work2, work_forces, buffer1, buffer2, &
+                                 use_virial, work_virial, work2_virial, &
                                  primitives_virial, cell, tmp_max_all_virial)
 
       TYPE(four_center_integral_context_type), &
@@ -306,28 +478,26 @@ CONTAINS
       INTEGER                                            :: s_offset_a, s_offset_b, s_offset_c, &
                                                             s_offset_d, nl_a, nl_b, nl_c, nl_d, &
                                                             nsoa, nsob, nsoc, nsod
-      REAL(dp), DIMENSION(ncoa, nsoa*nl_a)               :: sphi_a
-      REAL(dp), DIMENSION(ncob, nsob*nl_b)               :: sphi_b
-      REAL(dp), DIMENSION(ncoc, nsoc*nl_c)               :: sphi_c
-      REAL(dp), DIMENSION(ncod, nsod*nl_d)               :: sphi_d
+      REAL(dp), DIMENSION(ncoa, nsoa), INTENT(IN)        :: angular_a
+      REAL(dp), DIMENSION(ncob, nsob), INTENT(IN)        :: angular_b
+      REAL(dp), DIMENSION(ncoc, nsoc), INTENT(IN)        :: angular_c
+      REAL(dp), DIMENSION(ncod, nsod), INTENT(IN)        :: angular_d
+      REAL(dp), INTENT(IN)                               :: weight_a(nl_a), weight_b(nl_b), &
+                                                            weight_c(nl_c), weight_d(nl_d)
       REAL(dp) :: work(ncoa*ncob*ncoc*ncod, 12), work2(ncoa, ncob, ncoc, ncod, 12), &
          work_forces(ncoa*ncob*ncoc*ncod, 12)
       REAL(dp), DIMENSION(ncoa*ncob*ncoc*ncod)           :: buffer1, buffer2
-      REAL(dp), DIMENSION(nsoa*nl_a, nsob*nl_b, nsoc*&
-         nl_c, nsod*nl_d)                                :: primitives_tmp
       LOGICAL, INTENT(IN)                                :: use_virial
       REAL(dp) :: work_virial(ncoa*ncob*ncoc*ncod, 12, 3), &
          work2_virial(ncoa, ncob, ncoc, ncod, 12, 3)
-      REAL(dp), DIMENSION(nsoa*nl_a, nsob*nl_b, nsoc*&
-         nl_c, nsod*nl_d)                                :: primitives_tmp_virial
       REAL(dp), &
          DIMENSION(nsgfa, nsgfb, nsgfc, nsgfd, 12, 3)    :: primitives_virial
       TYPE(cell_type), POINTER                           :: cell
       REAL(dp)                                           :: tmp_max_all_virial
 
-      INTEGER                                            :: angular_momenta(4), i, j, k, m, mysize, &
+      INTEGER                                            :: angular_momenta(4), group_index, i, j, &
+                                                            k, m, mysize, next_group, &
                                                             permutation(4)
-      LOGICAL                                            :: direct_contract
       REAL(dp)                                           :: scoord(12)
 
       mysize = ncoa*ncob*ncoc*ncod
@@ -342,17 +512,29 @@ CONTAINS
       angular_momenta = [n_a, n_b, n_c, n_d]
       angular_momenta = angular_momenta(permutation)
 
-      DO i = 1, context%nproducts
-         CALL cp_libint_set_params_eri_deriv(context%deriv, context%products(i), &
-                                             permutation, SUM(angular_momenta) + 1)
-         CALL cp_libint_get_derivs(angular_momenta(4), angular_momenta(3), angular_momenta(2), &
-                                   angular_momenta(1), context%deriv, work_forces)
+      i = 1
+      group_index = 1
+      next_group = 0
+      IF (.NOT. use_virial .AND. context%nimage_groups > 0) next_group = context%image_groups(1)%first
+      DO WHILE (i <= context%nproducts)
+         IF (i == next_group) THEN
+            ASSOCIATE (group => context%image_groups(group_index))
+               CALL cp_libint_get_image_derivs(context%deriv, context%image_workspace, angular_momenta, &
+                                               context%products(i:group%last), &
+                                               permutation, group%displacements, work_forces)
+               i = group%last
+            END ASSOCIATE
+            group_index = group_index + 1
+            next_group = 0
+            IF (group_index <= context%nimage_groups) next_group = context%image_groups(group_index)%first
+         ELSE
+            CALL cp_libint_get_derivs(context%deriv, angular_momenta, context%products(i), permutation, work_forces)
+         END IF
          DO k = 1, 12
             DO j = 1, mysize
                work(j, k) = work(j, k) + work_forces(j, k)
             END DO
          END DO
-         neris = neris + 12*mysize
          IF (use_virial) THEN
             DO j = 1, 4
                CALL real_to_scaled(scoord(3*j - 2:3*j), context%products(i)%centers(:, permutation(j)), cell)
@@ -365,94 +547,39 @@ CONTAINS
                END DO
             END DO
          END IF
+         i = i + 1
       END DO
+      neris = neris + INT(context%nproducts, int_8)*12*mysize
 
       tmp_max_all = MAX(tmp_max_all, max_contraction*MAXVAL(ABS(work)))
       IF (use_virial) THEN
          tmp_max_all_virial = MAX(tmp_max_all_virial, max_contraction*MAXVAL(ABS(work_virial)))
       END IF
 
-      direct_contract = (s_offset_a == 0 .AND. s_offset_b == 0 .AND. &
-                         s_offset_c == 0 .AND. s_offset_d == 0 .AND. &
-                         nsgfa == nsoa*nl_a .AND. nsgfb == nsob*nl_b .AND. &
-                         nsgfc == nsoc*nl_c .AND. nsgfd == nsod*nl_d)
-
       IF (tmp_max_all >= eps_schwarz) THEN
          CALL reorder_eri_block(work, work2, [ncoa, ncob, ncoc, ncod], permutation, 12, 1)
-         IF (direct_contract) THEN
-            DO i = 1, 12
-               CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
-                             n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2(1, 1, 1, 1, i), &
-                             sphi_a, &
-                             sphi_b, &
-                             sphi_c, &
-                             sphi_d, &
-                             primitives(1, 1, 1, 1, i), &
-                             buffer1, buffer2)
-            END DO
-         ELSE
-            DO i = 1, 12
-               primitives_tmp(:, :, :, :) = 0.0_dp
-               CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
-                             n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2(1, 1, 1, 1, i), &
-                             sphi_a, &
-                             sphi_b, &
-                             sphi_c, &
-                             sphi_d, &
-                             primitives_tmp(1, 1, 1, 1), &
-                             buffer1, buffer2)
-
-               primitives(s_offset_a + 1:s_offset_a + nsoa*nl_a, &
-                          s_offset_b + 1:s_offset_b + nsob*nl_b, &
-                          s_offset_c + 1:s_offset_c + nsoc*nl_c, &
-                          s_offset_d + 1:s_offset_d + nsod*nl_d, i) = &
-                  primitives(s_offset_a + 1:s_offset_a + nsoa*nl_a, &
-                             s_offset_b + 1:s_offset_b + nsob*nl_b, &
-                             s_offset_c + 1:s_offset_c + nsoc*nl_c, &
-                             s_offset_d + 1:s_offset_d + nsod*nl_d, i) + primitives_tmp(:, :, :, :)
-            END DO
-         END IF
+         DO i = 1, 12
+            CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
+                          n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2(1, 1, 1, 1, i), &
+                          angular_a, angular_b, angular_c, angular_d, &
+                          weight_a, weight_b, weight_c, weight_d, nsgfa, nsgfb, nsgfc, &
+                          primitives(s_offset_a + 1, s_offset_b + 1, s_offset_c + 1, s_offset_d + 1, i), &
+                          buffer1, buffer2)
+         END DO
       END IF
 
       IF (use_virial .AND. tmp_max_all_virial >= eps_schwarz) THEN
          CALL reorder_eri_block(work_virial, work2_virial, [ncoa, ncob, ncoc, ncod], permutation, 12, 3)
-         IF (direct_contract) THEN
-            DO i = 1, 12
-               DO m = 1, 3
-                  CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
-                                n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2_virial(1, 1, 1, 1, i, m), &
-                                sphi_a, &
-                                sphi_b, &
-                                sphi_c, &
-                                sphi_d, &
-                                primitives_virial(1, 1, 1, 1, i, m), &
-                                buffer1, buffer2)
-               END DO
+         DO i = 1, 12
+            DO m = 1, 3
+               CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
+                             n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2_virial(1, 1, 1, 1, i, m), &
+                             angular_a, angular_b, angular_c, angular_d, &
+                             weight_a, weight_b, weight_c, weight_d, nsgfa, nsgfb, nsgfc, &
+                             primitives_virial(s_offset_a + 1, s_offset_b + 1, s_offset_c + 1, s_offset_d + 1, i, m), &
+                             buffer1, buffer2)
             END DO
-         ELSE
-            DO i = 1, 12
-               DO m = 1, 3
-                  primitives_tmp_virial(:, :, :, :) = 0.0_dp
-                  CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
-                                n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2_virial(1, 1, 1, 1, i, m), &
-                                sphi_a, &
-                                sphi_b, &
-                                sphi_c, &
-                                sphi_d, &
-                                primitives_tmp_virial(1, 1, 1, 1), &
-                                buffer1, buffer2)
-
-                  primitives_virial(s_offset_a + 1:s_offset_a + nsoa*nl_a, &
-                                    s_offset_b + 1:s_offset_b + nsob*nl_b, &
-                                    s_offset_c + 1:s_offset_c + nsoc*nl_c, &
-                                    s_offset_d + 1:s_offset_d + nsod*nl_d, i, m) = &
-                     primitives_virial(s_offset_a + 1:s_offset_a + nsoa*nl_a, &
-                                       s_offset_b + 1:s_offset_b + nsob*nl_b, &
-                                       s_offset_c + 1:s_offset_c + nsoc*nl_c, &
-                                       s_offset_d + 1:s_offset_d + nsod*nl_d, i, m) + primitives_tmp_virial(:, :, :, :)
-               END DO
-            END DO
-         END IF
+         END DO
       END IF
 
    END SUBROUTINE evaluate_deriv_eri
@@ -579,14 +706,17 @@ CONTAINS
 !> \param nsob ...
 !> \param nsoc ...
 !> \param nsod ...
-!> \param sphi_a ...
-!> \param sphi_b ...
-!> \param sphi_c ...
-!> \param sphi_d ...
+!> \param angular_a ...
+!> \param angular_b ...
+!> \param angular_c ...
+!> \param angular_d ...
+!> \param weight_a radial weights of the selected primitive on A
+!> \param weight_b radial weights of the selected primitive on B
+!> \param weight_c radial weights of the selected primitive on C
+!> \param weight_d radial weights of the selected primitive on D
 !> \param work2 ...
 !> \param buffer1 ...
 !> \param buffer2 ...
-!> \param primitives_tmp ...
 !> \par History
 !>      11.2006 created [Manuel Guidon]
 !>      08.2007 refactured permutation part [Manuel Guidon]
@@ -600,8 +730,8 @@ CONTAINS
                            eps_schwarz, neris, &
                            s_offset_a, s_offset_b, s_offset_c, s_offset_d, &
                            nl_a, nl_b, nl_c, nl_d, nsoa, nsob, nsoc, nsod, &
-                           sphi_a, sphi_b, sphi_c, sphi_d, work2, buffer1, buffer2, &
-                           primitives_tmp)
+                           angular_a, angular_b, angular_c, angular_d, &
+                           weight_a, weight_b, weight_c, weight_d, work2, buffer1, buffer2)
 
       TYPE(four_center_integral_context_type), &
          INTENT(INOUT)                                   :: context
@@ -613,19 +743,19 @@ CONTAINS
       INTEGER                                            :: s_offset_a, s_offset_b, s_offset_c, &
                                                             s_offset_d, nl_a, nl_b, nl_c, nl_d, &
                                                             nsoa, nsob, nsoc, nsod
-      REAL(dp), DIMENSION(ncoa, nsoa*nl_a), INTENT(IN)   :: sphi_a
-      REAL(dp), DIMENSION(ncob, nsob*nl_b), INTENT(IN)   :: sphi_b
-      REAL(dp), DIMENSION(ncoc, nsoc*nl_c), INTENT(IN)   :: sphi_c
-      REAL(dp), DIMENSION(ncod, nsod*nl_d), INTENT(IN)   :: sphi_d
+      REAL(dp), DIMENSION(ncoa, nsoa), INTENT(IN)        :: angular_a
+      REAL(dp), DIMENSION(ncob, nsob), INTENT(IN)        :: angular_b
+      REAL(dp), DIMENSION(ncoc, nsoc), INTENT(IN)        :: angular_c
+      REAL(dp), DIMENSION(ncod, nsod), INTENT(IN)        :: angular_d
+      REAL(dp), INTENT(IN)                               :: weight_a(nl_a), weight_b(nl_b), &
+                                                            weight_c(nl_c), weight_d(nl_d)
       REAL(dp)                                           :: work2(ncoa, ncob, ncoc, ncod)
       REAL(dp), DIMENSION(ncoa*ncob*ncoc*ncod), TARGET   :: buffer1
       REAL(dp), DIMENSION(ncoa*ncob*ncoc*ncod)           :: buffer2
-      REAL(dp), DIMENSION(nsoa*nl_a, nsob*nl_b, nsoc*&
-         nl_c, nsod*nl_d)                                :: primitives_tmp
 
-      INTEGER                                            :: angular_momenta(4), i, m_max, mysize, &
+      INTEGER                                            :: angular_momenta(4), group_index, i, &
+                                                            m_max, mysize, next_group, &
                                                             permutation(4)
-      LOGICAL                                            :: direct_contract
       REAL(dp), POINTER                                  :: p_work(:)
 
       IF (context%nproducts == 0) RETURN
@@ -636,11 +766,28 @@ CONTAINS
       angular_momenta = angular_momenta(permutation)
       IF (m_max /= 0) THEN
          IF (context%nproducts > 1) buffer1 = 0.0_dp
-         DO i = 1, context%nproducts
-            CALL cp_libint_set_params_eri(context%eri, context%products(i), permutation, m_max)
-            CALL cp_libint_get_eris(angular_momenta(4), angular_momenta(3), angular_momenta(2), &
-                                    angular_momenta(1), context%eri, p_work)
+         i = 1
+         group_index = 1
+         next_group = 0
+         IF (context%nimage_groups > 0) next_group = context%image_groups(1)%first
+         DO WHILE (i <= context%nproducts)
+            IF (i == next_group) THEN
+               ASSOCIATE (group => context%image_groups(group_index))
+                  CALL cp_libint_get_image_eris(context%eri, context%image_workspace, angular_momenta, &
+                                                context%products(i:group%last), &
+                                                permutation, group%displacements, p_work)
+                  i = group%last
+               END ASSOCIATE
+               group_index = group_index + 1
+               next_group = 0
+               IF (group_index <= context%nimage_groups) next_group = context%image_groups(group_index)%first
+            ELSE
+               CALL cp_libint_set_params_eri(context%eri, context%products(i), permutation, m_max)
+               CALL cp_libint_get_eris(angular_momenta(4), angular_momenta(3), angular_momenta(2), &
+                                       angular_momenta(1), context%eri, p_work)
+            END IF
             IF (context%nproducts > 1) buffer1 = buffer1 + p_work(1:mysize)
+            i = i + 1
          END DO
          IF (context%nproducts > 1) p_work => buffer1
          tmp_max = MAX(tmp_max, MAXVAL(ABS(p_work)))
@@ -656,40 +803,12 @@ CONTAINS
       IF (tmp_max < eps_schwarz) RETURN
       IF (m_max /= 0) CALL reorder_eri_block(p_work, work2, [ncoa, ncob, ncoc, ncod], permutation, 1, 1)
 
-      direct_contract = (s_offset_a == 0 .AND. s_offset_b == 0 .AND. &
-                         s_offset_c == 0 .AND. s_offset_d == 0 .AND. &
-                         nsgfa == nsoa*nl_a .AND. nsgfb == nsob*nl_b .AND. &
-                         nsgfc == nsoc*nl_c .AND. nsgfd == nsod*nl_d)
-      IF (direct_contract) THEN
-         CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
-                       n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2, &
-                       sphi_a, &
-                       sphi_b, &
-                       sphi_c, &
-                       sphi_d, &
-                       primitives, &
-                       buffer1, buffer2)
-      ELSE
-         primitives_tmp = 0.0_dp
-
-         CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
-                       n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2, &
-                       sphi_a, &
-                       sphi_b, &
-                       sphi_c, &
-                       sphi_d, &
-                       primitives_tmp, &
-                       buffer1, buffer2)
-
-         primitives(s_offset_a + 1:s_offset_a + nsoa*nl_a, &
-                    s_offset_b + 1:s_offset_b + nsob*nl_b, &
-                    s_offset_c + 1:s_offset_c + nsoc*nl_c, &
-                    s_offset_d + 1:s_offset_d + nsod*nl_d) = &
-            primitives(s_offset_a + 1:s_offset_a + nsoa*nl_a, &
-                       s_offset_b + 1:s_offset_b + nsob*nl_b, &
-                       s_offset_c + 1:s_offset_c + nsoc*nl_c, &
-                       s_offset_d + 1:s_offset_d + nsod*nl_d) + primitives_tmp(:, :, :, :)
-      END IF
+      CALL contract(ncoa, ncob, ncoc, ncod, nsoa, nsob, nsoc, nsod, &
+                    n_a, n_b, n_c, n_d, nl_a, nl_b, nl_c, nl_d, work2, &
+                    angular_a, angular_b, angular_c, angular_d, &
+                    weight_a, weight_b, weight_c, weight_d, nsgfa, nsgfb, nsgfc, &
+                    primitives(s_offset_a + 1, s_offset_b + 1, s_offset_c + 1, s_offset_d + 1), &
+                    buffer1, buffer2)
 
    END SUBROUTINE evaluate_eri
 

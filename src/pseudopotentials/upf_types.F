@@ -150,7 +150,7 @@ CONTAINS
       CPASSERT(ALLOCATED(pot%r))
       ALLOCATE (kinetic(SIZE(pot%r)), SOURCE=0.0_dp)
       available = .FALSE.
-      reason = "UPF model-core tau is missing. Supply canonical PP_TAUMOD or prepare an explicit model with add_upf_core_tau.py"
+      reason = "UPF model-core tau is missing. Supply PP_TAUMOD with convention='hartree_per_volume' for a nonzero NLCC density"
       has_core = .FALSE.
       IF (ALLOCATED(pot%rho_nlcc)) has_core = ANY(pot%rho_nlcc /= 0.0_dp)
       IF (.NOT. has_core) THEN
@@ -236,8 +236,8 @@ CONTAINS
 !> \return ...
 ! **************************************************************************************************
       PURE FUNCTION compatible_waves(waves) RESULT(compatible)
-         CLASS(upf_partial_waves_type), INTENT(IN) :: waves
-         LOGICAL :: compatible
+         CLASS(upf_partial_waves_type), INTENT(IN)          :: waves
+         LOGICAL                                            :: compatible
 
          compatible = .FALSE.
          IF (.NOT. ALLOCATED(waves%ae_wfc) .OR. .NOT. ALLOCATED(waves%ps_wfc)) RETURN

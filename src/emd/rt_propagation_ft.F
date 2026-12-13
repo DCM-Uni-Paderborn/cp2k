@@ -10,12 +10,9 @@
 !> \author Stepan Marek (08.24)
 ! **************************************************************************************************
 MODULE rt_propagation_ft
-   USE fft_lib,                         ONLY: fft_1d,&
-                                              fft_alloc,&
-                                              fft_create_plan_1d,&
-                                              fft_dealloc,&
-                                              fft_destroy_plan
-   USE fft_plan,                        ONLY: fft_plan_type
+   USE fft_api,                         ONLY: fft_1d_local,&
+                                              fft_allocate,&
+                                              fft_deallocate
    USE kinds,                           ONLY: dp
    USE mathconstants,                   ONLY: twopi
 #include "../base/base_uses.f90"
@@ -24,7 +21,7 @@ MODULE rt_propagation_ft
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'rt_propagation_ft'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'rt_propagation_ft'
 
    PUBLIC :: multi_fft, &
              fft_freqs, &
@@ -45,15 +42,15 @@ CONTAINS
 !> \note Uses physics ordering in frequencies, those can be constructed by fft_freq
 ! **************************************************************************************************
    SUBROUTINE ft_simple(time_series, value_series, result_series, damping, subtract_value)
-      REAL(kind=dp), DIMENSION(:)                        :: time_series
-      COMPLEX(kind=dp), DIMENSION(:)                     :: value_series, result_series
-      REAL(kind=dp)                                      :: damping
-      COMPLEX(kind=dp)                                   :: subtract_value
+      REAL(KIND=dp), DIMENSION(:)                        :: time_series
+      COMPLEX(KIND=dp), DIMENSION(:)                     :: value_series, result_series
+      REAL(KIND=dp)                                      :: damping
+      COMPLEX(KIND=dp)                                   :: subtract_value
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'ft_simple'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'ft_simple'
 
       INTEGER                                            :: handle, i, j, N, start
-      REAL(kind=dp)                                      :: delta_t
+      REAL(KIND=dp)                                      :: delta_t
 
       CALL timeset(routineN, handle)
 
@@ -69,9 +66,9 @@ CONTAINS
 
       ! TODO : At least OMP, but ideally even MPI parallelize, or handle this on higher level?
       DO i = 1, N
-         result_series(i) = CMPLX(0.0, 0.0, kind=dp)
+         result_series(i) = CMPLX(0.0, 0.0, KIND=dp)
          DO j = 1, N
-            result_series(i) = result_series(i) + EXP(CMPLX(0.0, twopi*(start + i - 1)*(j - 1)/N, kind=dp))* &
+            result_series(i) = result_series(i) + EXP(CMPLX(0.0, twopi*(start + i - 1)*(j - 1)/N, KIND=dp))* &
                                EXP(-damping*delta_t*(j - 1))*(value_series(j) - subtract_value)
          END DO
       END DO
@@ -96,22 +93,21 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE multi_fft(time_series, value_series, result_series, omega_series, &
                         damping_opt, t0_opt, subtract_initial_opt)
-      REAL(kind=dp), DIMENSION(:)                        :: time_series
-      COMPLEX(kind=dp), DIMENSION(:, :)                  :: value_series
-      COMPLEX(kind=dp), ALLOCATABLE, DIMENSION(:, :)     :: result_series
-      REAL(kind=dp), DIMENSION(:), OPTIONAL              :: omega_series
-      REAL(kind=dp), OPTIONAL                            :: damping_opt, t0_opt
+      REAL(KIND=dp), DIMENSION(:)                        :: time_series
+      COMPLEX(KIND=dp), DIMENSION(:, :)                  :: value_series
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: result_series
+      REAL(KIND=dp), DIMENSION(:), OPTIONAL              :: omega_series
+      REAL(KIND=dp), OPTIONAL                            :: damping_opt, t0_opt
       LOGICAL, OPTIONAL                                  :: subtract_initial_opt
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'multi_fft'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'multi_fft'
 
-      COMPLEX(kind=dp)                                   :: subtract_value
-      COMPLEX(kind=dp), CONTIGUOUS, DIMENSION(:), &
-         POINTER                                         :: ft_samples, samples, samples_input
-      INTEGER                                            :: handle, i, i0, j, nsamples, nseries, stat
+      COMPLEX(KIND=dp)                                   :: subtract_value
+      COMPLEX(KIND=dp), CONTIGUOUS, DIMENSION(:), &
+         POINTER                                         :: ft_samples, samples_input
+      INTEGER                                            :: handle, i, i0, j, nsamples, nseries
       LOGICAL                                            :: subtract_initial
-      REAL(kind=dp)                                      :: damping, delta_t, t0, t_total
-      TYPE(fft_plan_type)                                :: fft_plan
+      REAL(KIND=dp)                                      :: damping, delta_t, t0, t_total
 
 ! For value and result series: Index 1 - different series, Index 2 - single series entry
 
@@ -168,7 +164,7 @@ CONTAINS
       ! Reallocate results if nsamples lower than current size
       IF (nsamples /= SIZE(result_series, 2)) THEN
          DEALLOCATE (result_series)
-         ALLOCATE (result_series(nseries, nsamples), source=CMPLX(0.0, 0.0, kind=dp))
+         ALLOCATE (result_series(nseries, nsamples), source=CMPLX(0.0, 0.0, KIND=dp))
       END IF
 
       ! Calculate the omega series values, ordered from negative to positive
@@ -183,12 +179,10 @@ CONTAINS
       ! Use FFTW3 library
       ! Allocate the in-out arrays (on every rank)
       CALL timeset(routineN, handle)
-      NULLIFY (samples)
       NULLIFY (samples_input)
       NULLIFY (ft_samples)
-      CALL fft_alloc(samples, [nsamples*nseries])
-      CALL fft_alloc(samples_input, [nsamples*nseries])
-      CALL fft_alloc(ft_samples, [nsamples*nseries])
+      CALL fft_allocate(samples_input, [nsamples*nseries])
+      CALL fft_allocate(ft_samples, [nsamples*nseries])
       ! Fill the samples with data
       DO i = 1, nseries
          DO j = 1, nsamples
@@ -203,41 +197,24 @@ CONTAINS
          END DO
       END DO
       ! Create the plan (this overwrites samples and ft_samples with planning data)
-      CALL fft_create_plan_1d(fft_plan, -1, .FALSE., .FALSE., &
-                              nsamples, nsamples, nsamples, nseries, samples, ft_samples)
       ! Carry out the transform
       ! Scale by dt - to transform to an integral
-      CALL fft_1d(fft_plan, samples_input, ft_samples, delta_t, stat)
-      IF (stat /= 0) THEN
-         ! Failed fftw3 - go to backup
-         ! Uses value_series and result_series - no need to reassign data
-         ! TODO : OMP parallel for different series?
-         DO i = 1, nseries
-            IF (subtract_initial) THEN
-               subtract_value = value_series(i, 1)
-            END IF
-            CALL ft_simple(time_series(i0:SIZE(time_series)), &
-                           value_series(i, i0:SIZE(value_series, 2)), result_series(i, 1:nsamples), &
-                           damping, subtract_value)
-         END DO
-      ELSE
-         ! Successful FT requires shift
-         DO i = 1, nseries
-            CALL fft_shift(ft_samples((i - 1)*nsamples + 1:i*nsamples))
-            result_series(i, :) = ft_samples((i - 1)*nsamples + 1:i*nsamples)
-         END DO
-      END IF
-      IF (ANY(REAL(result_series, kind=dp) /= REAL(result_series, kind=dp)) .OR. &
+      CALL fft_1d_local(.FALSE., nsamples, nseries, .FALSE., .FALSE., nsamples, nsamples, samples_input, ft_samples)
+      ft_samples(:) = ft_samples*delta_t
+      ! Successful FT requires shift
+      DO i = 1, nseries
+         CALL fft_shift(ft_samples((i - 1)*nsamples + 1:i*nsamples))
+         result_series(i, :) = ft_samples((i - 1)*nsamples + 1:i*nsamples)
+      END DO
+      IF (ANY(REAL(result_series, KIND=dp) /= REAL(result_series, KIND=dp)) .OR. &
           ANY(AIMAG(result_series) /= AIMAG(result_series)) .OR. &
-          ANY(ABS(REAL(result_series, kind=dp)) >= HUGE(1.0_dp)) .OR. &
+          ANY(ABS(REAL(result_series, KIND=dp)) >= HUGE(1.0_dp)) .OR. &
           ANY(ABS(AIMAG(result_series)) >= HUGE(1.0_dp))) THEN
          CPABORT("multi_fft produced abnormal Fourier amplitudes (NaN/Inf).")
       END IF
       ! Deallocate
-      CALL fft_dealloc(samples)
-      CALL fft_dealloc(ft_samples)
-      CALL fft_dealloc(samples_input)
-      CALL fft_destroy_plan(fft_plan)
+      CALL fft_deallocate(ft_samples)
+      CALL fft_deallocate(samples_input)
       CALL timestop(handle)
    END SUBROUTINE multi_fft
 ! **************************************************************************************************
@@ -247,9 +224,9 @@ CONTAINS
 !> \author Stepan Marek
 ! **************************************************************************************************
    SUBROUTINE fft_shift(source)
-      COMPLEX(kind=dp), DIMENSION(:)                     :: source
+      COMPLEX(KIND=dp), DIMENSION(:)                     :: source
 
-      COMPLEX(kind=dp), ALLOCATABLE, DIMENSION(:)        :: buffer
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: buffer
       INTEGER                                            :: n
       INTEGER, DIMENSION(2)                              :: neg_lower, neg_upper, pos_lower, &
                                                             pos_upper
@@ -295,8 +272,8 @@ CONTAINS
    SUBROUTINE fft_freqs(n, t_total, omegas, fft_ordering_opt)
       ! Number of FT samples
       INTEGER                                            :: n
-      REAL(kind=dp)                                      :: t_total
-      REAL(kind=dp), DIMENSION(:)                        :: omegas
+      REAL(KIND=dp)                                      :: t_total
+      REAL(KIND=dp), DIMENSION(:)                        :: omegas
       LOGICAL, OPTIONAL                                  :: fft_ordering_opt
 
       INTEGER                                            :: finish, i, start

@@ -131,18 +131,19 @@ MODULE xc_libxc_wrap
    PRIVATE
 #if defined (__LIBXC)
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'xc_libxc_wrap'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xc_libxc_wrap'
 
    CHARACTER(LEN=*), PARAMETER, PUBLIC :: libxc_version = XC_VERSION
 
    PUBLIC :: xc_f03_func_t, xc_f03_func_info_t
    PUBLIC :: xc_f03_func_init, xc_f03_func_end, xc_f03_func_set_ext_params
-   PUBLIC :: xc_f03_functional_get_name, xc_f03_available_functional_numbers, xc_f03_maximum_name_length, &
-             xc_f03_number_of_functionals, xc_f03_available_functional_names
+   PUBLIC :: xc_f03_functional_get_name, xc_f03_available_functional_numbers, &
+             xc_f03_maximum_name_length, xc_f03_number_of_functionals, &
+             xc_f03_available_functional_names
    PUBLIC :: xc_f03_func_get_info, xc_f03_func_info_get_family, xc_f03_func_info_get_kind, &
              xc_f03_func_info_get_name, xc_f03_func_info_get_ext_params_name, &
-             xc_f03_func_info_get_ext_params_description, xc_f03_func_info_get_ext_params_default_value, &
-             xc_f03_func_info_get_n_ext_params
+             xc_f03_func_info_get_ext_params_description, &
+             xc_f03_func_info_get_ext_params_default_value, xc_f03_func_info_get_n_ext_params
    PUBLIC :: xc_f03_gga_exc, xc_f03_gga_exc_vxc, xc_f03_gga_exc_vxc_fxc, xc_f03_gga_fxc, &
              xc_f03_gga_vxc, xc_f03_gga_vxc_fxc, &
              xc_f03_gga_exc_vxc_fxc_kxc, xc_f03_gga_vxc_fxc_kxc
@@ -758,9 +759,9 @@ CONTAINS
       TYPE(libxc_worker_type), INTENT(INOUT)             :: worker
       INTEGER, INTENT(IN)                                :: family, nspin, grad_deriv
 
-      INTEGER, PARAMETER                                 :: libxc_block_bytes = 256*1024
-      INTEGER, PARAMETER                                 :: libxc_block_min = 64
-      INTEGER, PARAMETER                                 :: libxc_block_max = 512
+      INTEGER, PARAMETER                                 :: libxc_block_bytes = 256*1024, &
+                                                            libxc_block_max = 512, &
+                                                            libxc_block_min = 64
 
       INTEGER                                            :: nb, ncomp
 
@@ -2379,8 +2380,9 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE libxc_worker_device_alloc(worker, family, pol, nl, np, ns, n, grow_only)
       TYPE(libxc_worker_type), INTENT(INOUT)             :: worker
-      INTEGER, INTENT(IN)                                :: family, nl, np, ns, n
+      INTEGER, INTENT(IN)                                :: family
       LOGICAL, INTENT(IN)                                :: pol
+      INTEGER, INTENT(IN)                                :: nl, np, ns, n
       LOGICAL, INTENT(IN), OPTIONAL                      :: grow_only
 
       MARK_USED(worker)
@@ -2439,7 +2441,7 @@ CONTAINS
 !> \param is_mgga the family has tau/laplacian components
 !> \param where optional routine name used in the abort message
 ! **************************************************************************************************
-   SUBROUTINE libxc_family_flags(family, is_gga, is_mgga, where)
+   SUBROUTINE libxc_family_flags(family, is_gga, is_mgga, WHERE)
       INTEGER, INTENT(IN)                                :: family
       LOGICAL, INTENT(OUT)                               :: is_gga, is_mgga
       CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: where
@@ -2457,8 +2459,8 @@ CONTAINS
       CASE default
          is_gga = .FALSE.
          is_mgga = .FALSE.
-         IF (PRESENT(where)) THEN
-            CPABORT(TRIM(where)//": this XC_FAMILY is currently not supported.")
+         IF (PRESENT(WHERE)) THEN
+            CPABORT(TRIM(WHERE)//": this XC_FAMILY is currently not supported.")
          ELSE
             CPABORT("libxc_family_flags: unsupported XC_FAMILY.")
          END IF
@@ -2502,7 +2504,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: no_exc
       INTEGER, INTENT(IN)                                :: family
 
-      CHARACTER(len=256)                                 :: message
+      CHARACTER(LEN=256)                                 :: message
       LOGICAL                                            :: exc_has_nan, vrho_has_nan
 
       IF (.NOT. libxc_check_nan) RETURN

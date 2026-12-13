@@ -13,7 +13,7 @@
 
 MODULE input_cp2k_md
    USE bibliography,                    ONLY: &
-        Evans1983, Guidon2008, Kantorovich2008, Kantorovich2008a, Kuhne2007, Minary2003, &
+        Evans1983, Guidon2008, Kantorovich2008, Kantorovich2008a, Kuhne2007, Minary2003, Reed2003, &
         Rengaraj2020, Ricci2003, Tuckerman1992, VandeVondele2002, West2006, Zhang2026
    USE cp_output_handling,              ONLY: add_last_numeric,&
                                               cp_print_key_section_create,&
@@ -60,7 +60,7 @@ MODULE input_cp2k_md
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_md'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'input_cp2k_md'
 
    PUBLIC :: create_md_section
 
@@ -152,9 +152,16 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="TEMPERATURE", &
-                          description="The temperature in K used to initialize "// &
-                          "the velocities with init and pos restart, and in the NPT/NVT simulations", &
-                          usage="TEMPERATURE 325.0", default_r_val=cp_unit_to_cp2k(value=300.0_dp, unit_str="K"), &
+                          description="The temperature value in K used to initialize "// &
+                          "the velocities, and for a constant-temperature ENSEMBLE like "// &
+                          "NPT or NVT, to set up the target temperature of the thermostat. "// &
+                          "When no explicit values are provided under the section "// &
+                          "SUBSYS/VELOCITY and external restart of velocities is not "// &
+                          "activated with EXT_RESTART/RESTART_VEL, the initial velocities "// &
+                          "will be generated with INITIALIZATION_METHOD regardless of "// &
+                          "the presence of thermostats.", &
+                          usage="TEMPERATURE 325.0", &
+                          default_r_val=cp_unit_to_cp2k(value=300.0_dp, unit_str="K"), &
                           unit_str="K")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
@@ -244,24 +251,23 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="INITIALIZATION_METHOD", &
-                          description="This keyword selects which method to use to initialize MD. "// &
-                          "If velecities are not set explicitly, DEFAULT optioin will assign "// &
-                          "random velocities and then scale according to TEMPERATURE; VIBRATIONAL "// &
-                          "option will then use previously calculated vibrational modes to "// &
-                          "initialise both the atomic positions and velocities so that the "// &
-                          "starting point for MD is as close to canonical ensemble as possible, "// &
-                          "without the need for lengthy equilibration steps. See PRL 96, 115504 "// &
-                          "(2006). The user input atomic positions in this case are expected to "// &
-                          "be already geometry optimised. Further options for VIBRATIONAL mode "// &
-                          "is can be set in INITIAL_VIBRATION subsection. If unspecified, then "// &
-                          "the DEFAULT mode will be used.", &
+                          description="This keyword selects which method to use to initialize MD if "// &
+                          "no initial velocity has been provided explicitly in the VELOCITY section "// &
+                          "of the FORCE_EVAL/SUBSYS and external restart of velocity is not used.", &
                           usage="INITIALIZATION_METHOD DEFAULT", &
+                          citations=[West2006], &
                           default_i_val=md_init_default, &
                           enum_c_vals=s2a("DEFAULT", "VIBRATIONAL"), &
-                          enum_desc=s2a("Assign random velocities and then scale according to "// &
-                                        "TEMPERATURE", &
-                                        "Initialise positions and velocities to give canonical ensemble "// &
-                                        "with TEMPERATURE, using the method described in PRL 96, 115504 (2006)"), &
+                          enum_desc=s2a("Assign random velocities and then rescale to satisfy the "// &
+                                        "TEMPERATURE value, which is the default if omitted", &
+                                        "Initialise both positions and velocities to give canonical "// &
+                                        "ensemble with TEMPERATURE, using the method described in "// &
+                                        "PRL 96, 115504 (2006). Previously calculated vibrational "// &
+                                        "modes are used so that the starting point for MD is as close "// &
+                                        "to canonical ensemble as possible, without the need for "// &
+                                        "lengthy equilibration steps. The user input atomic positions "// &
+                                        "in this case are expected to be already geometry optimised. "// &
+                                        "Further options can be set in the INITIAL_VIBRATION subsection."), &
                           enum_i_vals=[md_init_default, md_init_vib])
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
@@ -757,8 +763,8 @@ CONTAINS
 
       CALL section_create(section, __LOCATION__, name="msst", &
                           description="Parameters for Multi-Scale Shock Technique (MSST) "// &
-                          "which simulate the effect of a steady planar shock on a unit cell. "// &
-                          "Reed et. al. Physical Review Letters 90, 235503 (2003).", &
+                          "which simulate the effect of a steady planar shock on a unit cell. ", &
+                          citations=[Reed2003], &
                           n_keywords=1, n_subsections=0, repeats=.FALSE.)
 
       NULLIFY (keyword)
@@ -1310,7 +1316,13 @@ CONTAINS
       CPASSERT(.NOT. ASSOCIATED(section))
       CALL section_create(section, __LOCATION__, name="ELECTRONS", &
                           description="Settings for the electronic potentiostat driving a "// &
-                          "constant-potential / Ne-electrode MD run.", &
+                          "constant-potential / Ne-electrode MD run. The Fermi level and work "// &
+                          "function are read back from the converged SCF of each FORCE_EVAL, "// &
+                          "under plain diagonalization, smearing and k-points, and it runs with OT and "// &
+                          "ADDED_MOS. Under k-points the Fermi level is the chemical potential stored "// &
+                          "on the k-point MO sets. With OT, ADDED_MOS and SMEARING at k-points the "// &
+                          "occupations stay integer and CP2K does not update the stored chemical "// &
+                          "potential, so use diagonalization when the k-point Fermi level matters.", &
                           citations=[Zhang2026], &
                           n_keywords=3, n_subsections=0, repeats=.FALSE.)
 
@@ -1420,7 +1432,13 @@ CONTAINS
                           "the dispersion neighbour lists, pw_env and the atomic distributions "// &
                           "all survive, so a crossing no longer cold-starts an SCF. Strongly "// &
                           "recommended; FALSE only to fall back to the original rebuild path for "// &
-                          "comparison.", &
+                          "comparison. Refused under OT and under k-points, both of which hold "// &
+                          "the electron count outside the MO sets this path mutates: under OT "// &
+                          "every allocated orbital is fully occupied, and under k-points the "// &
+                          "k-point MO sets carry their own copy of the count. In either case an "// &
+                          "in-place change would leave the density at the OLD electron count "// &
+                          "while the subsystem reports the new one, so use CHARGE_MIXING_INPLACE "// &
+                          "F there -- the rebuild path re-enters qs_init and is correct.", &
                           usage="CHARGE_MIXING_INPLACE T", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)

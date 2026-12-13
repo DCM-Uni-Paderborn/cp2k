@@ -27,12 +27,13 @@ MODULE upf_projector_integrals
                                               ncoset
    USE orbital_transformation_matrices, ONLY: init_spherical_harmonics,&
                                               orbtramat
-   USE upf_types,                       ONLY: atom_upfpot_type
+   USE upf_types,                       ONLY: atom_upfpot_type,&
+                                              upf_radial_weights
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'upf_projector_integrals'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'upf_projector_integrals'
 
    TYPE upf_projector_type
       INTEGER :: degree = -1, lmax = -1, harmonic_max = -1, nproj = 0
@@ -42,6 +43,8 @@ MODULE upf_projector_integrals
    END TYPE upf_projector_type
 
    PUBLIC :: upf_projector_type, upf_projector_init, upf_projector_overlap
+   PUBLIC :: upf_projector_bloch_overlap
+   PUBLIC :: upf_projector_angular_init, upf_projector_product_gaunt
 
    INTERFACE
       FUNCTION scaled_bessel(n, x) RESULT(value) BIND(C, name="libgrpp_modified_bessel_scaled")
@@ -55,6 +58,139 @@ MODULE upf_projector_integrals
 CONTAINS
 
 ! **************************************************************************************************
+!> \brief Contract atom-local hard projectors with native Gaussian AOs and explicit Bloch images.
+!>        Only the original radial quadrature is numerical. Gaussian Cartesian integrals and
+!>        AO-center derivatives use the existing UPF integrator, without a uniform-grid solve.
+!> \param basis Native contracted ORB basis and unchanged primitive normalization.
+!> \param hard Atom-local transformed projectors, including enough derivative degree.
+!> \param center Home projector center.
+!> \param ao_center Home Gaussian center.
+!> \param cell Cartesian lattice vectors.
+!> \param images Fixed integer Gaussian images.
+!> \param reduced_k Bloch vector, with phase exp(i*2*pi*k.image).
+!> \param overlaps Hard projector bras against Gaussian AO columns, without occupations.
+!> \param response Optional joint first response.
+!> \param center_response Optional projector-center displacement.
+!> \param ao_response Optional Gaussian-center displacement.
+!> \param cell_response Optional lattice displacement.
+!> \param reduced_k_response Optional reduced Bloch-vector displacement.
+!> \param kinetic Optional projector overlaps with the Gaussian kinetic operator.
+!> \param kinetic_response Optional joint first response of the kinetic overlaps.
+! **************************************************************************************************
+   SUBROUTINE upf_projector_bloch_overlap(basis, hard, center, ao_center, cell, images, reduced_k, overlaps, &
+                                          response, center_response, ao_response, cell_response, reduced_k_response, &
+                                          kinetic, kinetic_response)
+      USE basis_set_types, ONLY: gto_basis_set_type
+      USE mathconstants, ONLY: twopi
+      USE orbital_pointers, ONLY: coset
+      TYPE(gto_basis_set_type), INTENT(IN)               :: basis
+      TYPE(upf_projector_type), INTENT(IN)               :: hard
+      REAL(dp), INTENT(IN)                               :: center(3), ao_center(3), cell(3, 3)
+      INTEGER, INTENT(IN)                                :: images(:, :)
+      REAL(dp), INTENT(IN)                               :: reduced_k(3)
+      COMPLEX(dp), INTENT(OUT)                           :: overlaps(:, :)
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: response(:, :)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: center_response(3), ao_response(3), &
+                                                            cell_response(3, 3), &
+                                                            reduced_k_response(3)
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: kinetic(:, :), kinetic_response(:, :)
+
+      COMPLEX(dp)                                        :: phase, phase_response
+      INTEGER                                            :: axis, derivative_index, first, image, &
+                                                            iset, last, nder, np, nshell, powers(3)
+      REAL(dp)                                           :: direction(3), displacement(3), dk(3), &
+                                                            shift(3)
+      REAL(dp), ALLOCATABLE                              :: contracted(:, :), derivative(:, :), &
+                                                            integrals(:, :, :)
+
+      CPASSERT(SIZE(images, 1) == 3)
+      CPASSERT(ALL(SHAPE(overlaps) == [hard%nproj, basis%nsgf]))
+      nder = 0
+      IF (PRESENT(response)) THEN
+         CPASSERT(ALL(SHAPE(response) == SHAPE(overlaps)))
+         response = CMPLX(0.0_dp, 0.0_dp, dp)
+         nder = 1
+      END IF
+      IF (PRESENT(kinetic)) THEN
+         CPASSERT(ALL(SHAPE(kinetic) == SHAPE(overlaps)))
+         kinetic = CMPLX(0.0_dp, 0.0_dp, dp)
+         nder = MAX(nder, 2)
+      END IF
+      IF (PRESENT(kinetic_response)) THEN
+         CPASSERT(PRESENT(kinetic))
+         CPASSERT(ALL(SHAPE(kinetic_response) == SHAPE(overlaps)))
+         kinetic_response = CMPLX(0.0_dp, 0.0_dp, dp)
+         nder = 3
+      END IF
+      overlaps = CMPLX(0.0_dp, 0.0_dp, dp)
+      dk = 0.0_dp
+      IF (PRESENT(reduced_k_response)) dk = reduced_k_response
+      DO image = 1, SIZE(images, 2)
+         shift = MATMUL(cell, REAL(images(:, image), dp))
+         displacement = center - ao_center - shift
+         direction = 0.0_dp
+         IF (PRESENT(ao_response)) direction = direction + ao_response
+         IF (PRESENT(center_response)) direction = direction - center_response
+         IF (PRESENT(cell_response)) direction = direction + MATMUL(cell_response, REAL(images(:, image), dp))
+         phase = EXP(CMPLX(0.0_dp, twopi*DOT_PRODUCT(reduced_k, REAL(images(:, image), dp)), dp))
+         phase_response = CMPLX(0.0_dp, twopi*DOT_PRODUCT(dk, REAL(images(:, image), dp)), dp)*phase
+         DO iset = 1, basis%nset
+            ! Twice the native Gaussian radius retains a margin beyond the native tail threshold.
+            IF (NORM2(displacement) > 2.0_dp*basis%set_radius(iset) + hard%radius) CYCLE
+            nshell = basis%nshell(iset)
+            first = MINVAL(basis%first_sgf(:nshell, iset))
+            last = MAXVAL(basis%last_sgf(:nshell, iset))
+            np = basis%npgf(iset)*ncoset(basis%lmax(iset))
+            ALLOCATE (integrals(np, hard%nproj, ncoset(nder)), contracted(last - first + 1, hard%nproj))
+            CALL upf_projector_overlap(hard, basis%lmax(iset), basis%zet(:basis%npgf(iset), iset), &
+                                       displacement, nder, integrals)
+            contracted(:, :) = MATMUL(TRANSPOSE(basis%sphi(:np, first:last)), integrals(:, :, 1))
+            overlaps(:, first:last) = overlaps(:, first:last) + phase*TRANSPOSE(contracted)
+            IF (PRESENT(response)) THEN
+               response(:, first:last) = response(:, first:last) + phase_response*TRANSPOSE(contracted)
+               ALLOCATE (derivative(last - first + 1, hard%nproj))
+               derivative = 0.0_dp
+               DO axis = 1, 3
+                  derivative(:, :) = derivative + direction(axis)* &
+                                     MATMUL(TRANSPOSE(basis%sphi(:np, first:last)), integrals(:, :, axis + 1))
+               END DO
+               response(:, first:last) = response(:, first:last) + phase*TRANSPOSE(derivative)
+               DEALLOCATE (derivative)
+            END IF
+            IF (PRESENT(kinetic)) THEN
+               contracted = 0.0_dp
+               DO axis = 1, 3
+                  powers = 0
+                  powers(axis) = 2
+                  derivative_index = coset(powers(1), powers(2), powers(3))
+                  contracted(:, :) = contracted - 0.5_dp* &
+                                     MATMUL(TRANSPOSE(basis%sphi(:np, first:last)), integrals(:, :, derivative_index))
+               END DO
+               kinetic(:, first:last) = kinetic(:, first:last) + phase*TRANSPOSE(contracted)
+               IF (PRESENT(kinetic_response)) THEN
+                  kinetic_response(:, first:last) = kinetic_response(:, first:last) + phase_response*TRANSPOSE(contracted)
+                  ALLOCATE (derivative(last - first + 1, hard%nproj))
+                  derivative = 0.0_dp
+                  DO axis = 1, 3
+                     DO derivative_index = 1, 3
+                        powers = 0
+                        powers(axis) = 2
+                        powers(derivative_index) = powers(derivative_index) + 1
+                        derivative(:, :) = derivative - 0.5_dp*direction(derivative_index)* &
+                                           MATMUL(TRANSPOSE(basis%sphi(:np, first:last)), &
+                                                  integrals(:, :, coset(powers(1), powers(2), powers(3))))
+                     END DO
+                  END DO
+                  kinetic_response(:, first:last) = kinetic_response(:, first:last) + phase*TRANSPOSE(derivative)
+                  DEALLOCATE (derivative)
+               END IF
+            END IF
+            DEALLOCATE (integrals, contracted)
+         END DO
+      END DO
+   END SUBROUTINE upf_projector_bloch_overlap
+
+! **************************************************************************************************
 !> \brief Prepare immutable radial and angular data outside parallel regions.
 !> \param pot Original UPF data, including beta(r), not r*beta(r).
 !> \param degree Largest Cartesian degree needed (AO degree + derivatives/moments).
@@ -65,23 +201,15 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: degree
       TYPE(upf_projector_type), INTENT(OUT)              :: projectors
 
-      INTEGER                                            :: a, b, i, j, k, l, lambda, m, n, &
-                                                            nsimpson, p, powers(3), q, s
-      REAL(KIND=dp), ALLOCATABLE                         :: moments(:, :), weights(:)
+      INTEGER                                            :: i, j, n, p, q
+      REAL(dp), ALLOCATABLE                              :: weights(:)
 
       CPASSERT(degree >= 0)
       IF (pot%has_so) THEN
          CPABORT("Spin-orbit UPF projectors are not supported")
       END IF
       CPASSERT(pot%number_of_proj > 0)
-      CPASSERT(ALL(pot%lbeta >= 0))
-      projectors%degree = degree
-      projectors%lmax = MAXVAL(pot%lbeta)
-      projectors%harmonic_max = degree + projectors%lmax
-      ! Both the factorial and bundled Bessel tables cover this range.
-      CPASSERT(projectors%harmonic_max <= MIN(20, maxfac/2))
-      CALL init_orbital_pointers(projectors%harmonic_max)
-      CALL init_spherical_harmonics(projectors%harmonic_max, -1)
+      CALL upf_projector_angular_init(pot%lbeta, degree, projectors)
       CALL libgrpp_init()
 
       n = SIZE(pot%r)
@@ -91,20 +219,10 @@ CONTAINS
       CPASSERT(SIZE(pot%beta, 2) == pot%number_of_proj)
       CPASSERT(ALL(pot%r(2:) > pot%r(:n - 1)))
       CPASSERT(ALL(pot%rab > 0.0_dp))
-      ALLOCATE (projectors%r(n), projectors%lbeta(pot%number_of_proj))
+      ALLOCATE (projectors%r(n))
       projectors%r(:) = pot%r
-      projectors%lbeta(:) = pot%lbeta
       ALLOCATE (weights(n))
-      weights = 0.0_dp
-      ! Composite Simpson in the mesh index; PP_RAB is dr/d(index).
-      ! An even mesh has one final trapezoidal interval.
-      nsimpson = n - 1 + MODULO(n, 2)
-      weights(1:nsimpson:2) = 2.0_dp/3.0_dp
-      weights(2:nsimpson - 1:2) = 4.0_dp/3.0_dp
-      weights(1) = 1.0_dp/3.0_dp
-      weights(nsimpson) = 1.0_dp/3.0_dp
-      IF (nsimpson < n) weights(n - 1:n) = weights(n - 1:n) + 0.5_dp
-      weights(:) = weights*pot%rab*pot%r**2
+      weights(:) = upf_radial_weights(pot)*pot%r**2
       ALLOCATE (projectors%weighted_beta(n, pot%number_of_proj))
       DO i = 1, pot%number_of_proj
          projectors%weighted_beta(:, i) = weights*pot%beta(:, i)
@@ -116,17 +234,6 @@ CONTAINS
          END DO
       END DO
 
-      projectors%nproj = SUM(2*pot%lbeta + 1)
-      ALLOCATE (projectors%radial_index(projectors%nproj), projectors%angular_index(projectors%nproj))
-      p = 0
-      DO i = 1, pot%number_of_proj
-         l = pot%lbeta(i)
-         DO m = 1, 2*l + 1
-            p = p + 1
-            projectors%radial_index(p) = i
-            projectors%angular_index(p) = l*l + m
-         END DO
-      END DO
       ALLOCATE (projectors%d(projectors%nproj, projectors%nproj))
       projectors%d = 0.0_dp
       DO p = 1, projectors%nproj
@@ -141,6 +248,43 @@ CONTAINS
          END DO
       END DO
 
+   END SUBROUTINE upf_projector_init
+
+! **************************************************************************************************
+!> \brief Prepare only the native real-harmonic mapping and angular product coefficients.
+!>        This also supports occupied core orbitals without manufacturing radial projectors.
+!> \param lbeta Radial-channel angular momenta, in the requested original channel order.
+!> \param degree Largest Cartesian degree; at least max(lbeta) for harmonic products.
+!> \param projectors Angular cache; radial and coupling arrays remain unallocated.
+! **************************************************************************************************
+   SUBROUTINE upf_projector_angular_init(lbeta, degree, projectors)
+      INTEGER, INTENT(IN)                                :: lbeta(:), degree
+      TYPE(upf_projector_type), INTENT(OUT)              :: projectors
+
+      INTEGER                                            :: a, b, i, k, l, lambda, m, p, powers(3), s
+      REAL(dp), ALLOCATABLE                              :: moments(:, :)
+
+      CPASSERT(degree >= 0 .AND. SIZE(lbeta) > 0)
+      CPASSERT(ALL(lbeta >= 0))
+      projectors%degree = degree
+      projectors%lmax = MAXVAL(lbeta)
+      projectors%harmonic_max = degree + projectors%lmax
+      ! Both the factorial and bundled Bessel tables cover this range.
+      CPASSERT(projectors%harmonic_max <= MIN(20, maxfac/2))
+      CALL init_orbital_pointers(projectors%harmonic_max)
+      CALL init_spherical_harmonics(projectors%harmonic_max, -1)
+      ALLOCATE (projectors%lbeta, SOURCE=lbeta)
+      projectors%nproj = SUM(2*lbeta + 1)
+      ALLOCATE (projectors%radial_index(projectors%nproj), projectors%angular_index(projectors%nproj))
+      p = 0
+      DO i = 1, SIZE(lbeta)
+         l = lbeta(i)
+         DO m = 1, 2*l + 1
+            p = p + 1
+            projectors%radial_index(p) = i
+            projectors%angular_index(p) = l*l + m
+         END DO
+      END DO
       ! G(s,lm,lambda*nu) = integral Omega**s Y_lm(Omega) Y_lambda,nu(Omega).
       ALLOCATE (projectors%gaunt(ncoset(degree), (projectors%lmax + 1)**2, &
                                  (projectors%harmonic_max + 1)**2))
@@ -148,7 +292,7 @@ CONTAINS
       DO s = 1, ncoset(degree)
          k = SUM(indco(:, s))
          DO l = 0, projectors%lmax
-            IF (.NOT. ANY(pot%lbeta == l)) CYCLE
+            IF (.NOT. ANY(lbeta == l)) CYCLE
             DO lambda = MAX(0, l - k), l + k
                IF (MODULO(k + l + lambda, 2) /= 0) CYCLE
                ALLOCATE (moments(nco(l), nco(lambda)))
@@ -167,7 +311,34 @@ CONTAINS
             END DO
          END DO
       END DO
-   END SUBROUTINE upf_projector_init
+   END SUBROUTINE upf_projector_angular_init
+
+! **************************************************************************************************
+!> \brief Angular product coefficients for two native real-harmonic projectors.
+!> \param projectors Prepared projectors with Cartesian degree at least their largest l.
+!> \param gaunt Integral of Y_p Y_q Y_LM, in magnetic-projector order.
+! **************************************************************************************************
+   SUBROUTINE upf_projector_product_gaunt(projectors, gaunt)
+      TYPE(upf_projector_type), INTENT(IN)               :: projectors
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: gaunt(:, :, :)
+
+      INTEGER                                            :: l, m, nlm, p, q, s
+
+      CPASSERT(projectors%degree >= projectors%lmax)
+      nlm = (2*projectors%lmax + 1)**2
+      ALLOCATE (gaunt(projectors%nproj, projectors%nproj, nlm))
+      gaunt = 0.0_dp
+      DO q = 1, projectors%nproj
+         l = projectors%lbeta(projectors%radial_index(q))
+         m = projectors%angular_index(q) - l*l
+         DO p = 1, projectors%nproj
+            DO s = 1, nco(l)
+               gaunt(p, q, :) = gaunt(p, q, :) + orbtramat(l)%slm(m, s)* &
+                                projectors%gaunt(ncoset(l - 1) + s, projectors%angular_index(p), :nlm)
+            END DO
+         END DO
+      END DO
+   END SUBROUTINE upf_projector_product_gaunt
 
 ! **************************************************************************************************
 !> \brief Evaluate <Cartesian Gaussian|beta_i Y_lm> and AO-center derivatives.
@@ -254,7 +425,9 @@ CONTAINS
             END DO
             radial_power(:) = radial_work
             DO k = 0, degree
-               radial(k, :, lambda) = MATMUL(radial_power, projectors%weighted_beta)
+               DO j = 1, nb
+                  radial(k, j, lambda) = DOT_PRODUCT(radial_power, projectors%weighted_beta(:, j))
+               END DO
                radial_power(:) = radial_power*projectors%r
             END DO
          END DO

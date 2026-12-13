@@ -101,7 +101,8 @@ MODULE qs_wf_history_methods
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r3d_rs_type
    USE qs_density_matrices,             ONLY: calculate_density_matrix
-   USE qs_energy_types,                 ONLY: qs_energy_type
+   USE qs_energy_types,                 ONLY: qs_energy_type,&
+                                              sum_kTS_and_efermi_over_spins
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type,&
                                               set_qs_env
@@ -136,7 +137,7 @@ MODULE qs_wf_history_methods
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_wf_history_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_wf_history_methods'
 
    PUBLIC :: wfi_create, wfi_update, wfi_create_for_kp, &
              wfi_enable_prev_wf_storage, wfi_extrapolate, &
@@ -178,9 +179,9 @@ CONTAINS
       TYPE(qs_wf_snapshot_type), POINTER                 :: snapshot
       TYPE(qs_wf_history_type), POINTER                  :: wf_history
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      REAL(KIND=dp), INTENT(in), OPTIONAL                :: dt
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: dt
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'wfs_update'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'wfs_update'
 
       INTEGER                                            :: handle, ikp, img, ispin, kplocal, nimg, &
                                                             nspin_kp, nspins
@@ -315,7 +316,7 @@ CONTAINS
             IF (wf_history%store_wf_kp) THEN
                CALL get_kpoint_info(kpoints, kp_range=kp_range, use_real_wfn=use_real_wfn)
                kplocal = kp_range(2) - kp_range(1) + 1
-               nspin_kp = SIZE(kpoints%kp_env(1)%kpoint_env%mos)
+               nspin_kp = SIZE(kpoints%kp_env(1)%mos)
 
                CALL wfi_store_kp_pbc_shift(snapshot, cell, particle_set)
 
@@ -340,7 +341,7 @@ CONTAINS
                   ALLOCATE (snapshot%mo_state_kp(kplocal, nspin_kp))
                END IF
                DO ikp = 1, kplocal
-                  kp => kpoints%kp_env(ikp)%kpoint_env
+                  kp => kpoints%kp_env(ikp)
                   DO ispin = 1, nspin_kp
                      IF (use_real_wfn) THEN
                         CALL get_mo_set(kp%mos(ispin), mo_coeff=mo_coeff)
@@ -452,11 +453,11 @@ CONTAINS
    SUBROUTINE wfi_create(wf_history, interpolation_method_nr, extrapolation_order, &
                          has_unit_metric)
       TYPE(qs_wf_history_type), POINTER                  :: wf_history
-      INTEGER, INTENT(in)                                :: interpolation_method_nr, &
+      INTEGER, INTENT(IN)                                :: interpolation_method_nr, &
                                                             extrapolation_order
       LOGICAL, INTENT(IN)                                :: has_unit_metric
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'wfi_create'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'wfi_create'
 
       INTEGER                                            :: handle, i
 
@@ -618,8 +619,8 @@ CONTAINS
 !> \author fawzi
 ! **************************************************************************************************
    FUNCTION wfi_get_method_label(method_nr) RESULT(res)
-      INTEGER, INTENT(in)                                :: method_nr
-      CHARACTER(len=30)                                  :: res
+      INTEGER, INTENT(IN)                                :: method_nr
+      CHARACTER(LEN=30)                                  :: res
 
       res = "unknown"
       SELECT CASE (method_nr)
@@ -675,7 +676,7 @@ CONTAINS
       INTEGER, INTENT(OUT), OPTIONAL                     :: extrapolation_method_nr
       LOGICAL, INTENT(OUT), OPTIONAL                     :: orthogonal_wf
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'wfi_extrapolate'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'wfi_extrapolate'
 
       INTEGER                                            :: actual_extrapolation_method_nr, handle, &
                                                             i, img, io_unit, ispin, k, n, nmo, &
@@ -741,18 +742,10 @@ CONTAINS
       IF (.NOT. do_kpoints .AND. wf_history%store_wf .AND. wf_history%snapshot_count > 0) THEN
          t1_state => wfi_get_snapshot(wf_history, wf_index=1)
          IF (ALLOCATED(t1_state%mo_state)) THEN
-            IF (ASSOCIATED(energy)) THEN
-               energy%kTS = 0.0_dp
-               energy%efermi = 0.0_dp
-            END IF
             DO ispin = 1, SIZE(mos)
                CALL wfs_restore_mo_state(t1_state%mo_state(ispin), mos(ispin))
-               IF (ASSOCIATED(energy)) THEN
-                  energy%kTS = energy%kTS + mos(ispin)%kTS
-                  energy%efermi = energy%efermi + mos(ispin)%mu
-               END IF
             END DO
-            IF (ASSOCIATED(energy)) energy%efermi = energy%efermi/REAL(SIZE(mos), KIND=dp)
+            IF (ASSOCIATED(energy)) CALL sum_kTS_and_efermi_over_spins(energy, mos)
          END IF
       END IF
 
@@ -1283,7 +1276,7 @@ CONTAINS
       INTEGER, DIMENSION(:, :), INTENT(IN), OPTIONAL     :: pbc_shift_ref
       LOGICAL, INTENT(IN), OPTIONAL                      :: load_snapshot_wf
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'wfi_use_prev_wf_kp'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'wfi_use_prev_wf_kp'
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: col_scaling
       INTEGER                                            :: chol_info, handle, ik, ikp, ispin, j, &
@@ -1352,7 +1345,7 @@ CONTAINS
       END IF
       IF (use_pbc_phase_ref) CALL wfi_compute_kp_pbc_shift(qs_env, pbc_shift_cur)
 
-      kp => kpoints%kp_env(1)%kpoint_env
+      kp => kpoints%kp_env(1)
       nspin = SIZE(kp%mos)
       CALL get_mo_set(kp%mos(1), nao=nao, nmo=nmo, cmo_coeff=mo_coeff)
 
@@ -1388,7 +1381,7 @@ CONTAINS
       eval_thresh = 1.0E-12_dp
 
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             IF (reload_snapshot_wf) THEN
                CALL cp_cfm_to_cfm(t1_state%wf_kp_cfm(ikp, ispin), cmos_new)
@@ -1450,7 +1443,7 @@ CONTAINS
             CPASSERT(SIZE(t1_state%mo_state_kp, 1) == kplocal)
             CPASSERT(SIZE(t1_state%mo_state_kp, 2) == nspin)
             DO ikp = 1, kplocal
-               kp => kpoints%kp_env(ikp)%kpoint_env
+               kp => kpoints%kp_env(ikp)
                DO ispin = 1, nspin
                   CALL wfs_restore_mo_state(t1_state%mo_state_kp(ikp, ispin), kp%mos(ispin))
                END DO
@@ -1596,7 +1589,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       INTEGER, INTENT(IN)                                :: nvec, io_unit, print_level
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'wfi_extrapolate_ps_aspc_kp'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'wfi_extrapolate_ps_aspc_kp'
 
       INTEGER                                            :: handle, i, ik, ikp, ispin, kplocal, &
                                                             method_nr, nao, nmo, nspin
@@ -1636,7 +1629,7 @@ CONTAINS
          RETURN
       END IF
 
-      kp => kpoints%kp_env(1)%kpoint_env
+      kp => kpoints%kp_env(1)
       nspin = SIZE(kp%mos)
       CALL get_mo_set(kp%mos(1), nao=nao, nmo=nmo, cmo_coeff=mo_coeff)
 
@@ -1681,7 +1674,7 @@ CONTAINS
       END IF
 
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             CALL cp_cfm_to_cfm(t1_state%wf_kp_cfm(ikp, ispin), cmos_new)
             CALL cp_cfm_scale(alpha_coeff, cmos_new)
@@ -1703,7 +1696,7 @@ CONTAINS
          END IF
 
          DO ikp = 1, kplocal
-            kp => kpoints%kp_env(ikp)%kpoint_env
+            kp => kpoints%kp_env(ikp)
             DO ispin = 1, nspin
                ik = kp_range(1) + ikp - 1
                CALL cp_cfm_to_cfm(t1_state%wf_kp_cfm(ikp, ispin), cmos_1)
@@ -1767,7 +1760,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       INTEGER, INTENT(IN)                                :: nvec, io_unit, print_level
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'wfi_extrapolate_gext_proj_kp'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'wfi_extrapolate_gext_proj_kp'
 
       INTEGER                                            :: handle, i, ik, ikp, ispin, kplocal, &
                                                             method_nr, nao, nmo, nspin
@@ -1825,7 +1818,7 @@ CONTAINS
          END IF
       END IF
 
-      kp => kpoints%kp_env(1)%kpoint_env
+      kp => kpoints%kp_env(1)
       nspin = SIZE(kp%mos)
       CALL get_mo_set(kp%mos(1), nao=nao, nmo=nmo, cmo_coeff=mo_coeff)
 
@@ -1864,7 +1857,7 @@ CONTAINS
 
       t1_state => wfi_get_snapshot(wf_history, wf_index=1)
       DO ikp = 1, kplocal
-         kp => kpoints%kp_env(ikp)%kpoint_env
+         kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             CALL cp_cfm_set_all(kp%mos(ispin)%cmo_coeff, z_zero)
          END DO
@@ -1873,7 +1866,7 @@ CONTAINS
       DO i = 1, nvec
          t0_state => wfi_get_snapshot(wf_history, wf_index=i)
          DO ikp = 1, kplocal
-            kp => kpoints%kp_env(ikp)%kpoint_env
+            kp => kpoints%kp_env(ikp)
             ik = kp_range(1) + ikp - 1
             DO ispin = 1, nspin
                CALL cp_cfm_to_cfm(t1_state%wf_kp_cfm(ikp, ispin), cmos_1)
@@ -1958,7 +1951,7 @@ CONTAINS
    SUBROUTINE wfi_update(wf_history, qs_env, dt)
       TYPE(qs_wf_history_type), POINTER                  :: wf_history
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      REAL(KIND=dp), INTENT(in)                          :: dt
+      REAL(KIND=dp), INTENT(IN)                          :: dt
 
       CPASSERT(ASSOCIATED(wf_history))
       CPASSERT(wf_history%ref_count > 0)
@@ -1986,9 +1979,9 @@ CONTAINS
    SUBROUTINE reorthogonalize_vectors(qs_env, v_matrix, n_col)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_type), INTENT(IN)                       :: v_matrix
-      INTEGER, INTENT(in), OPTIONAL                      :: n_col
+      INTEGER, INTENT(IN), OPTIONAL                      :: n_col
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'reorthogonalize_vectors'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'reorthogonalize_vectors'
 
       INTEGER                                            :: handle, my_n_col
       LOGICAL                                            :: has_unit_metric, &
@@ -2011,7 +2004,7 @@ CONTAINS
       CALL get_qs_env(qs_env, mpools=mpools, &
                       scf_env=scf_env, &
                       scf_control=scf_control, &
-                      matrix_s=matrix_s, &
+                      matrix_metric=matrix_s, &
                       dft_control=dft_control)
       CALL mpools_get(mpools, maxao_maxmo_fm_pool=maxao_maxmo_fm_pool)
       IF (ASSOCIATED(scf_env)) THEN
@@ -2053,7 +2046,7 @@ CONTAINS
    SUBROUTINE wfi_purge_history(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'wfi_purge_history'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'wfi_purge_history'
 
       INTEGER                                            :: handle, io_unit, print_level
       TYPE(cp_logger_type), POINTER                      :: logger

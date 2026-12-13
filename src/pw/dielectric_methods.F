@@ -13,36 +13,36 @@
 ! **************************************************************************************************
 MODULE dielectric_methods
 
-   USE dct, ONLY: pw_expand
-   USE dielectric_types, ONLY: &
-      derivative_cd3, derivative_cd5, derivative_cd7, derivative_fft, derivative_fft_use_deps, &
-      derivative_fft_use_drho, dielectric_parameters, dielectric_type, rho_dependent, &
-      spatially_dependent, spatially_rho_dependent
-   USE kinds, ONLY: dp
-   USE mathconstants, ONLY: twopi
-   USE pw_grid_types, ONLY: pw_grid_type
-   USE pw_methods, ONLY: pw_axpy, &
-                         pw_set, pw_copy, &
-                         pw_derive, &
-                         pw_transfer, &
-                         pw_zero
-   USE pw_pool_types, ONLY: pw_pool_create, &
-                            pw_pool_release, &
-                            pw_pool_type
-   USE pw_types, ONLY: &
-      pw_c1d_gs_type, &
-      pw_r3d_rs_type
-   USE realspace_grid_types, ONLY: realspace_grid_type
-   USE rs_methods, ONLY: derive_fdm_cd3, &
-                         derive_fdm_cd5, &
-                         derive_fdm_cd7, &
-                         pw_mollifier, &
-                         setup_grid_axes
+   USE dct,                             ONLY: pw_expand
+   USE dielectric_types,                ONLY: &
+        derivative_cd3, derivative_cd5, derivative_cd7, derivative_fft, derivative_fft_use_deps, &
+        derivative_fft_use_drho, dielectric_parameters, dielectric_type, rho_dependent, &
+        spatially_dependent, spatially_rho_dependent
+   USE kinds,                           ONLY: dp
+   USE mathconstants,                   ONLY: twopi
+   USE pw_grid_types,                   ONLY: pw_grid_type
+   USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy,&
+                                              pw_derive,&
+                                              pw_set,&
+                                              pw_transfer,&
+                                              pw_zero
+   USE pw_pool_types,                   ONLY: pw_pool_create,&
+                                              pw_pool_release,&
+                                              pw_pool_type
+   USE pw_types,                        ONLY: pw_c1d_gs_type,&
+                                              pw_r3d_rs_type
+   USE realspace_grid_types,            ONLY: realspace_grid_type
+   USE rs_methods,                      ONLY: derive_fdm_cd3,&
+                                              derive_fdm_cd5,&
+                                              derive_fdm_cd7,&
+                                              pw_mollifier,&
+                                              setup_grid_axes
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'dielectric_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'dielectric_methods'
 
    PUBLIC :: dielectric_create, dielectric_compute, derive_fft
 
@@ -115,19 +115,19 @@ CONTAINS
          TYPE(dielectric_type), INTENT(INOUT), POINTER      :: dielectric
          TYPE(realspace_grid_type), POINTER                 :: diel_rs_grid
          TYPE(pw_pool_type), INTENT(IN), POINTER            :: pw_pool
-         TYPE(pw_${kind}$_type), INTENT(IN)                          :: rho
-         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL                :: rho_core
+         TYPE(pw_${kind}$_type), INTENT(IN)                 :: rho
+         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rho_core
 
          CHARACTER(LEN=*), PARAMETER :: routineN = 'dielectric_compute_periodic'
          REAL(dp), PARAMETER                                :: small_value = EPSILON(1.0_dp)
 
-         INTEGER                                            :: derivative_method, dielec_functiontype, &
-                                                               handle, i, idir, j, k, times_called
+         INTEGER                                            :: derivative_method, &
+                                                               dielec_functiontype, handle, i, &
+                                                               idir, j, k, times_called
          INTEGER, DIMENSION(3)                              :: lb, ub
          REAL(dp)                                           :: eps0, rho_max, rho_min
-         TYPE(pw_r3d_rs_type)                                      :: ln_eps, rho_elec_rs
-         TYPE(pw_r3d_rs_type) :: rho_core_rs
-         TYPE(pw_r3d_rs_type), DIMENSION(3)                        :: deps, drho
+         TYPE(pw_r3d_rs_type)                               :: ln_eps, rho_core_rs, rho_elec_rs
+         TYPE(pw_r3d_rs_type), DIMENSION(3)                 :: deps, drho
 
          CALL timeset(routineN, handle)
 
@@ -149,7 +149,11 @@ CONTAINS
          CALL pw_pool%create_pw(rho_elec_rs)
 
          ! for evaluating epsilon make sure rho is in the real space
-         CALL pw_transfer(rho, rho_elec_rs)
+         #:if kind == "r3d_rs"
+            CALL pw_copy(rho, rho_elec_rs)
+         #:else
+            CALL pw_transfer(rho, rho_elec_rs)
+         #:endif
 
          IF (PRESENT(rho_core)) THEN
             ! make sure rho_core is in the real space
@@ -297,20 +301,22 @@ CONTAINS
          INTEGER, DIMENSION(:, :, :), INTENT(IN), POINTER   :: recv_msgs_bnds
          INTEGER, DIMENSION(:), INTENT(IN), POINTER         :: dests_expand, srcs_expand, flipg_stat
          INTEGER, DIMENSION(2, 3), INTENT(IN)               :: bounds_shftd
-         TYPE(pw_${kind}$_type), INTENT(IN)                          :: rho
-         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL                :: rho_core
+         TYPE(pw_${kind}$_type), INTENT(IN)                 :: rho
+         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rho_core
 
          CHARACTER(LEN=*), PARAMETER :: routineN = 'dielectric_compute_neumann'
          REAL(dp), PARAMETER                                :: small_value = EPSILON(1.0_dp)
 
-         INTEGER                                            :: derivative_method, dielec_functiontype, &
-                                                               handle, i, idir, j, k, times_called
+         INTEGER                                            :: derivative_method, &
+                                                               dielec_functiontype, handle, i, &
+                                                               idir, j, k, times_called
          INTEGER, DIMENSION(3)                              :: lb, ub
          REAL(dp)                                           :: eps0, rho_max, rho_min
          TYPE(pw_pool_type), POINTER                        :: pw_pool_xpndd
-         TYPE(pw_r3d_rs_type)                                      :: ln_eps, rho_core_rs, rho_core_rs_xpndd, &
-                                                                      rho_elec_rs, rho_elec_rs_xpndd
-         TYPE(pw_r3d_rs_type), DIMENSION(3)                        :: deps, drho
+         TYPE(pw_r3d_rs_type)                               :: ln_eps, rho_core_rs, &
+                                                               rho_core_rs_xpndd, rho_elec_rs, &
+                                                               rho_elec_rs_xpndd
+         TYPE(pw_r3d_rs_type), DIMENSION(3)                 :: deps, drho
 
          CALL timeset(routineN, handle)
 
@@ -333,7 +339,11 @@ CONTAINS
 
          ! make sure rho is in the real space
          CALL pw_pool_orig%create_pw(rho_elec_rs)
-         CALL pw_transfer(rho, rho_elec_rs)
+         #:if kind == "r3d_rs"
+            CALL pw_copy(rho, rho_elec_rs)
+         #:else
+            CALL pw_transfer(rho, rho_elec_rs)
+         #:endif
          ! expand rho_elec
          CALL pw_pool_xpndd%create_pw(rho_elec_rs_xpndd)
          CALL pw_expand(neumann_directions, recv_msgs_bnds, dests_expand, srcs_expand, flipg_stat, bounds_shftd, &
@@ -476,7 +486,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE dielectric_constant_sccs(rho, eps, deps_drho, eps0, rho_max, rho_min)
 
-      TYPE(pw_r3d_rs_type), INTENT(IN)                          :: rho, eps, deps_drho
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: rho, eps, deps_drho
       REAL(KIND=dp), INTENT(IN)                          :: eps0, rho_max, rho_min
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'dielectric_constant_sccs'
@@ -544,7 +554,7 @@ CONTAINS
                                               x_glbl, y_glbl, z_glbl, &
                                               x_locl, y_locl, z_locl)
 
-      TYPE(pw_r3d_rs_type), INTENT(INOUT)                       :: eps
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: eps
       REAL(KIND=dp), INTENT(IN)                          :: dielec_const
       TYPE(pw_pool_type), POINTER                        :: pw_pool
       REAL(KIND=dp), INTENT(IN)                          :: zeta
@@ -562,7 +572,7 @@ CONTAINS
                                                             forb_xtnt4, forb_xtnt5, forb_xtnt6
       REAL(KIND=dp)                                      :: dx, dy, dz
       TYPE(pw_grid_type), POINTER                        :: pw_grid
-      TYPE(pw_r3d_rs_type)                                      :: eps_tmp
+      TYPE(pw_r3d_rs_type)                               :: eps_tmp
 
       CALL timeset(routineN, handle)
 
@@ -639,7 +649,7 @@ CONTAINS
                                               x_glbl, y_glbl, z_glbl, &
                                               x_locl, y_locl, z_locl)
 
-      TYPE(pw_r3d_rs_type), INTENT(INOUT)                       :: eps
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: eps
       REAL(KIND=dp), INTENT(IN)                          :: dielec_const
       TYPE(pw_pool_type), POINTER                        :: pw_pool
       REAL(dp), INTENT(IN)                               :: zeta
@@ -657,7 +667,7 @@ CONTAINS
                                                             forb_xtnt4, forb_xtnt5, forb_xtnt6
       REAL(KIND=dp)                                      :: bctry, bctrz, distsq, dx, dy, dz
       TYPE(pw_grid_type), POINTER                        :: pw_grid
-      TYPE(pw_r3d_rs_type)                                      :: eps_tmp
+      TYPE(pw_r3d_rs_type)                               :: eps_tmp
 
       CALL timeset(routineN, handle)
 
@@ -722,7 +732,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE dielectric_constant_spatially_dependent(eps, pw_pool, dielectric_params)
 
-      TYPE(pw_r3d_rs_type), INTENT(INOUT)                       :: eps
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: eps
       TYPE(pw_pool_type), INTENT(IN), POINTER            :: pw_pool
       TYPE(dielectric_parameters), INTENT(IN)            :: dielectric_params
 
@@ -795,14 +805,14 @@ CONTAINS
    SUBROUTINE dielectric_constant_spatially_rho_dependent(rho, eps, deps_drho, &
                                                           pw_pool, dielectric_params)
 
-      TYPE(pw_r3d_rs_type), INTENT(IN)                          :: rho, eps, deps_drho
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: rho, eps, deps_drho
       TYPE(pw_pool_type), INTENT(IN), POINTER            :: pw_pool
       TYPE(dielectric_parameters), INTENT(IN)            :: dielectric_params
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'dielectric_constant_spatially_rho_dependent'
 
       INTEGER                                            :: handle
-      TYPE(pw_r3d_rs_type)                                      :: dswch_func_drho, eps_sptldep, swch_func
+      TYPE(pw_r3d_rs_type)                               :: dswch_func_drho, eps_sptldep, swch_func
 
       CALL timeset(routineN, handle)
 
@@ -840,15 +850,15 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE derive_fft(f, df, pw_pool)
 
-      TYPE(pw_r3d_rs_type), INTENT(IN)                      :: f
-      TYPE(pw_r3d_rs_type), DIMENSION(3), INTENT(INOUT)     :: df
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: f
+      TYPE(pw_r3d_rs_type), DIMENSION(3), INTENT(INOUT)  :: df
       TYPE(pw_pool_type), POINTER                        :: pw_pool
 
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'derive_fft_r3d'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'derive_fft'
 
       INTEGER                                            :: handle, i
       INTEGER, DIMENSION(3)                              :: nd
-      TYPE(pw_c1d_gs_type), DIMENSION(2)                    :: work_gs
+      TYPE(pw_c1d_gs_type), DIMENSION(2)                 :: work_gs
 
       CALL timeset(routineN, handle)
 
@@ -860,8 +870,7 @@ CONTAINS
       DO i = 1, 3
          nd(:) = 0
          nd(i) = 1
-         CALL pw_copy(work_gs(1), work_gs(2))
-         CALL pw_derive(work_gs(2), nd(:))
+         CALL pw_derive(work_gs(2), work_gs(1), nd(:))
          CALL pw_transfer(work_gs(2), df(i))
       END DO
 

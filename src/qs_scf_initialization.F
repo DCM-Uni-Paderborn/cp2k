@@ -33,12 +33,8 @@ MODULE qs_scf_initialization
                                               cp_fm_transpose,&
                                               cp_fm_triangular_invert
    USE cp_fm_cholesky,                  ONLY: cp_fm_cholesky_decompose
-   USE cp_fm_diag,                      ONLY: FM_DIAG_TYPE_CUSOLVER,&
-                                              choose_eigv_solver,&
-                                              cp_fm_power,&
-                                              cusolver_n_min,&
-                                              diag_type,&
-                                              direct_generalized_diagonalization
+   USE cp_fm_diag,                      ONLY: choose_eigv_solver,&
+                                              cp_fm_power
    USE cp_fm_pool_types,                ONLY: cp_fm_pool_p_type,&
                                               fm_pool_get_el_struct
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
@@ -59,20 +55,21 @@ MODULE qs_scf_initialization
                                               cp_print_key_finished_output,&
                                               cp_print_key_should_output,&
                                               cp_print_key_unit_nr
-   USE dft_plus_u,                      ONLY: lowdin_kp_init,&
-                                              lowdin_kp_initial_density
+   USE dft_plus_u,                      ONLY: plus_u_kp_init,&
+                                              plus_u_kp_initial_density
    USE hairy_probes,                    ONLY: AO_boundaries
    USE input_constants,                 ONLY: &
         broy_mix, cholesky_dbcsr, cholesky_inverse, cholesky_off, diag_block_davidson, &
         diag_block_krylov, diag_filter_matrix, diag_ot, diag_standard, diag_update_method_adiis, &
         direct_p_mix, external_density_guess, gfn2xtb, gxtb, kerker_mix, modified_broy_mix, &
         multisec_mix, new_pulay_mix, no_mix, ot2cdft, outer_scf_none, plus_u_lowdin, &
-        plus_u_tensorial, pulay_mix, smeagol_runtype_emtransport, wfi_frozen_method_nr, &
-        wfi_ps_method_nr, wfi_use_guess_method_nr
+        plus_u_tensorial, pulay_mix, restart_guess, smeagol_runtype_emtransport, &
+        wfi_frozen_method_nr, wfi_ps_method_nr, wfi_use_guess_method_nr
    USE input_section_types,             ONLY: section_vals_get_subs_vals,&
                                               section_vals_type,&
                                               section_vals_val_get
    USE kinds,                           ONLY: dp
+   USE kpoint_io,                       ONLY: read_kpoints_restart
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_clear_scf_smat,&
                                               kpoint_type
@@ -106,6 +103,7 @@ MODULE qs_scf_initialization
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type,&
                                               set_qs_kind
+   USE qs_kpoint_density_state,         ONLY: kpoint_density_state_restore
    USE qs_ks_types,                     ONLY: qs_ks_did_change
    USE qs_matrix_pools,                 ONLY: mpools_get
    USE qs_mixing_utils,                 ONLY: charge_mixing_init,&
@@ -135,6 +133,7 @@ MODULE qs_scf_initialization
         filter_matrix_diag_method_nr, general_diag_method_nr, krylov_settings_create, &
         ot_diag_method_nr, ot_method_nr, qs_scf_env_type, scf_env_create, smeagol_method_nr, &
         special_diag_method_nr
+   USE qs_uspp_methods,                 ONLY: qs_uspp_init_ao_matrix
    USE qs_wf_history_methods,           ONLY: reorthogonalize_vectors,&
                                               wfi_extrapolate,&
                                               wfi_get_method_label,&
@@ -148,7 +147,7 @@ MODULE qs_scf_initialization
 
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'qs_scf_initialization'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_scf_initialization'
 
    PUBLIC:: qs_scf_env_initialize, qs_scf_env_init_basic
 
@@ -464,6 +463,7 @@ CONTAINS
             CALL dbcsr_create(matrix=candidate(ispin, ic)%matrix, template=refmatrix, &
                               name="SCF DENSITY", matrix_type=dbcsr_type_symmetric)
             CALL cp_dbcsr_alloc_block_from_nbl(candidate(ispin, ic)%matrix, sab_orb)
+            CALL qs_uspp_init_ao_matrix(qs_env%ks_env, candidate(ispin, ic)%matrix)
             CALL dbcsr_set(candidate(ispin, ic)%matrix, 0.0_dp)
          END DO
       END DO
@@ -638,7 +638,7 @@ CONTAINS
    SUBROUTINE qs_scf_ensure_mos(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'qs_scf_ensure_mos'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_scf_ensure_mos'
 
       INTEGER                                            :: handle, ik, ikk, ispin, nmo, nmo_mat
       TYPE(cp_fm_pool_p_type), DIMENSION(:), POINTER     :: ao_mo_fm_pools
@@ -738,7 +738,7 @@ CONTAINS
          END IF
          DO ik = 1, SIZE(kpoints%kp_env)
             CALL mpools_get(kpoints%mpools, ao_mo_fm_pools=ao_mo_fm_pools)
-            mos_k => kpoints%kp_env(ik)%kpoint_env%mos
+            mos_k => kpoints%kp_env(ik)%mos
             ikk = kpoints%kp_range(1) + ik - 1
             CPASSERT(ASSOCIATED(mos_k))
             DO ispin = 1, SIZE(mos_k)
@@ -865,7 +865,7 @@ CONTAINS
       INTEGER                                            :: ispin, kplocal, nao, nmo
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL                                            :: do_kpoints, need_coeff_b, not_se_or_tb, &
-                                                            ot_energies
+                                                            ot_rotation
       TYPE(cp_fm_type), POINTER                          :: mo_coeff
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(kpoint_type), POINTER                         :: kpoints
@@ -875,7 +875,7 @@ CONTAINS
       not_se_or_tb = .NOT. (dft_control%qs_control%dftb .OR. dft_control%qs_control%xtb .OR. &
                             dft_control%qs_control%semi_empirical)
       need_coeff_b = .FALSE.
-      ot_energies = .FALSE.
+      ot_rotation = .FALSE.
       scf_env%needs_ortho = .FALSE.
 
       IF (dft_control%smeagol_control%smeagol_enabled .AND. &
@@ -906,16 +906,6 @@ CONTAINS
          CASE (diag_standard)
             scf_env%method = general_diag_method_nr
             scf_env%needs_ortho = (.NOT. has_unit_metric) .AND. (.NOT. do_kpoints)
-            IF (diag_type == FM_DIAG_TYPE_CUSOLVER .AND. &
-                direct_generalized_diagonalization .AND. &
-                scf_control%level_shift == 0.0_dp .AND. &
-                scf_env%cholesky_method /= cholesky_off .AND. &
-                scf_env%cholesky_method /= cholesky_dbcsr) THEN
-               CALL get_mo_set(mos(1), nao=nao)
-               IF (nao >= cusolver_n_min) THEN
-                  scf_env%needs_ortho = .FALSE.
-               END IF
-            END IF
             IF (has_unit_metric) THEN
                scf_env%method = special_diag_method_nr
             END IF
@@ -998,14 +988,13 @@ CONTAINS
                CPABORT("No subspace diagonlization with kpoint calculation")
             END IF
          END IF
-         ! OT: check if OT is used instead of diagonalization. Not possible with added MOS at the moment
+         ! OT needs rotations between orbitals with different occupations.
       ELSE IF (scf_control%use_ot) THEN
          scf_env%method = ot_method_nr
          need_coeff_b = .TRUE.
-         CALL section_vals_val_get(scf_section, "OT%ENERGIES", l_val=ot_energies)
-         IF (SUM(ABS(scf_control%added_mos)) > 0 .AND. &
-             (.NOT. do_kpoints .OR. .NOT. ot_energies)) THEN
-            CPABORT("OT with ADDED_MOS currently requires complex K points and OT%ENERGIES.")
+         CALL section_vals_val_get(scf_section, "OT%ROTATION", l_val=ot_rotation)
+         IF (ANY(scf_control%added_mos /= 0) .AND. .NOT. ot_rotation) THEN
+            CPABORT("OT with ADDED_MOS requires OT%ROTATION.")
          END IF
          IF (dft_control%restricted .AND. dft_control%nspins /= 2) THEN
             CPABORT("nspin must be 2 for restricted (ROKS)")
@@ -1087,7 +1076,7 @@ CONTAINS
 
       ! A new SCF run may use a different geometry, cell or basis.
       IF (do_kpoints) THEN
-         CALL get_qs_env(qs_env, kpoints=kpoints)
+         CALL get_qs_env(qs_env, kpoints=kpoints, matrix_w_kp=matrix_w_kp)
          CALL kpoint_clear_scf_smat(kpoints)
       END IF
 
@@ -1110,7 +1099,7 @@ CONTAINS
       ! Calculate ortho matrix
       ndep = 0
       IF (scf_env%needs_ortho) THEN
-         CALL get_qs_env(qs_env, matrix_s=matrix_s)
+         CALL get_qs_env(qs_env, matrix_metric=matrix_s)
          CALL copy_dbcsr_to_fm(matrix_s(1)%matrix, scf_env%ortho)
          IF (scf_env%cholesky_method > cholesky_off) THEN
             CALL cp_fm_cholesky_decompose(scf_env%ortho)
@@ -1251,7 +1240,7 @@ CONTAINS
                   CALL cp_abort(__LOCATION__, &
                                 "Lowdin DFT+U with k-points requires STANDARD diagonalization or OT")
                END IF
-               CALL get_qs_env(qs_env, kpoints=kpoints, matrix_s_kp=matrix_s_kp, matrix_w_kp=matrix_w_kp)
+               CALL get_qs_env(qs_env, matrix_metric_kp=matrix_s_kp)
                IF (scf_control%use_ot) THEN
                   IF (kpoints%use_real_wfn .OR. dft_control%restricted) THEN
                      CALL cp_abort(__LOCATION__, &
@@ -1259,9 +1248,8 @@ CONTAINS
                   END IF
                END IF
                CALL diag_kp_smat(matrix_s_kp, kpoints, scf_env%scf_work1, lowdin_forces=ASSOCIATED(matrix_w_kp))
-               CALL lowdin_kp_init(qs_env)
             ELSE
-               CALL get_qs_env(qs_env, matrix_s=matrix_s)
+               CALL get_qs_env(qs_env, matrix_metric=matrix_s)
                IF (s_minus_half_available) THEN
                   CALL cp_dbcsr_sm_fm_multiply(matrix_s(1)%matrix, scf_env%ortho, &
                                                scf_env%s_half, nao)
@@ -1285,10 +1273,14 @@ CONTAINS
                END IF
             END IF
          END DO
-      END IF
-
-      IF (dft_control%dft_plus_u) THEN
          IF (dft_control%plus_u_method_id == plus_u_tensorial) THEN
+            IF (do_kpoints) THEN
+               IF ((scf_env%method /= general_diag_method_nr .AND. scf_env%method /= ot_method_nr) .OR. &
+                   qs_env%run_rtp .OR. dft_control%roks .OR. dft_control%restricted) THEN
+                  CALL cp_abort(__LOCATION__, &
+                                "Tensorial DFT+U with k-points requires ground-state RKS/UKS with STANDARD diagonalization or OT")
+               END IF
+            END IF
             CALL get_qs_env(qs_env, atomic_kind_set=atomic_kind_set, qs_kind_set=qs_kind_set)
             DO ikind = 1, SIZE(atomic_kind_set)
                qs_kind => qs_kind_set(ikind)
@@ -1301,6 +1293,9 @@ CONTAINS
                                               proj_shell_charge=qs_kind%dft_plus_u%proj_shell_charge, &
                                               ao_coef=qs_kind%dft_plus_u%ao_coef)
             END DO
+         END IF
+         IF (do_kpoints .AND. ANY(dft_control%plus_u_method_id == [plus_u_lowdin, plus_u_tensorial])) THEN
+            CALL plus_u_kp_init(qs_env, scf_env%scf_work1(1))
          END IF
       END IF
 
@@ -1316,8 +1311,8 @@ CONTAINS
          ! it could be generalized for other cases, at the moment used only for core level spectroscopy
          ! initialize the density with the localized mos
          CALL xas_initialize_rho(qs_env, scf_env, scf_control)
-         IF (do_kpoints .AND. dft_control%dft_plus_u .AND. dft_control%plus_u_method_id == plus_u_lowdin) THEN
-            CALL lowdin_kp_initial_density(qs_env, scf_env%scf_work1(1))
+         IF (do_kpoints .AND. dft_control%dft_plus_u) THEN
+            CALL plus_u_kp_initial_density(qs_env, scf_env%scf_work1(1))
          END IF
       ELSE
          CALL scf_env_initial_rho_setup(scf_env, qs_env=qs_env, &
@@ -1372,19 +1367,22 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: scf_section
       TYPE(scf_control_type), POINTER                    :: scf_control
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'scf_env_initial_rho_setup'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'scf_env_initial_rho_setup'
 
       INTEGER                                            :: extrapolation_method_nr, handle, ispin, &
                                                             nmo, output_unit
-      LOGICAL                                            :: do_harris, do_kpoints, orthogonal_wf
+      LOGICAL                                            :: do_harris, do_kpoints, natom_mismatch, &
+                                                            orthogonal_wf
       REAL(KIND=dp), POINTER                             :: auxiliary(:, :)
       TYPE(cp_fm_type), POINTER                          :: mo_coeff
       TYPE(cp_logger_type), POINTER                      :: logger
+      TYPE(dbcsr_p_type), POINTER                        :: rho_ao_kp(:, :)
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(harris_type), POINTER                         :: harris_env
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos
       TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(particle_type), POINTER                       :: restart_particles(:)
       TYPE(qs_rho_type), POINTER                         :: rho
       TYPE(rho_atom_type), DIMENSION(:), POINTER         :: rho_atom
 
@@ -1400,6 +1398,25 @@ CONTAINS
                       dft_control=dft_control, &
                       do_kpoints=do_kpoints, &
                       para_env=para_env)
+
+      IF (do_kpoints) THEN
+         CALL get_qs_env(qs_env, kpoints=kpoints)
+         IF (ALLOCATED(kpoints%native_density)) THEN
+            CPASSERT(.NOT. qs_env%harris_method)
+            IF (.NOT. kpoints%native_density_seeded .AND. scf_control%density_guess == restart_guess) THEN
+               CALL get_qs_env(qs_env, particle_set=restart_particles)
+               CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp)
+               CALL read_kpoints_restart(rho_ao_kp, kpoints, scf_env%scf_work1, SIZE(restart_particles), &
+                                         para_env, 0, section_vals_get_subs_vals(qs_env%input, "DFT"), &
+                                         natom_mismatch, allow_missing=.TRUE.)
+            END IF
+            CALL kpoint_density_state_restore(kpoints)
+            CALL qs_rho_update_rho(rho, qs_env=qs_env)
+            CALL qs_ks_did_change(qs_env%ks_env, rho_changed=.TRUE.)
+            CALL timestop(handle)
+            RETURN
+         END IF
+      END IF
 
       do_harris = qs_env%harris_method
       IF (do_harris .AND. scf_control%density_guess == external_density_guess) THEN
@@ -1467,10 +1484,9 @@ CONTAINS
       ! Some preparation for the mixing
       NULLIFY (auxiliary)
       IF (do_kpoints .AND. dft_control%dft_plus_u) THEN
-         IF (dft_control%plus_u_method_id == plus_u_lowdin) THEN
-            CALL lowdin_kp_initial_density(qs_env, scf_env%scf_work1(1))
-            CALL get_qs_env(qs_env, kpoints=kpoints)
-            auxiliary => kpoints%lowdin_q
+         IF (ALLOCATED(kpoints%hubbard_q)) THEN
+            CALL plus_u_kp_initial_density(qs_env, scf_env%scf_work1(1))
+            auxiliary => kpoints%hubbard_q
          END IF
       END IF
       IF (scf_env%mixing_method > 1) THEN

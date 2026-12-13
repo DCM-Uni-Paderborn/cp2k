@@ -12,57 +12,59 @@
 ! **************************************************************************************************
 MODULE pw_poisson_methods
 
-   USE cp_log_handling, ONLY: cp_to_string
-   USE dielectric_methods, ONLY: dielectric_compute
-   USE kinds, ONLY: dp
-   USE mathconstants, ONLY: fourpi
-   USE mt_util, ONLY: MT0D, &
-                      MT1D, &
-                      MT2D, mt2d_kernel_strain
-   USE ps_implicit_methods, ONLY: implicit_poisson_solver_mixed, &
-                                  implicit_poisson_solver_mixed_periodic, &
-                                  implicit_poisson_solver_neumann, &
-                                  implicit_poisson_solver_periodic, &
-                                  ps_implicit_create
-   USE ps_implicit_types, ONLY: MIXED_BC, &
-                                MIXED_PERIODIC_BC, &
-                                NEUMANN_BC, &
-                                PERIODIC_BC
-   USE ps_wavelet_methods, ONLY: cp2k_distribution_to_z_slices, &
-                                 ps_wavelet_create, &
-                                 ps_wavelet_solve, &
-                                 z_slices_to_cp2k_distribution
-   USE ps_wavelet_types, ONLY: WAVELET0D, &
-                               WAVELET1D, &
-                               WAVELET2D, &
-                               WAVELET3D, &
-                               ps_wavelet_type
-   USE pw_grid_types, ONLY: pw_grid_type
-   USE pw_grids, ONLY: pw_grid_compare, &
-                       pw_grid_release, &
-                       pw_grid_retain
-   USE pw_methods, ONLY: pw_copy, &
-                         pw_derive, &
-                         pw_integral_ab, &
-                         pw_transfer, pw_multiply_with
-   USE pw_poisson_types, ONLY: &
-      ANALYTIC0D, ANALYTIC1D, ANALYTIC2D, MULTIPOLE0D, PERIODIC3D, PS_IMPLICIT, do_ewald_spme, &
-      greens_fn_type, pw_green_create, pw_green_release, pw_poisson_analytic, &
-      pw_poisson_implicit, pw_poisson_mt, pw_poisson_multipole, pw_poisson_none, &
-      pw_poisson_parameter_type, pw_poisson_periodic, pw_poisson_type, pw_poisson_wavelet
-   USE pw_pool_types, ONLY: pw_pool_p_type, &
-                            pw_pool_type, &
-                            pw_pools_copy, &
-                            pw_pools_dealloc
-   USE pw_types, ONLY: &
-      pw_r3d_rs_type, pw_c1d_gs_type, pw_r3d_rs_type
+   USE cp_log_handling,                 ONLY: cp_to_string
+   USE dielectric_methods,              ONLY: dielectric_compute
+   USE kinds,                           ONLY: dp
+   USE mathconstants,                   ONLY: fourpi,&
+                                              gaussi
+   USE mt_util,                         ONLY: MT0D,&
+                                              MT1D,&
+                                              MT2D,&
+                                              mt2d_kernel_strain
+   USE ps_implicit_methods,             ONLY: implicit_poisson_solver_mixed,&
+                                              implicit_poisson_solver_mixed_periodic,&
+                                              implicit_poisson_solver_neumann,&
+                                              implicit_poisson_solver_periodic,&
+                                              ps_implicit_create
+   USE ps_implicit_types,               ONLY: MIXED_BC,&
+                                              MIXED_PERIODIC_BC,&
+                                              NEUMANN_BC,&
+                                              PERIODIC_BC
+   USE ps_wavelet_methods,              ONLY: cp2k_distribution_to_z_slices,&
+                                              ps_wavelet_create,&
+                                              ps_wavelet_solve,&
+                                              z_slices_to_cp2k_distribution
+   USE ps_wavelet_types,                ONLY: WAVELET0D,&
+                                              WAVELET1D,&
+                                              WAVELET2D,&
+                                              WAVELET3D,&
+                                              ps_wavelet_type
+   USE pw_grid_types,                   ONLY: pw_grid_type
+   USE pw_grids,                        ONLY: pw_grid_compare,&
+                                              pw_grid_release,&
+                                              pw_grid_retain
+   USE pw_methods,                      ONLY: pw_copy,&
+                                              pw_integral_ab,&
+                                              pw_multiply_with,&
+                                              pw_transfer
+   USE pw_poisson_types,                ONLY: &
+        ANALYTIC0D, ANALYTIC1D, ANALYTIC2D, MULTIPOLE0D, PERIODIC3D, PS_IMPLICIT, do_ewald_spme, &
+        greens_fn_type, pw_green_create, pw_green_release, pw_poisson_analytic, &
+        pw_poisson_implicit, pw_poisson_mt, pw_poisson_multipole, pw_poisson_none, &
+        pw_poisson_parameter_type, pw_poisson_periodic, pw_poisson_type, pw_poisson_wavelet
+   USE pw_pool_types,                   ONLY: pw_pool_p_type,&
+                                              pw_pool_type,&
+                                              pw_pools_copy,&
+                                              pw_pools_dealloc
+   USE pw_types,                        ONLY: pw_c1d_gs_type,&
+                                              pw_r3d_rs_type
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
 
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'pw_poisson_methods'
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'pw_poisson_methods'
 
    PUBLIC :: pw_poisson_rebuild, &
              pw_poisson_solve, pw_poisson_set, pw_func_u_convolution
@@ -190,7 +192,7 @@ CONTAINS
    SUBROUTINE pw_poisson_rebuild_nodens(poisson_env)
       TYPE(pw_poisson_type), INTENT(INOUT)               :: poisson_env
 
-      CHARACTER(len=*), PARAMETER :: routineN = 'pw_poisson_rebuild'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_poisson_rebuild_nodens'
 
       INTEGER                                            :: handle
 
@@ -245,7 +247,7 @@ CONTAINS
          TYPE(pw_poisson_type), INTENT(INOUT)               :: poisson_env
          TYPE(pw_${kindd}$_type), INTENT(IN)                :: density
 
-         CHARACTER(len=*), PARAMETER :: routineN = 'pw_poisson_rebuild'
+         CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_poisson_rebuild'
 
          INTEGER                                            :: handle
 
@@ -310,21 +312,21 @@ CONTAINS
                                                       h_stress, rho_core, greenfn, aux_density)
 
          TYPE(pw_poisson_type), INTENT(INOUT)               :: poisson_env
-         TYPE(pw_${kindd}$_type), INTENT(IN)                          :: density
-         REAL(kind=dp), INTENT(out), OPTIONAL               :: ehartree
+         TYPE(pw_${kindd}$_type), INTENT(IN)                :: density
+         REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: ehartree
          REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT), &
             OPTIONAL                                        :: h_stress
-         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL                :: rho_core, greenfn
-         TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL :: aux_density
+         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rho_core, greenfn
+         TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL      :: aux_density
 
-         CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
+         CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
 
          INTEGER                                            :: handle
          LOGICAL                                            :: has_dielectric
          TYPE(pw_grid_type), POINTER                        :: pw_grid
          TYPE(pw_pool_type), POINTER                        :: pw_pool
-         TYPE(pw_r3d_rs_type)                                    ::             rhor, vhartree_rs
-         TYPE(pw_c1d_gs_type) :: influence_fn, rhog, rhog_aux, tmpg
+         TYPE(pw_r3d_rs_type)                               :: rhor, vhartree_rs
+         TYPE(pw_c1d_gs_type)                               :: influence_fn, rhog, rhog_aux, tmpg
 
          CALL timeset(routineN, handle)
 
@@ -347,9 +349,17 @@ CONTAINS
             SELECT CASE (poisson_env%green_fft%method)
             CASE (PERIODIC3D, ANALYTIC2D, ANALYTIC1D, ANALYTIC0D, MT2D, MT1D, MT0D, MULTIPOLE0D)
 
-               CALL pw_transfer(density, rhog)
+               #:if kindd == "c1d_gs"
+                  CALL pw_copy(density, rhog)
+               #:else
+                  CALL pw_transfer(density, rhog)
+               #:endif
                IF (PRESENT(aux_density)) THEN
-                  CALL pw_transfer(aux_density, rhog_aux)
+                  #:if kindd == "c1d_gs"
+                     CALL pw_copy(aux_density, rhog_aux)
+                  #:else
+                     CALL pw_transfer(aux_density, rhog_aux)
+                  #:endif
                END IF
                IF (PRESENT(ehartree)) THEN
                   CALL pw_pool%create_pw(tmpg)
@@ -403,7 +413,15 @@ CONTAINS
 
                CALL pw_pool%create_pw(rhor)
                CALL pw_pool%create_pw(vhartree_rs)
-               CALL pw_transfer(density, rhor)
+               #:if kindd == "r3d_rs"
+                  CALL pw_copy(density, rhor)
+               #:else
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(density, rhor)
+                  #:else
+                     CALL pw_transfer(density, rhor)
+                  #:endif
+               #:endif
 
                SELECT CASE (poisson_env%parameters%ps_implicit_params%boundary_condition)
                CASE (PERIODIC_BC)
@@ -421,7 +439,15 @@ CONTAINS
                END SELECT
 
                IF (PRESENT(aux_density)) THEN
-                  CALL pw_transfer(aux_density, rhor)
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(aux_density, rhor)
+                  #:else
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(aux_density, rhor)
+                     #:else
+                        CALL pw_transfer(aux_density, rhor)
+                     #:endif
+                  #:endif
                   ehartree = 0.5_dp*pw_integral_ab(rhor, vhartree_rs)
                END IF
 
@@ -437,7 +463,11 @@ CONTAINS
          CASE (use_rs_grid)
 
             CALL pw_pool%create_pw(rhor)
-            CALL pw_transfer(density, rhor)
+            #:if kindd == "r3d_rs"
+               CALL pw_copy(density, rhor)
+            #:else
+               CALL pw_transfer(density, rhor)
+            #:endif
             CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
             CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
             CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
@@ -465,7 +495,15 @@ CONTAINS
             IF (PRESENT(h_stress)) THEN
                CALL pw_transfer(rhor, rhog)
                IF (PRESENT(aux_density)) THEN
-                  CALL pw_transfer(aux_density, rhor)
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(aux_density, rhor)
+                  #:else
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(aux_density, rhor)
+                     #:else
+                        CALL pw_transfer(aux_density, rhor)
+                     #:endif
+                  #:endif
                   CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
                   CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
                   CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
@@ -515,15 +553,15 @@ CONTAINS
                                                                  h_stress, rho_core, greenfn, aux_density)
 
             TYPE(pw_poisson_type), INTENT(INOUT)               :: poisson_env
-            TYPE(pw_${kindd}$_type), INTENT(IN)                          :: density
-            REAL(kind=dp), INTENT(out), OPTIONAL               :: ehartree
+            TYPE(pw_${kindd}$_type), INTENT(IN)                :: density
+            REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: ehartree
             TYPE(pw_${kindv}$_type), INTENT(INOUT)             :: vhartree
             REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT), &
                OPTIONAL                                        :: h_stress
-            TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL                :: rho_core, greenfn
-            TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL :: aux_density
+            TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rho_core, greenfn
+            TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL      :: aux_density
 
-            CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
+            CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
 
             INTEGER                                            :: handle
             LOGICAL                                            :: has_dielectric
@@ -531,7 +569,7 @@ CONTAINS
             TYPE(pw_pool_type), POINTER                        :: pw_pool
             TYPE(pw_r3d_rs_type)                                      :: &
                rhor, vhartree_rs
-            TYPE(pw_c1d_gs_type) :: influence_fn, rhog, rhog_aux
+            TYPE(pw_c1d_gs_type)                               :: influence_fn, rhog, rhog_aux
 
             CALL timeset(routineN, handle)
 
@@ -557,9 +595,17 @@ CONTAINS
                SELECT CASE (poisson_env%green_fft%method)
                CASE (PERIODIC3D, ANALYTIC2D, ANALYTIC1D, ANALYTIC0D, MT2D, MT1D, MT0D, MULTIPOLE0D)
 
-                  CALL pw_transfer(density, rhog)
+                  #:if kindd == "c1d_gs"
+                     CALL pw_copy(density, rhog)
+                  #:else
+                     CALL pw_transfer(density, rhog)
+                  #:endif
                   IF (PRESENT(aux_density)) THEN
-                     CALL pw_transfer(aux_density, rhog_aux)
+                     #:if kindd == "c1d_gs"
+                        CALL pw_copy(aux_density, rhog_aux)
+                     #:else
+                        CALL pw_transfer(aux_density, rhog_aux)
+                     #:endif
                   END IF
                   IF (PRESENT(greenfn)) THEN
                      influence_fn = greenfn
@@ -570,7 +616,11 @@ CONTAINS
                   IF (PRESENT(aux_density)) THEN
                      CALL pw_multiply_with(rhog_aux, influence_fn)
                   END IF
-                  CALL pw_transfer(rhog, vhartree)
+                  #:if kindv == "c1d_gs"
+                     CALL pw_copy(rhog, vhartree)
+                  #:else
+                     CALL pw_transfer(rhog, vhartree)
+                  #:endif
                   IF (PRESENT(ehartree)) THEN
                      IF (PRESENT(aux_density)) THEN
                         #:if kindd==kindv
@@ -622,7 +672,15 @@ CONTAINS
 
                   CALL pw_pool%create_pw(rhor)
                   CALL pw_pool%create_pw(vhartree_rs)
-                  CALL pw_transfer(density, rhor)
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(density, rhor)
+                  #:else
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(density, rhor)
+                     #:else
+                        CALL pw_transfer(density, rhor)
+                     #:endif
+                  #:endif
 
                   SELECT CASE (poisson_env%parameters%ps_implicit_params%boundary_condition)
                   CASE (PERIODIC_BC)
@@ -640,11 +698,23 @@ CONTAINS
                   END SELECT
 
                   IF (PRESENT(aux_density)) THEN
-                     CALL pw_transfer(aux_density, rhor)
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(aux_density, rhor)
+                     #:else
+                        #:if kindd == "r3d_rs"
+                           CALL pw_copy(aux_density, rhor)
+                        #:else
+                           CALL pw_transfer(aux_density, rhor)
+                        #:endif
+                     #:endif
                      ehartree = 0.5_dp*pw_integral_ab(rhor, vhartree_rs)
                   END IF
 
-                  CALL pw_transfer(vhartree_rs, vhartree)
+                  #:if kindv == "r3d_rs"
+                     CALL pw_copy(vhartree_rs, vhartree)
+                  #:else
+                     CALL pw_transfer(vhartree_rs, vhartree)
+                  #:endif
 
                   CALL pw_pool%give_back_pw(rhor)
                   CALL pw_pool%give_back_pw(vhartree_rs)
@@ -658,11 +728,23 @@ CONTAINS
             CASE (use_rs_grid)
 
                CALL pw_pool%create_pw(rhor)
-               CALL pw_transfer(density, rhor)
+               #:if kindd == "r3d_rs"
+                  CALL pw_copy(density, rhor)
+               #:else
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(density, rhor)
+                  #:else
+                     CALL pw_transfer(density, rhor)
+                  #:endif
+               #:endif
                CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
                CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
                CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
-               CALL pw_transfer(rhor, vhartree)
+               #:if kindv == "r3d_rs"
+                  CALL pw_copy(rhor, vhartree)
+               #:else
+                  CALL pw_transfer(rhor, vhartree)
+               #:endif
                IF (PRESENT(ehartree)) THEN
                   IF (PRESENT(aux_density)) THEN
                      #:if kindd==kindv
@@ -687,7 +769,15 @@ CONTAINS
                IF (PRESENT(h_stress)) THEN
                   CALL pw_transfer(rhor, rhog)
                   IF (PRESENT(aux_density)) THEN
-                     CALL pw_transfer(aux_density, rhor)
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(aux_density, rhor)
+                     #:else
+                        #:if kindd == "r3d_rs"
+                           CALL pw_copy(aux_density, rhor)
+                        #:else
+                           CALL pw_transfer(aux_density, rhor)
+                        #:endif
+                     #:endif
                      CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
                      CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
                      CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
@@ -738,15 +828,15 @@ CONTAINS
                                                                  dvhartree, h_stress, rho_core, greenfn, aux_density)
 
             TYPE(pw_poisson_type), INTENT(INOUT)               :: poisson_env
-            TYPE(pw_${kindd}$_type), INTENT(IN)                          :: density
-            REAL(kind=dp), INTENT(out), OPTIONAL               :: ehartree
+            TYPE(pw_${kindd}$_type), INTENT(IN)                :: density
+            REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: ehartree
             TYPE(pw_${kindg}$_type), DIMENSION(3)              :: dvhartree
             REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT), &
                OPTIONAL                                        :: h_stress
-            TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL                :: rho_core, greenfn
-            TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL :: aux_density
+            TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rho_core, greenfn
+            TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL      :: aux_density
 
-            CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
+            CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
 
             INTEGER                                            :: handle
             LOGICAL                                            :: has_dielectric
@@ -754,7 +844,8 @@ CONTAINS
             TYPE(pw_pool_type), POINTER                        :: pw_pool
             TYPE(pw_r3d_rs_type)                                      :: &
                rhor, vhartree_rs
-            TYPE(pw_c1d_gs_type) :: influence_fn, rhog, rhog_aux, tmpg
+            TYPE(pw_c1d_gs_type)                               :: influence_fn, rhog, rhog_aux, &
+                                                                  tmpg
 
             CALL timeset(routineN, handle)
 
@@ -777,9 +868,17 @@ CONTAINS
                SELECT CASE (poisson_env%green_fft%method)
                CASE (PERIODIC3D, ANALYTIC2D, ANALYTIC1D, ANALYTIC0D, MT2D, MT1D, MT0D, MULTIPOLE0D)
 
-                  CALL pw_transfer(density, rhog)
+                  #:if kindd == "c1d_gs"
+                     CALL pw_copy(density, rhog)
+                  #:else
+                     CALL pw_transfer(density, rhog)
+                  #:endif
                   IF (PRESENT(aux_density)) THEN
-                     CALL pw_transfer(aux_density, rhog_aux)
+                     #:if kindd == "c1d_gs"
+                        CALL pw_copy(aux_density, rhog_aux)
+                     #:else
+                        CALL pw_transfer(aux_density, rhog_aux)
+                     #:endif
                   END IF
                   IF (PRESENT(ehartree)) THEN
                      CALL pw_pool%create_pw(tmpg)
@@ -832,7 +931,15 @@ CONTAINS
 
                   CALL pw_pool%create_pw(rhor)
                   CALL pw_pool%create_pw(vhartree_rs)
-                  CALL pw_transfer(density, rhor)
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(density, rhor)
+                  #:else
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(density, rhor)
+                     #:else
+                        CALL pw_transfer(density, rhor)
+                     #:endif
+                  #:endif
 
                   SELECT CASE (poisson_env%parameters%ps_implicit_params%boundary_condition)
                   CASE (PERIODIC_BC)
@@ -852,7 +959,15 @@ CONTAINS
                   CALL pw_transfer(rhor, rhog)
 
                   IF (PRESENT(aux_density)) THEN
-                     CALL pw_transfer(aux_density, rhor)
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(aux_density, rhor)
+                     #:else
+                        #:if kindd == "r3d_rs"
+                           CALL pw_copy(aux_density, rhor)
+                        #:else
+                           CALL pw_transfer(aux_density, rhor)
+                        #:endif
+                     #:endif
                      ehartree = 0.5_dp*pw_integral_ab(rhor, vhartree_rs)
                   END IF
 
@@ -868,7 +983,15 @@ CONTAINS
             CASE (use_rs_grid)
 
                CALL pw_pool%create_pw(rhor)
-               CALL pw_transfer(density, rhor)
+               #:if kindd == "r3d_rs"
+                  CALL pw_copy(density, rhor)
+               #:else
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(density, rhor)
+                  #:else
+                     CALL pw_transfer(density, rhor)
+                  #:endif
+               #:endif
                CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
                CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
                CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
@@ -928,23 +1051,23 @@ CONTAINS
                                                                             dvhartree, h_stress, rho_core, greenfn, aux_density)
 
                TYPE(pw_poisson_type), INTENT(INOUT)               :: poisson_env
-               TYPE(pw_${kindd}$_type), INTENT(IN)                          :: density
-               REAL(kind=dp), INTENT(out), OPTIONAL               :: ehartree
+               TYPE(pw_${kindd}$_type), INTENT(IN)                :: density
+               REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: ehartree
                TYPE(pw_${kindv}$_type), INTENT(INOUT)             :: vhartree
                TYPE(pw_${kindg}$_type), DIMENSION(3)              :: dvhartree
                REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT), &
                   OPTIONAL                                        :: h_stress
-               TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL                :: rho_core, greenfn
-               TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL :: aux_density
+               TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rho_core, greenfn
+               TYPE(pw_${kindd}$_type), INTENT(IN), OPTIONAL      :: aux_density
 
-               CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
+               CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_poisson_solve'
 
-               INTEGER                                            ::  handle
+               INTEGER                                            :: handle
                LOGICAL                                            :: has_dielectric
                TYPE(pw_grid_type), POINTER                        :: pw_grid
                TYPE(pw_pool_type), POINTER                        :: pw_pool
-               TYPE(pw_r3d_rs_type)                                      ::  rhor, vhartree_rs
-               TYPE(pw_c1d_gs_type) :: influence_fn, rhog, rhog_aux
+               TYPE(pw_r3d_rs_type)                               :: rhor, vhartree_rs
+               TYPE(pw_c1d_gs_type)                               :: influence_fn, rhog, rhog_aux
 
                CALL timeset(routineN, handle)
 
@@ -970,9 +1093,17 @@ CONTAINS
                   SELECT CASE (poisson_env%green_fft%method)
                   CASE (PERIODIC3D, ANALYTIC2D, ANALYTIC1D, ANALYTIC0D, MT2D, MT1D, MT0D, MULTIPOLE0D)
 
-                     CALL pw_transfer(density, rhog)
+                     #:if kindd == "c1d_gs"
+                        CALL pw_copy(density, rhog)
+                     #:else
+                        CALL pw_transfer(density, rhog)
+                     #:endif
                      IF (PRESENT(aux_density)) THEN
-                        CALL pw_transfer(aux_density, rhog_aux)
+                        #:if kindd == "c1d_gs"
+                           CALL pw_copy(aux_density, rhog_aux)
+                        #:else
+                           CALL pw_transfer(aux_density, rhog_aux)
+                        #:endif
                      END IF
                      IF (PRESENT(greenfn)) THEN
                         influence_fn = greenfn
@@ -983,7 +1114,11 @@ CONTAINS
                      IF (PRESENT(aux_density)) THEN
                         CALL pw_multiply_with(rhog_aux, influence_fn)
                      END IF
-                     CALL pw_transfer(rhog, vhartree)
+                     #:if kindv == "c1d_gs"
+                        CALL pw_copy(rhog, vhartree)
+                     #:else
+                        CALL pw_transfer(rhog, vhartree)
+                     #:endif
                      IF (PRESENT(ehartree)) THEN
                         IF (PRESENT(aux_density)) THEN
                            #:if kindd==kindv
@@ -1036,7 +1171,15 @@ CONTAINS
 
                      CALL pw_pool%create_pw(rhor)
                      CALL pw_pool%create_pw(vhartree_rs)
-                     CALL pw_transfer(density, rhor)
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(density, rhor)
+                     #:else
+                        #:if kindd == "r3d_rs"
+                           CALL pw_copy(density, rhor)
+                        #:else
+                           CALL pw_transfer(density, rhor)
+                        #:endif
+                     #:endif
 
                      SELECT CASE (poisson_env%parameters%ps_implicit_params%boundary_condition)
                      CASE (PERIODIC_BC)
@@ -1053,11 +1196,23 @@ CONTAINS
                                                            electric_enthalpy=ehartree)
                      END SELECT
 
-                     CALL pw_transfer(vhartree_rs, vhartree)
+                     #:if kindv == "r3d_rs"
+                        CALL pw_copy(vhartree_rs, vhartree)
+                     #:else
+                        CALL pw_transfer(vhartree_rs, vhartree)
+                     #:endif
                      CALL pw_transfer(rhor, rhog)
 
                      IF (PRESENT(aux_density)) THEN
-                        CALL pw_transfer(aux_density, rhor)
+                        #:if kindd == "r3d_rs"
+                           CALL pw_copy(aux_density, rhor)
+                        #:else
+                           #:if kindd == "r3d_rs"
+                              CALL pw_copy(aux_density, rhor)
+                           #:else
+                              CALL pw_transfer(aux_density, rhor)
+                           #:endif
+                        #:endif
                         ehartree = 0.5_dp*pw_integral_ab(rhor, vhartree_rs)
                      END IF
 
@@ -1073,11 +1228,23 @@ CONTAINS
                CASE (use_rs_grid)
 
                   CALL pw_pool%create_pw(rhor)
-                  CALL pw_transfer(density, rhor)
+                  #:if kindd == "r3d_rs"
+                     CALL pw_copy(density, rhor)
+                  #:else
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(density, rhor)
+                     #:else
+                        CALL pw_transfer(density, rhor)
+                     #:endif
+                  #:endif
                   CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
                   CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
                   CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
-                  CALL pw_transfer(rhor, vhartree)
+                  #:if kindv == "r3d_rs"
+                     CALL pw_copy(rhor, vhartree)
+                  #:else
+                     CALL pw_transfer(rhor, vhartree)
+                  #:endif
                   CALL pw_transfer(rhor, rhog)
                   IF (PRESENT(ehartree)) THEN
                      IF (PRESENT(aux_density)) THEN
@@ -1100,7 +1267,15 @@ CONTAINS
                   END IF
                   CALL pw_transfer(rhor, rhog)
                   IF (PRESENT(aux_density)) THEN
-                     CALL pw_transfer(aux_density, rhor)
+                     #:if kindd == "r3d_rs"
+                        CALL pw_copy(aux_density, rhor)
+                     #:else
+                        #:if kindd == "r3d_rs"
+                           CALL pw_copy(aux_density, rhor)
+                        #:else
+                           CALL pw_transfer(aux_density, rhor)
+                        #:endif
+                     #:endif
                      CALL cp2k_distribution_to_z_slices(rhor, poisson_env%wavelet, rhor%pw_grid)
                      CALL ps_wavelet_solve(poisson_env%wavelet, rhor%pw_grid)
                      CALL z_slices_to_cp2k_distribution(rhor, poisson_env%wavelet, rhor%pw_grid)
@@ -1145,11 +1320,12 @@ CONTAINS
          REAL(KIND=dp), INTENT(IN), OPTIONAL                :: ehartree
          REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: h_stress(3, 3)
          TYPE(pw_${kind}$_type), INTENT(IN), OPTIONAL       :: aux_density
-         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL          :: greenfn
+         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: greenfn
 
          INTEGER                                            :: alpha, beta, ig, iz
-         REAL(KIND=dp)                                      :: energy, kernel, strain(3, 3), tolerance
-         TYPE(pw_c1d_gs_type)                               :: rho_g, rho_aux_g, weighted_g
+         REAL(KIND=dp)                                      :: energy, kernel, strain(3, 3), &
+                                                               tolerance
+         TYPE(pw_c1d_gs_type)                               :: rho_aux_g, rho_g, weighted_g
          TYPE(pw_grid_type), POINTER                        :: grid
          TYPE(pw_pool_type), POINTER                        :: pool
 
@@ -1174,10 +1350,18 @@ CONTAINS
          pool => poisson_env%pw_pools(poisson_env%pw_level)%pool
          CALL pool%create_pw(rho_g)
          CALL pool%create_pw(weighted_g)
-         CALL pw_transfer(density, rho_g)
+         #:if kind == "c1d_gs"
+            CALL pw_copy(density, rho_g)
+         #:else
+            CALL pw_transfer(density, rho_g)
+         #:endif
          IF (PRESENT(aux_density)) THEN
             CALL pool%create_pw(rho_aux_g)
-            CALL pw_transfer(aux_density, rho_aux_g)
+            #:if kind == "c1d_gs"
+               CALL pw_copy(aux_density, rho_aux_g)
+            #:else
+               CALL pw_transfer(aux_density, rho_aux_g)
+            #:endif
          END IF
          grid => rho_g%pw_grid
          IF (PRESENT(ehartree)) THEN
@@ -1199,10 +1383,13 @@ CONTAINS
                ! The Maxwell K**2 identity holds for K=4*pi/G**2.
                ! For MT2D use -1/2 rho_aux* rho dK/dstrain instead. The PW
                ! integral supplies volume, reciprocal multiplicity and MPI sum.
+!$OMP PARALLEL DO IF(grid%ngpts_cut_local >= 8192) DEFAULT(NONE) SCHEDULE(STATIC) &
+!$OMP SHARED(grid,iz,poisson_env,weighted_g,rho_g,alpha,beta) PRIVATE(kernel,strain)
                DO ig = 1, grid%ngpts_cut_local
                   CALL mt2d_kernel_strain(grid%g(:, ig), iz, poisson_env%green_fft%slab_size, kernel, strain)
                   weighted_g%array(ig) = rho_g%array(ig)*strain(alpha, beta)
                END DO
+!$OMP END PARALLEL DO
                IF (PRESENT(aux_density)) THEN
                   h_stress(alpha, beta) = h_stress(alpha, beta) &
                                           - 0.5_dp*pw_integral_ab(rho_aux_g, weighted_g)
@@ -1219,22 +1406,52 @@ CONTAINS
       END SUBROUTINE mt2d_hartree_stress_${kind}$
    #:endfor
 
+! **************************************************************************************************
+!> \brief Fill all three reciprocal Hartree derivatives on the source grid in one pass.
+!> \param potential reciprocal Hartree potential
+!> \param gradient three fields allocated from the same PW pool as potential
+! **************************************************************************************************
+   SUBROUTINE hartree_gradient_g(potential, gradient)
+      TYPE(pw_c1d_gs_type), INTENT(IN)                   :: potential
+      TYPE(pw_c1d_gs_type), DIMENSION(3), INTENT(INOUT)  :: gradient
+
+      INTEGER                                            :: axis, ig
+
+!$OMP PARALLEL DO IF(SIZE(potential%array) >= 8192) DEFAULT(NONE) SCHEDULE(STATIC) &
+!$OMP SHARED(potential,gradient) PRIVATE(axis)
+      DO ig = 1, SIZE(potential%array)
+         DO axis = 1, 3
+            gradient(axis)%array(ig) = gaussi*(potential%array(ig)*potential%pw_grid%g(axis, ig))
+         END DO
+      END DO
+!$OMP END PARALLEL DO
+   END SUBROUTINE hartree_gradient_g
+
    #:for kind in ["c1d_gs", "r3d_rs"]
       SUBROUTINE calc_stress_and_gradient_${kind}$ (poisson_env, rhog, ehartree, rhog_aux, h_stress, dvhartree)
-         TYPE(pw_poisson_type), INTENT(IN) :: poisson_env
-         TYPE(pw_c1d_gs_type), INTENT(IN) :: rhog
-         REAL(KIND=dp), INTENT(IN), OPTIONAL :: ehartree
-         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL :: rhog_aux
-         REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT), OPTIONAL :: h_stress
-         TYPE(pw_${kind}$_type), DIMENSION(3), INTENT(INOUT), OPTIONAL :: dvhartree
+         TYPE(pw_poisson_type), INTENT(IN)                  :: poisson_env
+         TYPE(pw_c1d_gs_type), INTENT(IN)                   :: rhog
+         REAL(KIND=dp), INTENT(IN), OPTIONAL                :: ehartree
+         TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: rhog_aux
+         REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT), &
+            OPTIONAL                                        :: h_stress
+         TYPE(pw_${kind}$_type), DIMENSION(3), &
+            INTENT(INOUT), OPTIONAL                         :: dvhartree
 
-         CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_poisson_set'
+         CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_poisson_set'
 
-         REAL(KIND=dp) :: ffa
-         INTEGER :: alpha, beta, n(3), handle, i
-         LOGICAL :: calculate_stress
-         TYPE(pw_c1d_gs_type) :: dvg(3), dvg_aux(3)
+         INTEGER                                            :: alpha, beta, handle, i
+         LOGICAL                                            :: calculate_stress
+         REAL(KIND=dp)                                      :: ffa
+         TYPE(pw_c1d_gs_type)                               :: dvg(3), dvg_aux(3)
          TYPE(pw_pool_type), POINTER                        :: pw_pool
+
+         calculate_stress = PRESENT(h_stress)
+         IF (calculate_stress .AND. poisson_env%used_grid == use_gs_grid) THEN
+            ! MT2D uses the strain derivative of its kernel, not the Maxwell stress.
+            calculate_stress = poisson_env%green_fft%method /= MT2D
+         END IF
+         IF (.NOT. (calculate_stress .OR. PRESENT(dvhartree))) RETURN
 
          CALL timeset(routineN, handle)
 
@@ -1242,30 +1459,24 @@ CONTAINS
 
          DO i = 1, 3
             CALL pw_pool%create_pw(dvg(i))
-            n = 0
-            n(i) = 1
-            CALL pw_copy(rhog, dvg(i))
-            CALL pw_derive(dvg(i), n)
-            IF (PRESENT(rhog_aux)) THEN
+            IF (calculate_stress .AND. PRESENT(rhog_aux)) THEN
                CALL pw_pool%create_pw(dvg_aux(i))
-               CALL pw_copy(rhog_aux, dvg_aux(i))
-               CALL pw_derive(dvg_aux(i), n)
             END IF
          END DO
+         CALL hartree_gradient_g(rhog, dvg)
+         IF (calculate_stress .AND. PRESENT(rhog_aux)) CALL hartree_gradient_g(rhog_aux, dvg_aux)
          ! save the derivatives
          IF (PRESENT(dvhartree)) THEN
             DO i = 1, 3
-               CALL pw_transfer(dvg(i), dvhartree(i))
+               #:if kind == "c1d_gs"
+                  CALL pw_copy(dvg(i), dvhartree(i))
+               #:else
+                  CALL pw_transfer(dvg(i), dvhartree(i))
+               #:endif
             END DO
          END IF
          ! Calculate the contribution to the stress tensor this is only the contribution from
          ! the Greens FUNCTION and the volume factor of the plane waves
-         calculate_stress = PRESENT(h_stress)
-         IF (calculate_stress .AND. poisson_env%used_grid == use_gs_grid) THEN
-            ! MT2D is contracted against the original density by the caller.
-            ! Its kernel derivative does not obey the Maxwell K**2 identity.
-            calculate_stress = poisson_env%green_fft%method /= MT2D
-         END IF
          IF (calculate_stress) THEN
             CPASSERT(PRESENT(ehartree))
             ffa = -1.0_dp/fourpi
@@ -1347,7 +1558,7 @@ CONTAINS
 
          DO i = 1, 3
             CALL pw_pool%give_back_pw(dvg(i))
-            IF (PRESENT(rhog_aux)) THEN
+            IF (calculate_stress .AND. PRESENT(rhog_aux)) THEN
                CALL pw_pool%give_back_pw(dvg_aux(i))
             END IF
          END DO
@@ -1387,11 +1598,11 @@ CONTAINS
          OPTIONAL                                        :: parameters
       TYPE(pw_pool_p_type), DIMENSION(:), OPTIONAL, &
          POINTER                                         :: pw_pools
-      INTEGER, INTENT(in), OPTIONAL                      :: use_level
+      INTEGER, INTENT(IN), OPTIONAL                      :: use_level
       TYPE(pw_grid_type), OPTIONAL, POINTER              :: mt_super_ref_pw_grid, dct_pw_grid
-      LOGICAL, INTENT(in), OPTIONAL                      :: force_rebuild
+      LOGICAL, INTENT(IN), OPTIONAL                      :: force_rebuild
 
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_poisson_set'
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'pw_poisson_set'
 
       INTEGER                                            :: handle, i
       LOGICAL                                            :: same
@@ -1473,13 +1684,16 @@ CONTAINS
    SUBROUTINE pw_func_u_convolution(poisson_env, func, convolution, u)
 
       TYPE(pw_poisson_type), POINTER                     :: poisson_env
-      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: func, u
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: func
       TYPE(pw_r3d_rs_type), INTENT(INOUT), OPTIONAL      :: convolution
-      CHARACTER(len=*), PARAMETER                        :: routineN = 'pw_func_u_convolution'
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: u
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'pw_func_u_convolution'
+
       INTEGER                                            :: handle
+      TYPE(pw_c1d_gs_type)                               :: funcg, ug
       TYPE(pw_grid_type), POINTER                        :: pw_grid
       TYPE(pw_pool_type), POINTER                        :: pw_pool
-      TYPE(pw_c1d_gs_type)                               :: funcg, ug
 
       CALL timeset(routineN, handle)
 
