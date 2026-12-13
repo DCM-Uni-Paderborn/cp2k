@@ -364,11 +364,11 @@ CONTAINS
                                "resolves MODEL SKALA from SKALA_CUDA_MODEL; HOST uses SKALA_MODEL.")
 
       CALL keyword_create(keyword, __LOCATION__, name="CONTEXT_RADIUS", &
-                          description="Physical radius of smooth periodic atomic contexts in native-grid Skala. "// &
+                          description="Set the physical radius of smooth periodic atomic contexts in native-grid Skala. "// &
                           "All contributing lattice images are retained within this radius, independent of "// &
                           "the primitive cell or supercell. Smooth context and neighbor windows include "// &
                           "their analytical force and stress derivatives. Applies to the periodic SMOOTH "// &
-                          "COMMON_GRID layout. Molecular quadratures are unchanged.", &
+                          "COMMON_GRID layout. Omitting this keyword retains the standard partition.", &
                           usage="CONTEXT_RADIUS 20.0", default_r_val=20.0_dp, unit_str="bohr")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)

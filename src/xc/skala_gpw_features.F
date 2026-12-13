@@ -18,6 +18,11 @@ MODULE skala_gpw_features
    USE particle_types,                  ONLY: particle_type
    USE pw_grid_types,                   ONLY: pw_grid_type
    USE pw_types,                        ONLY: pw_r3d_rs_type
+   USE qs_atom_grid_partition,          ONLY: periodic_context_adjoint,&
+                                              periodic_context_point_type,&
+                                              periodic_context_prepare,&
+                                              periodic_context_type,&
+                                              periodic_context_weights
    USE skala_env_types,                 ONLY: &
         atom_chunk_layout_cache_type, route_exchange_plan_type, skala_atom_ws_type, &
         skala_execution_target_type, skala_gapw_atom_cuda_tensor_cache_type, &
@@ -58,6 +63,7 @@ MODULE skala_gpw_features
    REAL(KIND=dp), PARAMETER, PRIVATE    :: smooth_partition_taper_end = &
                                            10.0_dp*smooth_partition_eps
 
+   PUBLIC :: skala_gpw_periodic_partition_response, skala_gpw_periodic_weight_derivative
    PUBLIC :: skala_gpw_atom_subchunk_count, skala_gpw_atom_subchunk_layout, &
              skala_gpw_state_type, skala_execution_target_type, &
              skala_gpw_layout_cache_type, skala_gpw_feature_type, skala_gpw_scratch_type, &
@@ -106,11 +112,12 @@ CONTAINS
 !> \param cuda_device selected Torch device (-1 for CPU, >=0 for CUDA)
 !> \param owned_dynamic upload routed dynamics into bundle-owned tensors (response directions only)
 !> \param skala_state ...
+!> \param context_radius Fixed radius in bohr for periodic contexts, or zero for the standard partition.
 ! **************************************************************************************************
    SUBROUTINE skala_gpw_feature_build(features, rho_set, rho_r, particle_set, cell, &
                                       requires_grad, weights, requires_coordinate_grad, &
                                       requires_stress_grad, use_atom_chunks, requires_weight_grad, &
-                                      compute_diagnostics, atom_partition, cuda_device, owned_dynamic, skala_state)
+                                      compute_diagnostics, atom_partition, cuda_device, owned_dynamic, skala_state, context_radius)
       TYPE(skala_gpw_feature_type), INTENT(INOUT)        :: features
       TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
       TYPE(pw_r3d_rs_type), DIMENSION(:), INTENT(IN)     :: rho_r
@@ -124,6 +131,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: cuda_device
       LOGICAL, INTENT(IN), OPTIONAL                      :: owned_dynamic
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      REAL(dp), INTENT(IN)                               :: context_radius
 
       INTEGER :: handle, i, ipt, ispin, j, k, local_row, my_atom_partition, &
          ndynamic_local_per_point, nflat, nflat_local, nspins, phase_handle, real_base, row
@@ -184,6 +192,7 @@ CONTAINS
 
       CALL timeset("skala_gpw_layout_cache", phase_handle)
       CALL ensure_layout_cache(pw_grid, particle_set, cell, weights, my_atom_partition, &
+                               context_radius=context_radius, &
                                needs_full_static_tensors=.NOT. my_use_atom_chunks, &
                                needs_local_static=my_use_atom_chunks .AND. &
                                (my_requires_coordinate_grad .OR. my_requires_stress_grad .OR. &
@@ -395,9 +404,10 @@ CONTAINS
 !> \param needs_local_static ...
 !> \param cuda_device ...
 !> \param skala_state ...
+!> \param context_radius Fixed radius in bohr for periodic contexts, or zero for the standard partition.
 ! **************************************************************************************************
    SUBROUTINE ensure_layout_cache(pw_grid, particle_set, cell, weights, atom_partition, &
-                                  needs_full_static_tensors, needs_local_static, cuda_device, skala_state)
+                                  needs_full_static_tensors, needs_local_static, cuda_device, skala_state, context_radius)
       TYPE(pw_grid_type), POINTER                        :: pw_grid
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(cell_type), POINTER                           :: cell
@@ -407,6 +417,7 @@ CONTAINS
                                                             needs_local_static
       INTEGER, INTENT(IN)                                :: cuda_device
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      REAL(dp), INTENT(IN)                               :: context_radius
 
       INTEGER                                            :: my_atom_partition, phase_handle
       LOGICAL                                            :: cache_matches
@@ -447,7 +458,7 @@ CONTAINS
          CALL timestop(phase_handle)
       END IF
 
-      IF (cache_matches) THEN
+      IF (cache_matches .AND. skala_state%layout%context_radius == context_radius) THEN
          IF (needs_full_static_tensors .AND. .NOT. skala_state%layout%static_tensors_active) THEN
             CALL timeset("skala_gpw_layout_tensors", phase_handle)
             CALL build_full_static_layout_tensors(skala_state%layout)
@@ -459,9 +470,11 @@ CONTAINS
       CALL timeset("skala_gpw_layout_rebuild", phase_handle)
       IF (PRESENT(weights)) THEN
          CALL rebuild_layout_cache(pw_grid, particle_set, cell, weights, my_atom_partition, &
-                                   needs_full_static_tensors, needs_local_static, cuda_device, skala_state=skala_state)
+                                   needs_full_static_tensors, needs_local_static, cuda_device, skala_state=skala_state, &
+                                   context_radius=context_radius)
       ELSE
          CALL rebuild_layout_cache(pw_grid, particle_set, cell, &
+                                   context_radius=context_radius, &
                                    atom_partition=my_atom_partition, &
                                    needs_full_static_tensors=needs_full_static_tensors, &
                                    needs_local_static=needs_local_static, &
@@ -571,7 +584,6 @@ CONTAINS
       END IF
       IF (skala_state%layout%cuda_device /= cuda_device) RETURN
       IF (skala_state%layout%atom_partition /= my_atom_partition) RETURN
-      IF (skala_state%layout%natom /= SIZE(particle_set)) RETURN
       IF (skala_state%layout%nproc /= pw_grid%para%group%num_pe) RETURN
       IF (ANY(skala_state%layout%bo /= pw_grid%bounds_local)) RETURN
       IF (ANY(skala_state%layout%bounds /= pw_grid%bounds)) RETURN
@@ -582,6 +594,7 @@ CONTAINS
                                                   skala_state%layout%comm_handle, cell%hmat, &
                                                   cell%perd, pw_grid%para%group%get_handle())) RETURN
       IF (.NOT. ALLOCATED(skala_state%layout%atom_coords)) RETURN
+      IF (SIZE(skala_state%layout%atom_coords, 2) /= SIZE(particle_set)) RETURN
 
       DO iatom = 1, SIZE(particle_set)
          IF (ANY(ABS(skala_state%layout%atom_coords(:, iatom) - particle_set(iatom)%r) > layout_tol)) RETURN
@@ -644,9 +657,10 @@ CONTAINS
 !> \param needs_local_static ...
 !> \param cuda_device ...
 !> \param skala_state ...
+!> \param context_radius Fixed radius in bohr for periodic contexts, or zero for the standard partition.
 ! **************************************************************************************************
    SUBROUTINE rebuild_layout_cache(pw_grid, particle_set, cell, weights, atom_partition, &
-                                   needs_full_static_tensors, needs_local_static, cuda_device, skala_state)
+                                   needs_full_static_tensors, needs_local_static, cuda_device, skala_state, context_radius)
       TYPE(pw_grid_type), POINTER                        :: pw_grid
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(cell_type), POINTER                           :: cell
@@ -656,11 +670,14 @@ CONTAINS
                                                             needs_local_static
       INTEGER, INTENT(IN)                                :: cuda_device
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      REAL(dp), INTENT(IN)                               :: context_radius
 
-      INTEGER :: chunk_row, dest, dest_base, dist_pos, feature_local, feature_slot, i, iatom, ipt, &
-         j, jatom, k, local_feature, local_row, max_grid_size, max_local_features, &
-         my_atom_partition, natom, nfeature_local, nflat, nflat_local, npoint, nproc, nx, ny, &
-         owner, pe, pe_index, phase_handle, row, source_global, source_local, static_base
+      INTEGER :: background, chunk_row, dest, dest_base, dist_pos, feature_local, feature_slot, i, &
+         iatom, image, image_offset, ipt, j, jatom, k, local_feature, local_row, max_grid_size, &
+         max_local_features, my_atom_partition, natom, nfeature_local, nflat, nflat_local, npoint, &
+         nproc, nx, ny, owner, pe, pe_index, phase_handle, physical_natom, row, source_global, &
+         source_local, static_base
+      INTEGER, ALLOCATABLE                               :: local_background(:), periodic_offsets(:)
       INTEGER, ALLOCATABLE, DIMENSION(:) :: atom_chunk_owner, atom_offset, atom_position, &
          chunk_atom_begin, chunk_atom_end, chunk_feature_counts, chunk_feature_displs, cursor, &
          dist_counts, dist_cursor, dist_displs, dist_recv_counts, dist_recv_displs, &
@@ -678,6 +695,8 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: atom_coords_pbc, partition_atom_coords, &
                                                             point_partition_weights
       REAL(KIND=dp), DIMENSION(3)                        :: grid_point
+      TYPE(periodic_context_point_type)                  :: context_point
+      TYPE(periodic_context_type)                        :: context
 
       CALL skala_response_reference_invalidate(skala_state)
       CALL release_layout_cache(skala_state%layout)
@@ -685,7 +704,8 @@ CONTAINS
 
       my_atom_partition = skala_gpw_atom_partition_hard
       IF (PRESENT(atom_partition)) my_atom_partition = atom_partition
-      natom = SIZE(particle_set)
+      physical_natom = SIZE(particle_set)
+      natom = physical_natom
       bo = pw_grid%bounds_local
       nflat_local = pw_grid%ngpts_local
       nproc = pw_grid%para%group%num_pe
@@ -732,7 +752,73 @@ CONTAINS
       CALL timeset("skala_gpw_layout_local", phase_handle)
       nx = bo(2, 1) - bo(1, 1) + 1
       ny = bo(2, 2) - bo(1, 2) + 1
-      IF (my_atom_partition == skala_gpw_atom_partition_hard) THEN
+      IF (context_radius > 0.0_dp) THEN
+         ALLOCATE (local_background(nflat_local), periodic_offsets(nflat_local + 1))
+         local_background = 0
+         CALL periodic_context_prepare(atom_coords_pbc, cell, context_radius, context)
+!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(3) &
+!$OMP SHARED(bo, context, local_background, local_feature_counts_tmp, nx, ny, pw_grid) &
+!$OMP PRIVATE(context_point, grid_point, i, j, k, local_row)
+         DO k = bo(1, 3), bo(2, 3)
+            DO j = bo(1, 2), bo(2, 2)
+               DO i = bo(1, 1), bo(2, 1)
+                  local_row = i - bo(1, 1) + 1 + nx*(j - bo(1, 2) + ny*(k - bo(1, 3)))
+                  grid_point = grid_coordinate(pw_grid, [i, j, k])
+                  CALL periodic_context_weights(context, grid_point, context_point)
+                  local_feature_counts_tmp(local_row) = COUNT(context_point%energy > 0.0_dp .OR. &
+                                                              context_point%internal > 0.0_dp)
+                  IF (context_point%energy(0) > 0.0_dp) local_background(local_row) = 1
+               END DO
+            END DO
+         END DO
+!$OMP END PARALLEL DO
+         background = MAX(0, MAXVAL(local_background))
+         CALL pw_grid%para%group%max(background)
+         natom = physical_natom + background
+         periodic_offsets(1) = 1
+         DO local_row = 1, nflat_local
+            periodic_offsets(local_row + 1) = periodic_offsets(local_row) + local_feature_counts_tmp(local_row)
+         END DO
+         max_local_features = periodic_offsets(nflat_local + 1) - 1
+         ALLOCATE (local_owner(max_local_features), local_static(nstatic_per_point*max_local_features))
+         IF (needs_full_static_tensors) ALLOCATE (local_source_points(max_local_features))
+         nfeature_local = max_local_features
+!$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(3) &
+!$OMP SHARED(bo, needs_full_static_tensors, context, local_feature_counts_tmp, local_owner, local_source_points, &
+!$OMP        local_static, nx, ny, periodic_offsets, physical_natom, pw_grid, weights) &
+!$OMP PRIVATE(atomic_base_weight, base_weight, context_point, grid_point, i, image, image_offset, j, k, &
+!$OMP         local_row, owner, static_base)
+         DO k = bo(1, 3), bo(2, 3)
+            DO j = bo(1, 2), bo(2, 2)
+               DO i = bo(1, 1), bo(2, 1)
+                  local_row = i - bo(1, 1) + 1 + nx*(j - bo(1, 2) + ny*(k - bo(1, 3)))
+                  grid_point = grid_coordinate(pw_grid, [i, j, k])
+                  CALL periodic_context_weights(context, grid_point, context_point)
+                  atomic_base_weight = pw_grid%dvol
+                  base_weight = pw_grid%dvol
+                  IF (PRESENT(weights)) THEN
+                     IF (ASSOCIATED(weights)) base_weight = base_weight*weights%array(i, j, k)
+                  END IF
+                  image_offset = periodic_offsets(local_row)
+                  DO image = 0, SIZE(context_point%energy) - 1
+                     IF (context_point%energy(image) == 0.0_dp .AND. context_point%internal(image) == 0.0_dp) CYCLE
+                     owner = context_point%atoms(image)
+                     IF (image == 0) owner = physical_natom + 1
+                     local_owner(image_offset) = owner
+                     IF (needs_full_static_tensors) local_source_points(image_offset) = local_row
+                     static_base = nstatic_per_point*(image_offset - 1)
+                     local_static(static_base + 1:static_base + 3) = context_point%positions(:, image)
+                     IF (image == 0) local_static(static_base + 1:static_base + 3) = grid_point
+                     local_static(static_base + 4) = base_weight*context_point%energy(image)
+                     local_static(static_base + 5) = atomic_base_weight*context_point%internal(image)
+                     image_offset = image_offset + 1
+                  END DO
+                  CPASSERT(image_offset == periodic_offsets(local_row + 1))
+               END DO
+            END DO
+         END DO
+!$OMP END PARALLEL DO
+      ELSE IF (my_atom_partition == skala_gpw_atom_partition_hard) THEN
          nfeature_local = nflat_local
 !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(3) &
 !$OMP SHARED(atom_coords_pbc, bo, skala_state, cell, local_feature_counts_tmp, local_owner, &
@@ -1014,7 +1100,7 @@ CONTAINS
       END IF
 
       ALLOCATE (skala_state%layout%coarse_0_atomic_coords(3, natom), &
-                skala_state%layout%atom_coords(3, natom))
+                skala_state%layout%atom_coords(3, physical_natom))
       IF (needs_full_static_tensors) THEN
          CALL allocate_empty_bound_shape(skala_state%layout%atomic_grid_size_bound_shape, max_grid_size)
          ALLOCATE (skala_state%layout%grid_coords(3, nflat), skala_state%layout%grid_weights(nflat), &
@@ -1024,7 +1110,8 @@ CONTAINS
          skala_state%layout%atomic_grid_weights = 0.0_dp
       END IF
 
-      DO iatom = 1, natom
+      skala_state%layout%coarse_0_atomic_coords = 0.0_dp
+      DO iatom = 1, physical_natom
          skala_state%layout%atom_coords(:, iatom) = particle_set(iatom)%r
          skala_state%layout%coarse_0_atomic_coords(:, iatom) = atom_coords_pbc(:, iatom)
       END DO
@@ -1133,6 +1220,7 @@ CONTAINS
          CALL timestop(phase_handle)
       END IF
 
+      skala_state%layout%context_radius = context_radius
       skala_state%layout%natom = natom
       skala_state%layout%nflat = nflat
       skala_state%layout%nflat_local = nflat_local
@@ -1318,6 +1406,7 @@ CONTAINS
       features%chunk_atom_begin = skala_state%layout%chunk_atom_begin
       features%chunk_feature_count = skala_state%layout%chunk_feature_count
       features%chunk_natom = skala_state%layout%chunk_natom
+      features%context_radius = skala_state%layout%context_radius
       features%atom_partition = skala_state%layout%atom_partition
       CALL ensure_i8_1d(features%atomic_grid_sizes, skala_state%layout%natom)
       features%atomic_grid_sizes(:) = skala_state%layout%atomic_grid_sizes
@@ -2114,6 +2203,7 @@ CONTAINS
       cache%nflat_local = 0
       cache%npoint = 0
       cache%nproc = 0
+      cache%context_radius = 0.0_dp
       cache%atom_partition = skala_gpw_atom_partition_hard
       cache%bo = 0
       cache%bounds = 0
@@ -2169,6 +2259,9 @@ CONTAINS
          END IF
          IF (features%owns_static_tensors .OR. features%owns_coordinate_tensor) THEN
             CALL torch_tensor_release(features%coarse_0_atomic_coords_t)
+         ELSE
+            ! Drop the borrowed handle before a force evaluation creates its own tensor.
+            features%coarse_0_atomic_coords_t = torch_tensor_type()
          END IF
          IF (features%owns_inputs) CALL torch_dict_release(features%inputs)
          features%inputs_active = .FALSE.
@@ -2223,6 +2316,7 @@ CONTAINS
       features%chunk_feature_count = 0
       features%nflat = 0
       features%nflat_local = 0
+      features%context_radius = 0.0_dp
       features%atom_partition = skala_gpw_atom_partition_hard
       features%uses_collapsed_rks_dynamic = .FALSE.
 
@@ -3491,5 +3585,137 @@ CONTAINS
       buf = 0.0_dp
 
    END SUBROUTINE ensure_real_3d
+
+! **************************************************************************************************
+!> \brief Geometry transpose of periodic energy and internal integration fractions.
+!>        The existing weight virial supplies the volume response separately. Point motion,
+!>        physical atom motion and explicit lattice-image response are included here.
+!> \param features Original periodic feature layout and point-row incidence.
+!> \param particle_set Physical base atoms at the evaluated geometry.
+!> \param cell Physical cell used by the layout.
+!> \param pw_grid Owned regular grid.
+!> \param energy_grad Model derivative with respect to each energy weight.
+!> \param internal_grad Model derivative with respect to each internal weight.
+!> \param atom_gradient New local Cartesian derivative for each physical atom.
+!> \param strain_gradient New local affine-strain derivative of dimensionless fractions.
+! **************************************************************************************************
+   SUBROUTINE skala_gpw_periodic_partition_response(features, particle_set, cell, pw_grid, &
+                                                    energy_grad, internal_grad, atom_gradient, strain_gradient)
+      TYPE(skala_gpw_feature_type), INTENT(IN)           :: features
+      TYPE(particle_type), POINTER                       :: particle_set(:)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(pw_grid_type), POINTER                        :: pw_grid
+      REAL(dp), INTENT(IN)                               :: energy_grad(:), internal_grad(:)
+      REAL(dp), INTENT(OUT)                              :: atom_gradient(:, :), &
+                                                            strain_gradient(3, 3)
+
+      INTEGER                                            :: atom, feature_pos, i, image, j, k, &
+                                                            local_row, row
+      REAL(dp)                                           :: base_weight, cell_bar(3, 3), point(3), &
+                                                            point_bar(3)
+      REAL(dp), ALLOCATABLE                              :: atom_bar(:, :), energy_bar(:), &
+                                                            internal_bar(:), positions(:, :)
+      TYPE(periodic_context_point_type), ALLOCATABLE     :: values
+      TYPE(periodic_context_type)                        :: context
+
+      CPASSERT(features%context_radius > 0.0_dp)
+      CPASSERT(ALL(SHAPE(atom_gradient) == [3, SIZE(particle_set)]))
+      ALLOCATE (values, positions(3, SIZE(particle_set)), atom_bar(3, SIZE(particle_set)))
+      DO atom = 1, SIZE(particle_set)
+         positions(:, atom) = pbc(particle_set(atom)%r, cell, positive_range=.TRUE.)
+      END DO
+      CALL periodic_context_prepare(positions, cell, features%context_radius, context)
+      atom_gradient = 0.0_dp
+      strain_gradient = 0.0_dp
+      local_row = 0
+      DO k = pw_grid%bounds_local(1, 3), pw_grid%bounds_local(2, 3)
+         DO j = pw_grid%bounds_local(1, 2), pw_grid%bounds_local(2, 2)
+            DO i = pw_grid%bounds_local(1, 1), pw_grid%bounds_local(2, 1)
+               local_row = local_row + 1
+               point = grid_coordinate(pw_grid, [i, j, k])
+               CALL periodic_context_weights(context, point, values)
+               ALLOCATE (energy_bar(0:SIZE(values%energy) - 1), internal_bar(0:SIZE(values%energy) - 1))
+               energy_bar = 0.0_dp
+               internal_bar = 0.0_dp
+               base_weight = SUM(features%grid_weights(features%local_feature_rows( &
+                                                       features%local_feature_offsets(local_row): &
+                                                       features%local_feature_offsets(local_row + 1) - 1)))
+               feature_pos = features%local_feature_offsets(local_row)
+               DO image = 0, SIZE(values%energy) - 1
+                  IF (values%energy(image) == 0.0_dp .AND. values%internal(image) == 0.0_dp) CYCLE
+                  row = features%local_feature_rows(feature_pos)
+                  energy_bar(image) = base_weight*energy_grad(row)
+                  internal_bar(image) = pw_grid%dvol*internal_grad(row)
+                  feature_pos = feature_pos + 1
+               END DO
+               CPASSERT(feature_pos == features%local_feature_offsets(local_row + 1))
+               CALL periodic_context_adjoint(context, values, energy_bar, internal_bar, &
+                                             point_bar, atom_bar, cell_bar)
+               atom_gradient = atom_gradient + atom_bar
+               strain_gradient = strain_gradient + MATMUL(cell_bar, TRANSPOSE(cell%hmat)) + &
+                                 MATMUL(atom_bar, TRANSPOSE(positions)) + &
+                                 SPREAD(point_bar, 2, 3)*SPREAD(point, 1, 3)
+               DEALLOCATE (energy_bar, internal_bar)
+            END DO
+         END DO
+      END DO
+      CPASSERT(local_row == features%nflat_local)
+   END SUBROUTINE skala_gpw_periodic_partition_response
+
+! **************************************************************************************************
+!> \brief Derivative of the energy with respect to an external regular-grid weight multiplier.
+!>        Internal context measures are independent of this multiplier.
+!> \param layout Original periodic feature layout and point-row incidence.
+!> \param particle_set Physical base atoms.
+!> \param cell Evaluated physical cell.
+!> \param pw_grid Owned regular grid.
+!> \param energy_grad Model derivative with respect to each energy weight.
+!> \param derivative Coalesced derivative density on the original owned grid.
+!> \param local_rows Use the routed local row order for atom chunks.
+! **************************************************************************************************
+   SUBROUTINE skala_gpw_periodic_weight_derivative(layout, particle_set, cell, pw_grid, energy_grad, derivative, local_rows)
+      TYPE(skala_gpw_layout_cache_type), INTENT(IN)      :: layout
+      TYPE(particle_type), POINTER                       :: particle_set(:)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(pw_grid_type), POINTER                        :: pw_grid
+      REAL(dp), INTENT(IN)                               :: energy_grad(:)
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: derivative
+      LOGICAL, INTENT(IN)                                :: local_rows
+
+      INTEGER                                            :: atom, feature_pos, i, image, j, k, &
+                                                            local_row, row
+      REAL(dp)                                           :: point(3), value
+      REAL(dp), ALLOCATABLE                              :: positions(:, :)
+      TYPE(periodic_context_point_type), ALLOCATABLE     :: values
+      TYPE(periodic_context_type)                        :: context
+
+      CPASSERT(layout%context_radius > 0.0_dp)
+      ALLOCATE (values, positions(3, SIZE(particle_set)))
+      DO atom = 1, SIZE(particle_set)
+         positions(:, atom) = pbc(particle_set(atom)%r, cell, positive_range=.TRUE.)
+      END DO
+      CALL periodic_context_prepare(positions, cell, layout%context_radius, context)
+      local_row = 0
+      DO k = pw_grid%bounds_local(1, 3), pw_grid%bounds_local(2, 3)
+         DO j = pw_grid%bounds_local(1, 2), pw_grid%bounds_local(2, 2)
+            DO i = pw_grid%bounds_local(1, 1), pw_grid%bounds_local(2, 1)
+               local_row = local_row + 1
+               point = grid_coordinate(pw_grid, [i, j, k])
+               CALL periodic_context_weights(context, point, values)
+               feature_pos = layout%local_feature_offsets(local_row)
+               value = 0.0_dp
+               DO image = 0, SIZE(values%energy) - 1
+                  IF (values%energy(image) == 0.0_dp .AND. values%internal(image) == 0.0_dp) CYCLE
+                  row = MERGE(feature_pos, layout%local_feature_rows(feature_pos), local_rows)
+                  value = value + values%energy(image)*energy_grad(row)
+                  feature_pos = feature_pos + 1
+               END DO
+               CPASSERT(feature_pos == layout%local_feature_offsets(local_row + 1))
+               derivative%array(i, j, k) = value
+            END DO
+         END DO
+      END DO
+      CPASSERT(local_row == layout%nflat_local)
+   END SUBROUTINE skala_gpw_periodic_weight_derivative
 
 END MODULE skala_gpw_features

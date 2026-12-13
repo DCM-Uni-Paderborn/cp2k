@@ -40,6 +40,7 @@ MODULE skala_env_types
    END TYPE skala_execution_target_type
 
    TYPE :: skala_gpw_layout_cache_type
+      REAL(dp)                                           :: context_radius = 0.0_dp
       INTEGER                                            :: chunk_atom_begin = 1, chunk_atom_end = 0, &
                                                             chunk_feature_begin = 1, &
                                                             chunk_feature_count = 0, chunk_natom = 0, &
@@ -119,6 +120,7 @@ MODULE skala_env_types
    END TYPE skala_gpw_layout_cache_type
 
    TYPE :: skala_gpw_feature_type
+      REAL(dp)                                           :: context_radius = 0.0_dp
       INTEGER                                            :: chunk_atom_begin = 1, &
                                                             chunk_feature_count = 0, chunk_natom = 0, &
                                                             nflat = 0, nflat_local = 0, &

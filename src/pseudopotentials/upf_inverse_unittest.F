@@ -203,9 +203,9 @@ CONTAINS
       TYPE(cell_type), POINTER                           :: cell
       TYPE(grid_atom_type), POINTER                      :: grid
       TYPE(qs_upf_inverse_atom_grid_ref_type)            :: refs(1)
-      TYPE(qs_upf_inverse_atom_grid_type)                :: state
+      TYPE(qs_upf_inverse_atom_grid_type), ALLOCATABLE   :: state
 
-      ALLOCATE (cell, grid)
+      ALLOCATE (cell, grid, state)
       grid%nr = 1
       grid%ng_sphere = 1
       ALLOCATE (grid%rad(1), grid%weight(1, 1), grid%sin_pol(1), grid%cos_pol(1), grid%sin_azi(1), grid%cos_azi(1))
@@ -285,9 +285,9 @@ CONTAINS
       TYPE(cell_type), POINTER                           :: cell
       TYPE(grid_atom_type), POINTER                      :: grid
       TYPE(qs_upf_inverse_atom_grid_ref_type)            :: refs(1)
-      TYPE(qs_upf_inverse_atom_grid_type)                :: state
+      TYPE(qs_upf_inverse_atom_grid_type), ALLOCATABLE   :: state
 
-      ALLOCATE (cell, grid)
+      ALLOCATE (cell, grid, state)
       cell%perd = 1
       dh = 0.0_dp
       dh(2, 2) = 0.4_dp

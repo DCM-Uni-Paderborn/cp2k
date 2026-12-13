@@ -50,6 +50,7 @@ MODULE skala_gpw_functional
         skala_gpw_atom_subchunk_count, skala_gpw_atom_subchunk_layout, skala_gpw_feature_build, &
         skala_gpw_feature_build_atom_subchunk_bounds, skala_gpw_feature_copy_routing, &
         skala_gpw_feature_release, skala_gpw_feature_type, skala_gpw_features_release_cache, &
+        skala_gpw_periodic_partition_response, skala_gpw_periodic_weight_derivative, &
         skala_gpw_state_type, skala_model_context_type, skala_response_reference_invalidate, &
         skala_response_reference_invalidate_subchunks, skala_weight_grad_cache_type, &
         smooth_partition_atomic_weight_scale_derivative, smooth_partition_derivative_action, &
@@ -178,6 +179,35 @@ CONTAINS
       IF (PRESENT(atom_partition)) atom_partition = partition
 
    END SUBROUTINE read_skala_native_controls
+
+! **************************************************************************************************
+!> \brief Select a fixed physical support when requested for periodic smooth Skala grids.
+!> \param xc_section Exchange-correlation settings.
+!> \param cell Physical cell.
+!> \param partition Native grid atom partition.
+!> \return Support radius in bohr, or zero to use the standard partition.
+! **************************************************************************************************
+   FUNCTION periodic_context_radius(xc_section, cell, partition) RESULT(radius)
+      TYPE(section_vals_type), POINTER                   :: xc_section
+      TYPE(cell_type), POINTER                           :: cell
+      INTEGER, INTENT(IN)                                :: partition
+      REAL(dp)                                           :: radius
+
+      LOGICAL                                            :: requested
+      TYPE(section_vals_type), POINTER                   :: native
+
+      radius = 0.0_dp
+      IF (partition /= skala_gpw_atom_partition_smooth .OR. ALL(cell%perd == 0)) RETURN
+      native => get_skala_native_section(xc_section)
+      IF (.NOT. ASSOCIATED(native)) RETURN
+      CALL section_vals_val_get(native, "CONTEXT_RADIUS", explicit=requested)
+      IF (.NOT. requested) RETURN
+      radius = section_get_rval(native, "CONTEXT_RADIUS")
+      IF (.NOT. (radius > 0.0_dp .AND. radius < SQRT(HUGE(radius)))) THEN
+         CALL cp_abort(__LOCATION__, "SKALA_NATIVE%CONTEXT_RADIUS must be finite and positive.")
+      END IF
+   END FUNCTION periodic_context_radius
+
 ! **************************************************************************************************
 !> \brief Return the pseudopotential GAPW representation selected for an active model.
 !> \param xc_section ...
@@ -532,6 +562,7 @@ CONTAINS
       CALL section_vals_val_get(native_section, "DIAGNOSTICS", l_val=native_grid_diagnostics)
       features => skala_state%features
       CALL skala_gpw_feature_build(features, rho_set, rho_r, particle_set, cell, &
+                                   context_radius=periodic_context_radius(xc_section, cell, native_grid_atom_partition), &
                                    requires_grad=(.NOT. my_just_energy), weights=weights, &
                                    requires_coordinate_grad=(needs_atom_force .OR. compute_virial), &
                                    requires_stress_grad=compute_virial, &
@@ -904,7 +935,8 @@ CONTAINS
       NULLIFY (grid_weight_grad)
 
       cache_hit = .FALSE.
-      IF (skala_state%layout%active .AND. skala_state%weight_grad%valid) THEN
+      IF (skala_state%layout%active .AND. skala_state%weight_grad%valid .AND. &
+          skala_state%layout%context_radius == periodic_context_radius(xc_section, cell, native_grid_atom_partition)) THEN
          cache_hit = weight_grad_cache_matches(rho_r(1)%pw_grid%para%group, particle_set, cell, &
                                                rho_r, tau, nspins, native_grid_atom_chunks, &
                                                native_grid_atom_partition, weights, skala_state=skala_state)
@@ -921,6 +953,7 @@ CONTAINS
                                 xc_deriv_method_id, xc_rho_smooth_id, pw_pool)
 
          CALL skala_gpw_feature_build(features, rho_set, rho_r, particle_set, cell, &
+                                      context_radius=periodic_context_radius(xc_section, cell, native_grid_atom_partition), &
                                       requires_grad=.FALSE., weights=weights, &
                                       requires_coordinate_grad=.FALSE., &
                                       requires_stress_grad=.FALSE., &
@@ -988,46 +1021,56 @@ CONTAINS
          have_weight_grad_t = .TRUE.
       END IF
 
-      natom = SIZE(particle_set)
-      ALLOCATE (atom_coords_pbc(3, natom), included(natom), partition_weights(natom))
-      DO iatom = 1, natom
-         atom_coords_pbc(:, iatom) = pbc(particle_set(iatom)%r, cell, positive_range=.TRUE.)
-      END DO
+      IF (skala_state%layout%context_radius > 0.0_dp) THEN
+         IF (native_grid_atom_chunks) THEN
+            CALL skala_gpw_periodic_weight_derivative(skala_state%layout, particle_set, cell, rho_r(1)%pw_grid, &
+                                                      local_weight_grad, weight_deriv_r, .TRUE.)
+         ELSE
+            CALL skala_gpw_periodic_weight_derivative(skala_state%layout, particle_set, cell, rho_r(1)%pw_grid, &
+                                                      grid_weight_grad, weight_deriv_r, .FALSE.)
+         END IF
+      ELSE
+         natom = SIZE(particle_set)
+         ALLOCATE (atom_coords_pbc(3, natom), included(natom), partition_weights(natom))
+         DO iatom = 1, natom
+            atom_coords_pbc(:, iatom) = pbc(particle_set(iatom)%r, cell, positive_range=.TRUE.)
+         END DO
 
-      bo = rho_r(1)%pw_grid%bounds_local
-      local_row = 0
-      DO k = bo(1, 3), bo(2, 3)
-         DO j = bo(1, 2), bo(2, 2)
-            DO i = bo(1, 1), bo(2, 1)
-               local_row = local_row + 1
-               feature_begin = skala_state%layout%local_feature_offsets(local_row)
-               feature_end = skala_state%layout%local_feature_offsets(local_row + 1) - 1
-               local_derivative = 0.0_dp
-               grid_point = grid_coordinate(rho_r(1)%pw_grid, [i, j, k])
-               CALL smooth_partition_weights(grid_point, atom_coords_pbc, cell, &
-                                             partition_weights, included)
-               CPASSERT(feature_end - feature_begin + 1 == COUNT(included))
-               feature_pos = feature_begin
-               DO iatom = 1, natom
-                  IF (.NOT. included(iatom)) CYCLE
-                  IF (native_grid_atom_chunks) THEN
-                     local_derivative = local_derivative + &
-                                        partition_weights(iatom)*local_weight_grad(feature_pos)
-                  ELSE
-                     row = skala_state%layout%local_feature_rows(feature_pos)
-                     local_derivative = local_derivative + &
-                                        partition_weights(iatom)*grid_weight_grad(row)
-                  END IF
-                  feature_pos = feature_pos + 1
+         bo = rho_r(1)%pw_grid%bounds_local
+         local_row = 0
+         DO k = bo(1, 3), bo(2, 3)
+            DO j = bo(1, 2), bo(2, 2)
+               DO i = bo(1, 1), bo(2, 1)
+                  local_row = local_row + 1
+                  feature_begin = skala_state%layout%local_feature_offsets(local_row)
+                  feature_end = skala_state%layout%local_feature_offsets(local_row + 1) - 1
+                  local_derivative = 0.0_dp
+                  grid_point = grid_coordinate(rho_r(1)%pw_grid, [i, j, k])
+                  CALL smooth_partition_weights(grid_point, atom_coords_pbc, cell, &
+                                                partition_weights, included)
+                  CPASSERT(feature_end - feature_begin + 1 == COUNT(included))
+                  feature_pos = feature_begin
+                  DO iatom = 1, natom
+                     IF (.NOT. included(iatom)) CYCLE
+                     IF (native_grid_atom_chunks) THEN
+                        local_derivative = local_derivative + &
+                                           partition_weights(iatom)*local_weight_grad(feature_pos)
+                     ELSE
+                        row = skala_state%layout%local_feature_rows(feature_pos)
+                        local_derivative = local_derivative + &
+                                           partition_weights(iatom)*grid_weight_grad(row)
+                     END IF
+                     feature_pos = feature_pos + 1
+                  END DO
+                  CPASSERT(feature_pos == feature_end + 1)
+                  weight_deriv_r%array(i, j, k) = local_derivative
                END DO
-               CPASSERT(feature_pos == feature_end + 1)
-               weight_deriv_r%array(i, j, k) = local_derivative
             END DO
          END DO
-      END DO
-      CPASSERT(local_row == skala_state%layout%nflat_local)
+         CPASSERT(local_row == skala_state%layout%nflat_local)
 
-      DEALLOCATE (atom_coords_pbc, included, partition_weights)
+         DEALLOCATE (atom_coords_pbc, included, partition_weights)
+      END IF
       IF (have_weight_grad_t) CALL torch_tensor_release(grid_weight_grad_t)
       IF (have_exc_tensor) CALL torch_tensor_release(exc_tensor)
       IF (ALLOCATED(local_weight_grad)) DEALLOCATE (local_weight_grad)
@@ -2122,8 +2165,9 @@ CONTAINS
 
       IF (root_rank) THEN
          CPASSERT(SIZE(atom_force, 1) == SIZE(atom_coord_grad_in, 1))
-         CPASSERT(SIZE(atom_force, 2) == SIZE(atom_coord_grad_in, 2))
-         atom_force(:, :) = atom_force(:, :) + atom_coord_grad_in(:, :)
+         ! A periodic context may append a background row with no physical nucleus.
+         CPASSERT(SIZE(atom_force, 2) <= SIZE(atom_coord_grad_in, 2))
+         atom_force(:, :) = atom_force(:, :) + atom_coord_grad_in(:, 1:SIZE(atom_force, 2))
       END IF
 
    END SUBROUTINE add_explicit_coordinate_force
@@ -2159,6 +2203,8 @@ CONTAINS
       INTEGER, DIMENSION(2, 3)                           :: bo
       LOGICAL                                            :: do_force, do_virial
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: included
+      REAL(dp)                                           :: periodic_strain(3, 3)
+      REAL(dp), ALLOCATABLE                              :: periodic_atoms(:, :)
       REAL(KIND=dp)                                      :: grid_base_weight
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: distances, weight_grad, weights
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: atom_coords_pbc, partition_atom_coords
@@ -2176,6 +2222,14 @@ CONTAINS
       IF (do_force) THEN
          CPASSERT(SIZE(atom_force, 1) == 3)
          CPASSERT(SIZE(atom_force, 2) == natom)
+      END IF
+      IF (features%context_radius > 0.0_dp) THEN
+         ALLOCATE (periodic_atoms(3, natom))
+         CALL skala_gpw_periodic_partition_response(features, particle_set, cell, rho_r(1)%pw_grid, &
+                                                    grid_weight_grad, atomic_grid_weight_grad, periodic_atoms, periodic_strain)
+         IF (do_force) atom_force = atom_force + periodic_atoms
+         IF (do_virial) virial_xc = virial_xc + periodic_strain
+         RETURN
       END IF
       ALLOCATE (atom_coords_pbc(3, natom), included(natom), weights(natom), weight_grad(natom), &
                 distances(natom), partition_atom_coords(3, natom))
@@ -3220,6 +3274,7 @@ CONTAINS
 
       CALL skala_gpw_fxc_prep(rho1_set, rho1_r, tau1_r, xc_section, pw_pool)
       CALL skala_gpw_feature_build(direction, rho1_set, rho1_r, particle_set, cell, &
+                                   context_radius=periodic_context_radius(xc_section, cell, partition), &
                                    requires_grad=.FALSE., weights=weights, atom_partition=partition, &
                                    use_atom_chunks=.TRUE., cuda_device=selected_device, &
                                    owned_dynamic=.TRUE., skala_state=skala_state)
@@ -3236,6 +3291,7 @@ CONTAINS
          CALL attach_cached_reference(skala_state, reference)
       ELSE
          CALL skala_gpw_feature_build(reference, rho0_set, rho1_r, particle_set, cell, &
+                                      context_radius=periodic_context_radius(xc_section, cell, partition), &
                                       requires_grad=.TRUE., weights=weights, atom_partition=partition, &
                                       use_atom_chunks=.TRUE., cuda_device=selected_device, skala_state=skala_state)
          IF (.NOT. use_cuda) CALL cache_response_reference(skala_state, reference, &
