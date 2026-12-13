@@ -398,16 +398,28 @@ def main() -> None:
 
 # ======================================================================================
 def regtest(profile: str, version: str, testopts: str = "") -> str:
-    return install_cp2k(profile=profile, version=version) + rf"""
+    # Use keepalive mode for GPU tests.
+    if "_cuda_" in profile or "_hip_" in profile:
+        testopts = f"--keepalive --timeout=400 --ompthreads=1 {testopts}"
+    # Flag slow tests in debug runs.
+    if profile == "toolchain" and version.endswith("dbg"):
+        testopts = f"--flagslow {testopts}"
+    return (
+        install_cp2k(
+            profile=profile, version=version, install=True, testopts=testopts.strip()
+        )
+        + rf"""
 # Run regression tests.
-ARG TESTOPTS="{testopts}"
+# The TESTOPTS are passed in addition to the test options of the run_tests script.
+# COSMA_DIM_THRESHOLD=0 improves the code coverage of COSMA.
+ARG TESTOPTS=""
 COPY ./tests ./tests
-COPY ./tools/docker/scripts/test_regtest.sh ./
-RUN /bin/bash -o pipefail -c " \
-    TESTOPTS='${{TESTOPTS}}' \
-    ./test_regtest.sh {profile} {version} |& tee report.log && \
-    rm -rf regtesting"
-""" + print_cached_report()
+RUN COSMA_DIM_THRESHOLD=0 /opt/cp2k/install/bin/launch run_tests ${{TESTOPTS}} 2>&1 | tee report.log; \
+    grep -q '^Status:' report.log || printf "\nSummary: Regression test run failed\nStatus: FAILED\n" | tee -a report.log; \
+    rm -rf /opt/cp2k/install/regtesting
+"""
+        + print_cached_report()
+    )
 
 
 # ======================================================================================
@@ -421,14 +433,14 @@ RUN ./test_build.sh "{profile}" "{version}" 2>&1 | tee report.log
 
 # ======================================================================================
 def performance(profile: str) -> str:
-    return install_cp2k(profile=profile, version="psmp") + rf"""
+    benchmark_profile = "cuda" if "_cuda_" in profile else "openmp"
+    return install_cp2k(profile=profile, version="psmp", install=True) + rf"""
 # Run performance test for {profile}.
 COPY ./benchmarks ./benchmarks
 COPY ./tools/regtesting ./tools/regtesting
-COPY ./tools/docker/scripts/test_performance.sh  \
-     ./tools/docker/scripts/plot_performance.py  \
-     ./
-RUN ./test_performance.sh "{profile}" 2>&1 | tee report.log
+COPY ./tools/docker/scripts/plot_performance.py ./tools/docker/scripts/
+RUN /opt/cp2k/install/bin/launch run_benchmarks {benchmark_profile} 2>&1 | tee report.log; \
+    grep -q '^Status:' report.log || printf "\nSummary: Performance test run failed\nStatus: FAILED\n" | tee -a report.log
 """ + print_cached_report()
 
 
@@ -570,8 +582,25 @@ ENTRYPOINT []
 
 
 # ======================================================================================
-def install_cp2k(profile: str, version: str, revision: bool = False) -> str:
+def install_cp2k(
+    profile: str,
+    version: str,
+    revision: bool = False,
+    install: bool = False,
+    testopts: str = "",
+) -> str:
     preset, cmake_args, extra_flags = cmake_options(profile, version)
+    # The installation provides the scripts launch and run_tests in /opt/cp2k/install/bin.
+    if install:
+        install_flags = "    --install_prefix /opt/cp2k/install \\\n"
+        if testopts:
+            install_flags += f"    --test_opts '{testopts}' \\\n"
+        no_install_flag = ""
+        lsan_copy = "COPY ./tools/spack/lsan.supp ./tools/spack/\n"
+    else:
+        install_flags = "    --install_prefix /opt/cp2k \\\n"
+        no_install_flag = "--no_install "
+        lsan_copy = ""
     output = ""
     if revision:
         output += "\n"
@@ -594,10 +623,9 @@ COPY ./CMakePresets.json .
 
 # Compile CP2K.
 COPY ./tools/make_cp2k/common.sh ./tools/make_cp2k/build_cp2k.sh ./tools/make_cp2k/
-RUN ./tools/make_cp2k/build_cp2k.sh \
+{lsan_copy}RUN ./tools/make_cp2k/build_cp2k.sh \
     --setup /opt/cp2k-toolchain/install/setup \
-{preset_flag}    --install_prefix /opt/cp2k \
-    --no_install --ci_report --fail_on_warnings{extra_flags} \
+{preset_flag}{install_flags}    {no_install_flag}--ci_report --fail_on_warnings{extra_flags} \
     --cmake_args ' \
 {cmake_lines}'
 """
@@ -1091,7 +1119,9 @@ COPY ./tools/spack ./tools/spack
 COPY ./tools/docker ./tools/docker
 COPY ./make_cp2k.sh .
 COPY ./tools/make_cp2k ./tools/make_cp2k
-RUN ./make_cp2k.sh -bd_only -cv {version} -gpu {gpu_model} {gcc_version_flag} -j${{NUM_PROCS}} -mpi {mpi_mode} -np ${{NUM_PACKAGES}} {use_externals} {feature_flags}
+# Keep downloaded source archives out of the dependency layer.
+RUN ./make_cp2k.sh -bd_only -cv {version} -gpu {gpu_model} {gcc_version_flag} -j${{NUM_PROCS}} -mpi {mpi_mode} -np ${{NUM_PACKAGES}} {use_externals} {feature_flags} \
+    && ./spack/spack/bin/spack clean --downloads
 
 ###### Stage 2: Build CP2K ######
 
@@ -1146,6 +1176,7 @@ COPY ./benchmarks/QS_reference ./benchmarks/QS_reference
 COPY ./benchmarks/QS_kp ./benchmarks/QS_kp
 COPY ./benchmarks/QS_single_node ./benchmarks/QS_single_node
 COPY ./benchmarks/QMMM/MQAE ./benchmarks/QMMM/MQAE
+COPY ./tools/regtesting ./tools/regtesting
 RUN mkdir -p ./tools/docker/scripts
 COPY ./tools/docker/scripts/plot_performance.py ./tools/docker/scripts/
 

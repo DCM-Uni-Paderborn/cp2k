@@ -13,7 +13,8 @@ MODULE qs_vxc_atom
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind
    USE basis_set_types,                 ONLY: gto_basis_set_type
-   USE cell_types,                      ONLY: cell_type
+   USE cell_types,                      ONLY: atom_grid_image_bounds,&
+                                              cell_type
    USE cp_array_utils,                  ONLY: cp_3d_r_cp_type
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit
@@ -49,7 +50,8 @@ MODULE qs_vxc_atom
    USE pw_grid_types,                   ONLY: PW_MODE_LOCAL,&
                                               pw_grid_type
    USE pw_grids,                        ONLY: pw_grid_map_global_point
-   USE pw_methods,                      ONLY: pw_axpy
+   USE pw_methods,                      ONLY: pw_axpy,&
+                                              pw_copy
    USE pw_pool_types,                   ONLY: pw_pool_type
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r3d_rs_type
@@ -68,6 +70,7 @@ MODULE qs_vxc_atom
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               has_nlcc,&
                                               qs_kind_type
+   USE qs_ks_types,                     ONLY: get_ks_env
    USE qs_linres_types,                 ONLY: nablavks_atom_type
    USE qs_native_grid_cache,            ONLY: fetch_native_grid_stencil,&
                                               native_grid_interp_npts,&
@@ -76,20 +79,24 @@ MODULE qs_vxc_atom
                                               native_grid_interpolation_stencil_type,&
                                               prepare_native_grid_cache,&
                                               store_native_grid_stencil
+   USE qs_native_grid_interpolation,    ONLY: native_grid_lagrange_weights
    USE qs_rho_atom_methods,             ONLY: replicate_rho_atom_radial
    USE qs_rho_atom_types,               ONLY: get_rho_atom,&
                                               rho_atom_coeff,&
                                               rho_atom_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
+   USE qs_upf_inverse_core,             ONLY: qs_upf_core_kinetic_add
    USE qs_vxc_atom_utils,               ONLY: &
         calc_rho_angular, calc_rho_nlcc, calc_tau_atom, calc_weight_function, &
         create_tau_basis_cache, damping_of_grid_point_close_to_atom, dgaVtaudgb, &
         evaluate_nlcc_primitive_fields, gaVxcgb_GC, gaVxcgb_noGC, gapw_atom_grid_support_radius, &
-        release_tau_basis_cache, tau_basis_cache_type
+        nc_core_tau_atom, release_tau_basis_cache, tau_basis_cache_type
    USE skala_gpw_features,              ONLY: build_periodic_atom_image_layout,&
                                               periodic_atom_image_partition_from_layout,&
-                                              skala_periodic_partition_type
+                                              skala_partition_workspace_type,&
+                                              skala_periodic_partition_type,&
+                                              skala_periodic_window_radius
    USE skala_gpw_functional,            ONLY: build_vxc_from_feature_grads,&
                                               native_skala_gapw_density_partition,&
                                               skala_gapw_atom_composite_energy,&
@@ -100,8 +107,8 @@ MODULE qs_vxc_atom
                                               skala_gapw_density_partition_soft_only
    USE skala_model_selection,           ONLY: get_gauxc_section,&
                                               get_skala_native_section,&
-                                              xc_section_uses_gauxc_model,&
-                                              xc_section_uses_native_skala_grid
+                                              xc_section_uses_native_skala_grid,&
+                                              xc_section_uses_skala_model
    USE spherical_harmonics,             ONLY: y_lm
    USE util,                            ONLY: get_limit
    USE virial_types,                    ONLY: virial_type
@@ -146,7 +153,6 @@ MODULE qs_vxc_atom
              calculate_vxc_atom_epr, &
              gapw_cdft_one_center, &
              add_gapw_atom_grid_interpolation_adjoint, &
-             atom_grid_image_bounds, &
              interpolate_gapw_atom_grid_fields
 
 ! **************************************************************************************************
@@ -328,16 +334,16 @@ CONTAINS
          rks_value_slots(3) = [3, 4, 5]
 
       INTEGER :: adjoint_handle, adjoint_nchannels, adjoint_nn, adjoint_off, &
-         atom_composite_components, bo(2), chunk_end_row, chunk_start_row, &
-         composite_image_periodicity(3), composite_local_atom, composite_local_natom, &
-         composite_nflat, composite_partition_target_image, composite_row, force_handle, &
-         gapw_density_partition, gapw_representation, gather_handle, handle, ia, iat, iatom, &
-         ichunk, icomponent, idir, ikind, image_i1, image_i2, image_i3, image_lower(3), &
-         image_shell(3), image_shift(3), image_upper(3), inode_x, inode_y, inode_z, interp_handle, &
-         ir, ispin, itask, iw, jdir
-      INTEGER :: local_partition_target_image, myfun, na, natom, nchunks_per_atom, ngl, nr, &
-         nrows_chunk, nspins, ntasks, nthread, num_pe, on, owner_rank, pos, row, source_atom, &
-         target_atom, thread_id, xc_deriv_method_id, xc_rho_smooth_id, zatom
+         atom_composite_components, bo(2), chunk_end_row, chunk_start_row, composite_local_atom, &
+         composite_local_natom, composite_nflat, composite_partition_target_image, composite_row, &
+         force_handle, gapw_density_partition, gapw_representation, gather_handle, handle, ia, &
+         iat, iatom, ichunk, icomponent, idir, ikind, image_i1, image_i2, image_i3, &
+         image_lower(3), image_shell(3), image_shift(3), image_upper(3), inode_x, inode_y, &
+         inode_z, interp_handle, ir, ispin, itask, iw, jdir, local_partition_target_image, myfun, &
+         na, natom
+      INTEGER :: nchunks_per_atom, ngl, nr, nrows_chunk, nspins, ntasks, nthread, num_pe, on, &
+         owner_rank, partition_nthread, partition_tid, pos, row, source_atom, target_atom, &
+         thread_id, xc_deriv_method_id, xc_rho_smooth_id, zatom
       INTEGER(int_8)                                     :: lin
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: composite_atomic_grid_sizes, &
                                                             composite_local_grid_sizes
@@ -369,6 +375,7 @@ CONTAINS
          one_center_tau_field_contraction, one_center_tau_matrix_contraction, &
          one_center_tensor_contraction, partition_weight, smooth_grid_contraction, &
          smooth_input_contraction, target_partition_adjoint, tau_cut, zeff
+      REAL(dp), ALLOCATABLE                              :: core_tau(:)
       REAL(dp), ALLOCATABLE, DIMENSION(:) :: adjoint_reduce_buf, &
          composite_atomic_grid_weight_grad, composite_atomic_grid_weights, &
          composite_base_grid_weights, composite_grid_weight_grad, composite_grid_weights, fw
@@ -431,10 +438,13 @@ CONTAINS
          DIMENSION(:)                                    :: composite_nlcc_potentials
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: smooth_rho_g
+      TYPE(pw_c1d_gs_type), POINTER                      :: core_tau_g
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
+      TYPE(pw_r3d_rs_type), ALLOCATABLE, TARGET          :: tau_with_core(:)
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: smooth_rho_r, smooth_tau_r, &
                                                             smooth_vxc_rho, smooth_vxc_tau
+      TYPE(pw_r3d_rs_type), POINTER                      :: smooth_tau_input(:)
       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: my_kind_set
       TYPE(qs_rho_type), POINTER                         :: rho_struct
@@ -447,6 +457,7 @@ CONTAINS
                                                             native_section, xc_fun_section
       TYPE(sgp_potential_type), POINTER                  :: sgp_potential
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      TYPE(skala_partition_workspace_type), ALLOCATABLE  :: partition_ws(:)
       TYPE(skala_periodic_partition_type)                :: composite_partition_layout
       TYPE(tau_basis_cache_type)                         :: tau_basis_cache
       TYPE(virial_type), POINTER                         :: virial
@@ -533,7 +544,7 @@ CONTAINS
       xc_fun_section => section_vals_get_subs_vals(my_xc_section, "XC_FUNCTIONAL")
       CALL section_vals_val_get(xc_fun_section, "_SECTION_PARAMETERS_", &
                                 i_val=myfun)
-      skala_atom_grid = xc_section_uses_gauxc_model(my_xc_section)
+      skala_atom_grid = xc_section_uses_skala_model(my_xc_section)
       gapw_representation = skala_gapw_cp2k_default
       atom_composite_diagnostic = .FALSE.
       atom_composite_reference = .FALSE.
@@ -597,9 +608,6 @@ CONTAINS
          use_atom_composite_gradient = .FALSE.
          use_atom_composite_tau = .FALSE.
       END IF
-      ! CP2K's auxiliary PW fields are represented on one index-periodic cell even
-      ! when the physical Poisson problem is isolated or partially periodic.
-      composite_image_periodicity = 1
       IF (PRESENT(composite_reference_active)) composite_reference_active = atom_composite_reference
       gapw_density_partition = skala_gapw_density_partition_hard_minus_soft
       IF (skala_atom_grid) THEN
@@ -767,7 +775,18 @@ CONTAINS
                                    rho_cutoff=section_get_rval(my_xc_section, "density_cutoff"), &
                                    drho_cutoff=section_get_rval(my_xc_section, "gradient_cutoff"), &
                                    tau_cutoff=section_get_rval(my_xc_section, "tau_cutoff"))
-            CALL xc_rho_set_update(smooth_rho_set, smooth_rho_r, smooth_rho_g, smooth_tau_r, needs, &
+            CALL get_ks_env(qs_env%ks_env, rho_nlcc_tau_g=core_tau_g)
+            smooth_tau_input => smooth_tau_r
+            IF (ASSOCIATED(core_tau_g)) THEN
+               ALLOCATE (tau_with_core(nspins))
+               DO ispin = 1, nspins
+                  CALL auxbas_pw_pool%create_pw(tau_with_core(ispin))
+                  CALL pw_copy(smooth_tau_r(ispin), tau_with_core(ispin))
+               END DO
+               CALL qs_upf_core_kinetic_add(core_tau_g, tau_with_core, 1.0_dp)
+               smooth_tau_input => tau_with_core
+            END IF
+            CALL xc_rho_set_update(smooth_rho_set, smooth_rho_r, smooth_rho_g, smooth_tau_input, needs, &
                                    xc_deriv_method_id, xc_rho_smooth_id, auxbas_pw_pool)
             CALL timeset("calculate_vxc_atom_gather", gather_handle)
   comp_geometry_valid = skala_state%native_atom%native_comp_ready .AND. skala_state%native_atom%native_comp_nrows == composite_nflat
@@ -816,19 +835,23 @@ CONTAINS
                          skala_state%native_atom%native_comp_local_atoms(SIZE(composite_local_atoms)), &
                          skala_state%native_atom%native_comp_kind(SIZE(composite_local_atoms)), &
                          skala_state%native_atom%native_comp_grid_sizes(SIZE(composite_local_atoms)))
-               CALL build_periodic_atom_image_layout( &
-                  composite_atom_coords, cell, 1, composite_image_periodicity, &
-                  composite_partition_layout, composite_partition_target_image)
+               CALL build_skala_composite_partition(composite_atom_coords, cell, &
+                                                    composite_partition_layout, &
+                                                    composite_partition_target_image)
                composite_partition_layout_valid = .TRUE.
+               partition_nthread = 1
+!$             partition_nthread = omp_get_max_threads()
+               ALLOCATE (partition_ws(0:partition_nthread - 1))
 !$OMP PARALLEL DO SCHEDULE(DYNAMIC) DEFAULT(NONE) &
 !$OMP PRIVATE(composite_local_atom, iatom, grid_atom, nr, na, &
 !$OMP         composite_partition_target_image, ir, ia, composite_row, composite_point, &
-!$OMP         partition_weight) &
+!$OMP         partition_tid, partition_weight) &
 !$OMP SHARED(cell, composite_atom_coords, composite_atom_end, composite_atom_kind, &
 !$OMP        composite_atom_start, composite_atomic_grid_weights, composite_base_grid_weights, &
 !$OMP        composite_grid_coords, &
-!$OMP        composite_grid_weights, composite_image_periodicity, composite_local_atoms, &
-!$OMP        composite_local_natom, composite_partition_layout, my_kind_set, particle_set)
+!$OMP        composite_grid_weights, composite_local_atoms, &
+!$OMP        composite_local_natom, composite_partition_layout, my_kind_set, particle_set, &
+!$OMP        partition_ws)
                DO composite_local_atom = 1, composite_local_natom
                   iatom = composite_local_atoms(composite_local_atom)
                   composite_partition_target_image = iatom
@@ -844,9 +867,12 @@ CONTAINS
                                              grid_atom%sin_pol(ia)*grid_atom%sin_azi(ia)
                         composite_point(3) = particle_set(iatom)%r(3) + &
                                              grid_atom%rad(ir)*grid_atom%cos_pol(ia)
+                        partition_tid = 0
+!$                      partition_tid = omp_get_thread_num()
                         CALL periodic_atom_image_partition_from_layout( &
                            composite_point, composite_partition_layout, &
-                           composite_partition_target_image, partition_weight)
+                           composite_partition_target_image, partition_weight, &
+                           workspace=partition_ws(partition_tid))
                         composite_grid_coords(:, composite_row) = composite_point
                         composite_base_grid_weights(composite_row) = grid_atom%weight(ia, ir)
                         composite_atomic_grid_weights(composite_row) = &
@@ -857,6 +883,7 @@ CONTAINS
                   END DO
                END DO
 !$OMP END PARALLEL DO
+               DEALLOCATE (partition_ws)
                skala_state%native_atom%native_comp_coords(:, :) = composite_grid_coords
                skala_state%native_atom%native_comp_base_w(:) = composite_base_grid_weights
                skala_state%native_atom%native_comp_grid_w(:) = composite_grid_weights
@@ -993,6 +1020,7 @@ CONTAINS
 
                IF (tau_f) THEN
                   CALL create_tau_basis_cache(tau_basis_cache, grid_atom, basis_1c, harmonics)
+                  CALL nc_core_tau_atom(my_kind_set(ikind), grid_atom%rad, core_tau)
                   CALL reallocate(tau_h, 1, na, 1, nr, 1, nspins)
                   CALL reallocate(tau_s, 1, na, 1, nr, 1, nspins)
                   CALL reallocate(vtau_h, 1, na, 1, nr, 1, nspins)
@@ -1021,28 +1049,34 @@ CONTAINS
                   my_rho_atom_set(iatom)%exc_s = 0.0_dp
 
                   rho_atom => my_rho_atom_set(iatom)
-                  rho_h = 0.0_dp
-                  rho_s = 0.0_dp
                   IF (gradient_f) THEN
                      NULLIFY (r_h, r_s, dr_h, dr_s, r_h_d, r_s_d)
                      CALL get_rho_atom(rho_atom=rho_atom, rho_rad_h=r_h, &
                                        rho_rad_s=r_s, drho_rad_h=dr_h, &
                                        drho_rad_s=dr_s, rho_rad_h_d=r_h_d, &
                                        rho_rad_s_d=r_s_d)
-                     drho_h = 0.0_dp
-                     drho_s = 0.0_dp
                   ELSE
                      NULLIFY (r_h, r_s)
                      CALL get_rho_atom(rho_atom=rho_atom, rho_rad_h=r_h, rho_rad_s=r_s)
                      rho_d = 0.0_dp
                   END IF
                   IF (tau_f) THEN
-                     CALL calc_tau_atom(tau_h, tau_s, rho_atom, tau_basis_cache, nspins)
+                     CALL calc_tau_atom(tau_h, tau_s, rho_atom, tau_basis_cache, nspins, core_tau)
                   ELSE
                      tau_d = 0.0_dp
                   END IF
 
+                  ! Each radial shell accumulates into a disjoint slice of the atom grid.
+!$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) IF (na*nr >= 4096) &
+!$OMP SHARED(na, nr, grid_atom, harmonics, nspins, gradient_f, donlcc, rho_nlcc, &
+!$OMP        r_h, r_s, dr_h, dr_s, r_h_d, r_s_d, rho_h, rho_s, drho_h, drho_s)
                   DO ir = 1, nr
+                     rho_h(:, ir, :) = 0.0_dp
+                     rho_s(:, ir, :) = 0.0_dp
+                     IF (gradient_f) THEN
+                        drho_h(:, :, ir, :) = 0.0_dp
+                        drho_s(:, :, ir, :) = 0.0_dp
+                     END IF
                      CALL calc_rho_angular(grid_atom, harmonics, nspins, gradient_f, &
                                            ir, r_h, r_s, rho_h, rho_s, dr_h, dr_s, &
                                            r_h_d, r_s_d, drho_h, drho_s)
@@ -1052,6 +1086,7 @@ CONTAINS
                                            rho_nlcc(:, 2), drho_h, drho_s)
                      END IF
                   END DO
+!$OMP END PARALLEL DO
                END IF
 
                IF (atom_composite_active) THEN
@@ -1621,11 +1656,14 @@ CONTAINS
                END DO
 !$OMP END PARALLEL DO
                IF (.NOT. composite_partition_layout_valid) THEN
-                  CALL build_periodic_atom_image_layout(composite_atom_coords, cell, 1, &
-                                                        composite_image_periodicity, &
-                                                        composite_partition_layout, local_partition_target_image)
+                  CALL build_skala_composite_partition(composite_atom_coords, cell, &
+                                                       composite_partition_layout, &
+                                                       local_partition_target_image)
                   composite_partition_layout_valid = .TRUE.
                END IF
+               partition_nthread = 1
+!$             partition_nthread = omp_get_max_threads()
+               ALLOCATE (partition_ws(0:partition_nthread - 1))
 !$OMP PARALLEL DEFAULT(NONE) &
 !$OMP PRIVATE(composite_row, itask, &
 !$OMP         iatom, idir, ispin, jdir, &
@@ -1636,18 +1674,18 @@ CONTAINS
 !$OMP         local_partition_datom, local_partition_dstrain, &
 !$OMP         local_partition_target_image, local_partition_weight, source_atom, &
 !$OMP         spatial_derivative, composite_grad_batch, target_atom, target_partition_adjoint, &
-!$OMP         interpolation_stencil) &
+!$OMP         interpolation_stencil, partition_tid) &
 !$OMP REDUCTION(+:composite_interpolation_virial, composite_partition_strain_virial) &
 !$OMP SHARED(cell, chunk_atom, chunk_begin, chunk_end, composite_atom_coords, composite_atom_end, &
 !$OMP        composite_atom_kind, composite_atom_start, composite_atomic_grid_weight_grad, &
 !$OMP        composite_nlcc_potentials, composite_base_grid_weights, composite_density_grad, &
 !$OMP        composite_grad_grad, composite_grid_coord_force, composite_grid_coord_grad, &
-!$OMP        composite_grid_coords, composite_grid_weight_grad, composite_image_periodicity, &
+!$OMP        composite_grid_coords, composite_grid_weight_grad, &
 !$OMP        composite_kin_grad, composite_local_atoms, composite_local_natom, &
 !$OMP        composite_moving_smooth_force, &
 !$OMP        composite_nlcc_center_force, composite_nlcc_target_force, composite_partition_force, &
 !$OMP        composite_partition_layout, lsd, my_kind_set, ntasks, skala_state, &
-!$OMP        nlcc, particle_set, qs_env, smooth_rho_r)
+!$OMP        nlcc, particle_set, qs_env, smooth_rho_r, partition_ws)
                ALLOCATE (composite_nlcc_center_force_local(3, SIZE(particle_set)), &
                          composite_partition_force_local(3, SIZE(particle_set)), &
                          composite_grid_coord_force_local(3, SIZE(particle_set)), &
@@ -1740,10 +1778,13 @@ CONTAINS
                               composite_nlcc_center_force_local(:, source_atom) - nlcc_spatial_derivative
                         END DO
                      END IF
+                     partition_tid = 0
+!$                   partition_tid = omp_get_thread_num()
                      CALL periodic_atom_image_partition_from_layout( &
                         composite_grid_coords(:, composite_row), composite_partition_layout, &
                         local_partition_target_image, local_partition_weight, &
-                        local_partition_datom, local_partition_dstrain)
+                        local_partition_datom, local_partition_dstrain, &
+                        workspace=partition_ws(partition_tid))
                      target_partition_adjoint = composite_base_grid_weights(composite_row)* &
                                                 composite_grid_weight_grad(composite_row)
                      DO target_atom = 1, SIZE(particle_set)
@@ -1776,6 +1817,7 @@ CONTAINS
                            composite_grid_coord_force_local, composite_moving_smooth_force_local, &
                            composite_nlcc_target_force_local, local_partition_datom)
 !$OMP END PARALLEL
+               DEALLOCATE (partition_ws)
                DEALLOCATE (chunk_atom, chunk_begin, chunk_end)
                CALL timestop(force_handle)
                ! The target atom grids can overlap augmentation regions of other atoms
@@ -2288,7 +2330,7 @@ CONTAINS
                                             (SUM(smooth_vxc_rho(ispin)%array* &
                                                  smooth_rho_r(ispin)%array) + &
                                              SUM(smooth_vxc_tau(ispin)%array* &
-                                                 smooth_tau_r(ispin)%array))
+                                                 smooth_tau_input(ispin)%array))
                END IF
                IF (atom_composite_reference) THEN
                   CPASSERT(PRESENT(composite_vxc_rho))
@@ -2823,6 +2865,13 @@ CONTAINS
                END IF
             END IF
             CALL xc_rho_set_release(smooth_rho_set, pw_pool=auxbas_pw_pool)
+            NULLIFY (smooth_tau_input)
+            IF (ALLOCATED(tau_with_core)) THEN
+               DO ispin = 1, nspins
+                  CALL auxbas_pw_pool%give_back_pw(tau_with_core(ispin))
+               END DO
+               DEALLOCATE (tau_with_core)
+            END IF
             DEALLOCATE (composite_atomic_grid_sizes, composite_atom_kind, &
                         composite_atom_kind_index, composite_atom_start, composite_atom_end, &
                         composite_atom_coords, composite_local_atoms, composite_local_grid_sizes, &
@@ -3963,88 +4012,6 @@ CONTAINS
    END SUBROUTINE create_native_grid_interpolation_stencil
 
 ! **************************************************************************************************
-!> \brief Build the value and optional derivative weights for the native-grid interpolation.
-!> \param fraction fractional coordinate between two grid points
-!> \param weights interpolation weights
-!> \param derivative_weights optional derivatives with respect to fraction
-! **************************************************************************************************
-   SUBROUTINE native_grid_lagrange_weights(fraction, weights, derivative_weights)
-      REAL(KIND=dp), INTENT(IN)                          :: fraction
-      REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: weights
-      REAL(KIND=dp), DIMENSION(:), INTENT(OUT), OPTIONAL :: derivative_weights
-
-      INTEGER                                            :: inode, jnode, knode, npoints
-      REAL(KIND=dp)                                      :: denominator, derivative, numerator
-      REAL(KIND=dp), DIMENSION(SIZE(weights))            :: nodes
-
-      npoints = SIZE(weights)
-      IF (PRESENT(derivative_weights)) THEN
-         CPASSERT(SIZE(derivative_weights) == npoints)
-      END IF
-      DO inode = 1, npoints
-         nodes(inode) = REAL(native_grid_interp_offset_min + inode - 1, dp)
-      END DO
-      DO inode = 1, npoints
-         denominator = 1.0_dp
-         numerator = 1.0_dp
-         DO jnode = 1, npoints
-            IF (jnode == inode) CYCLE
-            denominator = denominator*(nodes(inode) - nodes(jnode))
-            numerator = numerator*(fraction - nodes(jnode))
-         END DO
-         weights(inode) = numerator/denominator
-         IF (PRESENT(derivative_weights)) THEN
-            derivative = 0.0_dp
-            DO knode = 1, npoints
-               IF (knode == inode) CYCLE
-               numerator = 1.0_dp
-               DO jnode = 1, npoints
-                  IF (jnode == inode .OR. jnode == knode) CYCLE
-                  numerator = numerator*(fraction - nodes(jnode))
-               END DO
-               derivative = derivative + numerator/denominator
-            END DO
-            derivative_weights(inode) = derivative
-         END IF
-      END DO
-
-   END SUBROUTINE native_grid_lagrange_weights
-
-! **************************************************************************************************
-!> \brief Conservatively bound periodic images that can intersect a Cartesian support sphere.
-!> \param cell current cell and periodicity
-!> \param fractional target-minus-source displacement in lattice coordinates
-!> \param cutoff current, density-dependent Cartesian support radius
-!> \param image_shell original enclosing image shell
-!> \param lower inclusive lower image indices
-!> \param upper inclusive upper image indices (may be smaller than lower)
-! **************************************************************************************************
-   SUBROUTINE atom_grid_image_bounds(cell, fractional, cutoff, image_shell, lower, upper)
-      TYPE(cell_type), INTENT(IN), POINTER               :: cell
-      REAL(dp), INTENT(IN)                               :: fractional(3), cutoff
-      INTEGER, INTENT(IN)                                :: image_shell(3)
-      INTEGER, INTENT(OUT)                               :: lower(3), upper(3)
-
-      INTEGER                                            :: center, idir
-      REAL(dp)                                           :: condition_bound, padding, radius
-
-      ! |(H^-1 d)_i| <= cutoff ||(H^-1)_i|| also holds for triclinic cells.
-      ! Inflate the bounds for cancellation in fractional coordinates and the inverse cell.
-      condition_bound = MAX(1.0_dp, SUM(ABS(cell%hmat))*SUM(ABS(cell%h_inv)))
-      lower = 0
-      upper = 0
-      DO idir = 1, 3
-         IF (cell%perd(idir) == 0) CYCLE
-         center = NINT(fractional(idir))
-         radius = cutoff*SQRT(SUM(cell%h_inv(idir, :)**2))
-         padding = 128.0_dp*EPSILON(1.0_dp)*condition_bound* &
-                   MAX(1.0_dp, MAXVAL(ABS(fractional)), radius)
-         lower(idir) = MAX(center - image_shell(idir), CEILING(fractional(idir) - radius - padding))
-         upper(idir) = MIN(center + image_shell(idir), FLOOR(fractional(idir) + radius + padding))
-      END DO
-   END SUBROUTINE atom_grid_image_bounds
-
-! **************************************************************************************************
 !> \brief Express one radial node's first and second derivatives as linear combinations of the
 !>        local node values used by the C2-continuous quintic Hermite interpolant.
 !> \param grid_atom radial source grid
@@ -4479,6 +4446,7 @@ CONTAINS
                                                             paw_atom, tau_f
       REAL(dp)                                           :: agr, alpha, density_cut, exc_h, exc_s, &
                                                             gradient_cut, tau_cut
+      REAL(dp), ALLOCATABLE                              :: core_tau(:)
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: fw
       REAL(dp), DIMENSION(1, 1, 1)                       :: tau_d
       REAL(dp), DIMENSION(1, 1, 1, 1)                    :: rho_d
@@ -4639,6 +4607,7 @@ CONTAINS
 
             IF (tau_f) THEN
                CALL create_tau_basis_cache(tau_basis_cache, grid_atom, basis_1c, harmonics)
+               CALL nc_core_tau_atom(my_kind_set(ikind), grid_atom%rad, core_tau)
                CALL reallocate(tau_h, 1, na, 1, nr, 1, nspins)
                CALL reallocate(tau_s, 1, na, 1, nr, 1, nspins)
                CALL reallocate(vtau_h, 1, na, 1, nr, 1, nspins)
@@ -4682,7 +4651,7 @@ CONTAINS
                END IF
                IF (tau_f) THEN
                   !compute tau on the grid all at once
-                  CALL calc_tau_atom(tau_h, tau_s, rho_atom, tau_basis_cache, nspins)
+                  CALL calc_tau_atom(tau_h, tau_s, rho_atom, tau_basis_cache, nspins, core_tau)
                ELSE
                   tau_d = 0.0_dp
                END IF
@@ -4798,5 +4767,37 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE calculate_vxc_atom_epr
+
+! **************************************************************************************************
+!> \brief Build the SKALA atom-composite partition layout.
+!>        Periodically repeated cells use a basis-invariant Cartesian window whose radius scales
+!>        with the periodic-subspace Wigner-Seitz measure (volume, in-plane area, or length);
+!>        isolated cells keep the fractional (auxiliary-index) window.
+!> \param atom_coords Cartesian base-atom coordinates.
+!> \param cell Current cell.
+!> \param layout Partition layout to build.
+!> \param target_image Reference-atom index of the layout.
+! **************************************************************************************************
+   SUBROUTINE build_skala_composite_partition(atom_coords, cell, layout, target_image)
+      REAL(dp), INTENT(IN)                               :: atom_coords(:, :)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(skala_periodic_partition_type), INTENT(OUT)   :: layout
+      INTEGER, INTENT(OUT)                               :: target_image
+
+      INTEGER                                            :: nper
+      REAL(dp)                                           :: cutoff_radius
+
+      nper = COUNT(cell%perd == 1)
+      IF (nper >= 1) THEN
+         ! Basis-invariant Cartesian window scaled by the periodic-subspace Wigner-Seitz radius.
+         cutoff_radius = skala_periodic_window_radius(cell)
+         CALL build_periodic_atom_image_layout(atom_coords, cell, 1, layout, target_image, &
+                                               cutoff_radius, radius_scales=.TRUE.)
+      ELSE
+         ! Isolated systems keep the fractional window with auxiliary-index periodicity.
+         CALL build_periodic_atom_image_layout(atom_coords, cell, 1, layout, target_image, &
+                                               auxiliary_index_periodic=.TRUE.)
+      END IF
+   END SUBROUTINE build_skala_composite_partition
 
 END MODULE qs_vxc_atom

@@ -21,13 +21,18 @@ MODULE qs_upf_inverse_types
    USE kpoint_types,                    ONLY: kpoint_clear_scf_smat,&
                                               kpoint_native_density_clear,&
                                               kpoint_native_operator_clear,&
+                                              kpoint_star_type,&
                                               kpoint_type
    USE message_passing,                 ONLY: mp_comm_type
    USE paw_types,                       ONLY: paw_kind_type,&
                                               paw_potential_type
-   USE pw_grid_types,                   ONLY: PW_MODE_LOCAL
+   USE pw_grid_types,                   ONLY: PW_MODE_LOCAL,&
+                                              pw_grid_type
+   USE pw_types,                        ONLY: pw_c1d_gs_type
    USE qs_grid_atom,                    ONLY: grid_atom_type
+   USE qs_upf_inverse_atom_grid,        ONLY: qs_upf_inverse_atom_grid_type
    USE upf_inverse,                     ONLY: upf_inverse_atomic_type,&
+                                              upf_inverse_kinetic_type,&
                                               upf_inverse_type
    USE upf_projector_integrals,         ONLY: upf_projector_type
    USE upf_radial_fields,               ONLY: upf_radial_fields_type
@@ -89,12 +94,20 @@ MODULE qs_upf_inverse_types
    TYPE qs_upf_inverse_kpoints_type
       ! The live initialized group environment is borrowed; all fields below are owned.
       TYPE(kpoint_type), POINTER :: kpoints => NULL()
+      TYPE(kpoint_star_type) :: star
       TYPE(qs_upf_inverse_grid_type), ALLOCATABLE :: frames(:)
       TYPE(qs_upf_inverse_augmentation_type) :: augmentation
       TYPE(qs_upf_inverse_gaussian_type) :: gaussian
       REAL(dp), ALLOCATABLE :: reduced_k(:, :), weights(:)
       INTEGER :: nao = 0, kp_range(2) = 0
    END TYPE qs_upf_inverse_kpoints_type
+
+   TYPE qs_upf_inverse_xc_type
+      COMPLEX(dp), ALLOCATABLE :: soft(:, :, :), gradient(:, :, :, :), operators(:, :, :, :)
+      REAL(dp), ALLOCATABLE :: density(:, :), density_gradient(:, :, :), energy_density(:), &
+                               vdensity(:, :), vgradient(:, :, :), background_vdensity(:, :), &
+                               background_vgradient(:, :, :), vtau(:, :), background_vtau(:, :)
+   END TYPE qs_upf_inverse_xc_type
 
    TYPE qs_upf_inverse_scf_type
       LOGICAL :: native_gaussian = .FALSE.
@@ -112,7 +125,17 @@ MODULE qs_upf_inverse_types
       TYPE(paw_potential_type), ALLOCATABLE :: paw_potential(:)
       COMPLEX(dp), ALLOCATABLE :: paw_density(:, :, :, :), paw_operator(:, :, :, :)
       INTEGER :: paw_density_evaluation = -1
+      TYPE(qs_upf_inverse_atom_grid_type) :: atom_grid
+      TYPE(qs_upf_inverse_xc_type) :: xc
+      TYPE(pw_grid_type), POINTER :: xc_grid => NULL()
+      TYPE(pw_c1d_gs_type) :: core_tau_g
+      TYPE(upf_inverse_kinetic_type), ALLOCATABLE :: kinetic_cache(:)
+      TYPE(upf_radial_fields_type), ALLOCATABLE :: core_cache(:), core_tau_cache(:)
+      INTEGER, ALLOCATABLE :: core_images(:, :)
+      REAL(dp), ALLOCATABLE :: xc_fields(:, :, :, :)
+      COMPLEX(dp), ALLOCATABLE :: xc_matrices(:, :, :, :)
    END TYPE qs_upf_inverse_scf_type
+   PUBLIC :: qs_upf_inverse_xc_type
 
    PUBLIC :: qs_upf_inverse_type, qs_upf_inverse_grid_type, qs_upf_inverse_augmentation_type
    PUBLIC :: qs_upf_inverse_kpoints_type, qs_upf_inverse_scf_type, qs_upf_inverse_scf_release
@@ -137,6 +160,7 @@ CONTAINS
          CALL kpoint_native_density_clear(state%bloch%kpoints)
          CALL kpoint_clear_scf_smat(state%bloch%kpoints)
       END IF
+      IF (ASSOCIATED(state%core_tau_g%pw_grid)) CALL state%core_tau_g%release()
       CALL kpoint_transitional_release(state%metric)
       CALL qs_upf_inverse_gaussian_release(state%bloch%gaussian)
       IF (ASSOCIATED(state%direct_density)) CALL dbcsr_deallocate_matrix_set(state%direct_density)
@@ -153,6 +177,7 @@ CONTAINS
       TYPE(qs_upf_inverse_gaussian_type), INTENT(INOUT)  :: map
 
       INTEGER                                            :: image
+      TYPE(qs_upf_inverse_gaussian_type)                 :: empty
 
       IF (ASSOCIATED(map%density)) THEN
          DO image = 1, SIZE(map%density)
@@ -161,7 +186,7 @@ CONTAINS
          END DO
          DEALLOCATE (map%density)
       END IF
-      map = qs_upf_inverse_gaussian_type()
+      map = empty
    END SUBROUTINE qs_upf_inverse_gaussian_release
 
 END MODULE qs_upf_inverse_types

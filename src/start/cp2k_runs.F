@@ -81,7 +81,7 @@ MODULE cp2k_runs
         do_sirius, do_swarm, do_tamc, do_test, do_tree_mc, do_tree_mc_ana, driver_run, ehrenfest, &
         energy_force_run, energy_run, geo_opt_run, history_guess, linear_response_run, mimic_run, &
         mol_dyn_run, mon_car_run, mtlr_run, negf_run, none_run, pint_run, real_time_propagation, &
-        rtp_method_bse, rtp_method_bse_linearized, tree_mc_run, vib_anal
+        rtp_method_bse, rtp_method_bse_linearized, rtp_method_sbe, tree_mc_run, vib_anal
    USE input_cp2k,                      ONLY: create_cp2k_root_section
    USE input_cp2k_check,                ONLY: check_cp2k_input
    USE input_cp2k_global,               ONLY: create_global_section
@@ -127,6 +127,7 @@ MODULE cp2k_runs
    USE rt_bse,                          ONLY: run_propagation_bse
    USE rt_bse_linearized,               ONLY: run_propagation_linearized_bse
    USE rt_propagation,                  ONLY: rt_prop_setup
+   USE sbe,                             ONLY: run_propagation_sbe
    USE swarm,                           ONLY: run_swarm
    USE tamc_run,                        ONLY: qs_tamc
    USE tmc_setup,                       ONLY: do_analyze_files,&
@@ -179,9 +180,9 @@ CONTAINS
                                                             ierr, iter_level, method_name_id, &
                                                             new_env_id, prog_name_id, run_type_id
       INTEGER(KIND=int_8)                                :: m_memory_max_mpi
-      LOGICAL                                            :: echo_input, grid_apply_cutoff, &
-                                                            grid_validate, has_excited_states, &
-                                                            has_properties, I_was_ionode
+      LOGICAL                                            :: echo_input, grid_validate, &
+                                                            has_excited_states, has_properties, &
+                                                            I_was_ionode
       TYPE(cp_logger_type), POINTER                      :: logger, sublogger
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(f_env_type), POINTER                          :: f_env
@@ -249,12 +250,10 @@ CONTAINS
       ! Configure the grid library.
       CALL section_vals_val_get(root_section, "GLOBAL%GRID%BACKEND", i_val=grid_backend)
       CALL section_vals_val_get(root_section, "GLOBAL%GRID%VALIDATE", l_val=grid_validate)
-      CALL section_vals_val_get(root_section, "GLOBAL%GRID%APPLY_CUTOFF", l_val=grid_apply_cutoff)
       CALL section_vals_val_get(root_section, "GLOBAL%GRID%DUMP_TASK_LISTS", i_val=grid_dump)
 
       CALL grid_library_set_config(backend=grid_backend, &
                                    validate=grid_validate, &
-                                   apply_cutoff=grid_apply_cutoff, &
                                    dump=grid_dump)
 
       SELECT CASE (prog_name_id)
@@ -375,6 +374,9 @@ CONTAINS
          CASE (rtp_method_bse)
             ! Run the TD-BSE method
             CALL run_propagation_bse(force_env)
+         CASE (rtp_method_sbe)
+            ! Run the SBE method
+            CALL run_propagation_sbe(force_env)
          CASE default
             ! Run the TDDFT method
             CALL rt_prop_setup(force_env)
