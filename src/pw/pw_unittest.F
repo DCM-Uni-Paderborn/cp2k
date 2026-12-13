@@ -6,16 +6,30 @@
 !--------------------------------------------------------------------------------------------------!
 
 PROGRAM pw_unittest
+   USE bessel_lib,                      ONLY: bessk1
    USE cp_files,                        ONLY: close_file,&
                                               open_file
    USE cp_log_handling,                 ONLY: cp_get_default_logger,&
                                               cp_logger_type
+   USE fft_api,                         ONLY: FFT_LIBRARY_BACKEND_DEFAULT,&
+                                              FFT_LIBRARY_FFTW_MODE_ESTIMATE
+   USE fft_tools,                       ONLY: finalize_fft,&
+                                              init_fft
+   USE input_cp2k_xc,                   ONLY: create_xc_section
+   USE input_section_types,             ONLY: section_release,&
+                                              section_type,&
+                                              section_vals_create,&
+                                              section_vals_release,&
+                                              section_vals_type,&
+                                              section_vals_val_set
    USE kinds,                           ONLY: dp
    USE libcp2k,                         ONLY: cp2k_finalize,&
                                               cp2k_init
    USE mathconstants,                   ONLY: fourpi,&
                                               pi
-   USE message_passing,                 ONLY: mp_comm_type,&
+   USE mathlib,                         ONLY: invmat
+   USE message_passing,                 ONLY: mp_comm_self,&
+                                              mp_comm_type,&
                                               mp_comm_world,&
                                               mp_para_env_type
    USE mt_util,                         ONLY: mt2d_kernel_strain
@@ -23,27 +37,52 @@ PROGRAM pw_unittest
    USE pw_grid_types,                   ONLY: FULLSPACE,&
                                               HALFSPACE,&
                                               pw_grid_type
-   USE pw_grids,                        ONLY: pw_grid_create,&
+   USE pw_grids,                        ONLY: do_pw_grid_blocked_false,&
+                                              pw_grid_create,&
                                               pw_grid_map_global_point,&
                                               pw_grid_release
    USE pw_methods,                      ONLY: do_accurate_sum,&
                                               do_standard_sum,&
+                                              pw_copy,&
                                               pw_integral_ab,&
-                                              pw_real_fourier_aliases
-   USE pw_poisson_methods,              ONLY: pw_poisson_set,&
+                                              pw_real_fourier_aliases,&
+                                              pw_transfer
+   USE pw_poisson_methods,              ONLY: pw_green_strain_response,&
+                                              pw_poisson_set,&
                                               pw_poisson_solve
-   USE pw_poisson_types,                ONLY: pw_poisson_mt,&
+   USE pw_poisson_types,                ONLY: greens_fn_type,&
+                                              pw_green_create,&
+                                              pw_green_release,&
+                                              pw_poisson_analytic,&
+                                              pw_poisson_mt,&
+                                              pw_poisson_parameter_type,&
                                               pw_poisson_type
-   USE pw_pool_types,                   ONLY: pw_pool_create
+   USE pw_pool_types,                   ONLY: pw_pool_create,&
+                                              pw_pool_release,&
+                                              pw_pool_type
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r1d_gs_type,&
                                               pw_r3d_rs_type
+   USE qs_external_potential,           ONLY: interpolate_external_potential
+   USE qs_upf_inverse_scf_xc,           ONLY: qs_upf_inverse_xc_transfer_real
+   USE qs_upf_inverse_xc,               ONLY: qs_upf_inverse_xc_grid_kernel,&
+                                              qs_upf_inverse_xc_pw_adjoint,&
+                                              qs_upf_inverse_xc_pw_fields
    USE realspace_grid_cube,             ONLY: cube_to_pw,&
                                               cube_values_format
+   USE rs_pw_interface,                 ONLY: pw_real_transfer
+   USE skala_gpw_functional,            ONLY: build_vxc_from_feature_grads
+   USE xc,                              ONLY: xc_vxc_pw_create
+   USE xc_input_constants,              ONLY: xc_deriv_pw,&
+                                              xc_rho_nn10,&
+                                              xc_rho_nn50,&
+                                              xc_rho_spline2_smooth,&
+                                              xc_rho_spline3_smooth
+   USE xc_util,                         ONLY: xc_pw_smooth
 
    IMPLICIT NONE
 
-   INTEGER                                            :: mode
+   INTEGER                                            :: mode, status
    REAL(dp)                                           :: max_error
    TYPE(cp_logger_type), POINTER                      :: logger
    TYPE(mp_para_env_type), POINTER                     :: para_env
@@ -51,19 +90,347 @@ PROGRAM pw_unittest
    CALL cp2k_init()
    logger => cp_get_default_logger()
    para_env => logger%para_env
+   CALL init_fft(FFT_LIBRARY_BACKEND_DEFAULT, alltoall=.FALSE., pool_limit=4, &
+                 wisdom_file="", plan_style=FFT_LIBRARY_FFTW_MODE_ESTIMATE, status=status)
+   IF (status /= 0) ERROR STOP "FFT initialization failed"
    CALL check_cube_values()
+   CALL check_external_potential()
    DO mode = 0, 8
       CALL check_copy(mode)
    END DO
    CALL check_grid_mapping()
+   CALL check_real_interpolation(.FALSE.)
+   CALL check_real_interpolation(.TRUE.)
    max_error = 0.0_dp
    CALL check_real_fourier_aliases()
+   CALL check_upf_xc_smoothing()
    CALL check_pw_integral_and_poisson()
    CALL check_mt2d_kernel()
-   PRINT '(A,ES16.7)', 'PW integral and MT2D kernel maximum scaled error: ', max_error
+   CALL check_green_strain()
+   PRINT '(A,ES16.7)', 'PW integral and Coulomb kernel maximum scaled error: ', max_error
+   CALL finalize_fft("")
    CALL cp2k_finalize()
 
 CONTAINS
+
+! **************************************************************************************************!
+!> \brief Use the native XC filter in both directions of the mixed UPF grid map.
+! **************************************************************************************************
+   SUBROUTINE check_upf_xc_smoothing()
+      INTEGER                                            :: axis, i, j, k, mode, modes(4), nrows, &
+                                                            point(3)
+      REAL(dp)                                           :: cell(3, 3), phase, projected, sampled
+      REAL(dp), ALLOCATABLE                              :: fields(:, :, :, :), &
+                                                            reference(:, :, :, :), vgrad(:, :, :), &
+                                                            vrho(:, :), vtau(:, :)
+      TYPE(mp_comm_type)                                 :: comm
+      TYPE(pw_grid_type), POINTER                        :: fine_grid, grid
+      TYPE(pw_pool_type), POINTER                        :: pool
+      TYPE(pw_r3d_rs_type)                               :: fine_density, fine_filtered, fine_point, &
+                                                            kinetic(1), potential(1), smooth(1), &
+                                                            tau_potential(1)
+      TYPE(pw_r3d_rs_type), POINTER                      :: density_ptr(:), skala_density(:), &
+                                                            skala_tau(:)
+      TYPE(pw_r3d_rs_type), TARGET                       :: density(1)
+
+      NULLIFY (fine_grid, grid, pool, skala_density, skala_tau)
+      density_ptr => density
+      CALL comm%set_handle(mp_comm_world%get_handle())
+      cell = 0.0_dp
+      DO i = 1, 3
+         cell(i, i) = REAL(6 + i, dp)
+      END DO
+      CALL pw_grid_create(grid, comm, cell, grid_span=HALFSPACE, npts=[8, 6, 8], odd=.FALSE., fft_usage=.TRUE.)
+      CALL pw_grid_create(fine_grid, comm, cell, grid_span=HALFSPACE, npts=[12, 10, 12], &
+                          odd=.FALSE., fft_usage=.TRUE.)
+      CALL fine_density%create(fine_grid)
+      CALL fine_filtered%create(fine_grid)
+      CALL fine_point%create(fine_grid)
+      fine_point%array = 0.0_dp
+      point = fine_grid%bounds(2, :)
+      IF (ALL(point >= fine_grid%bounds_local(1, :)) .AND. ALL(point <= fine_grid%bounds_local(2, :))) THEN
+         fine_point%array(point(1), point(2), point(3)) = 1.0_dp/fine_grid%dvol
+      END IF
+      CALL pw_pool_create(pool, grid)
+      nrows = PRODUCT(grid%npts)
+      ALLOCATE (vrho(nrows, 2), vgrad(nrows, 3, 2), vtau(nrows, 2))
+      CALL density(1)%create(grid)
+      CALL kinetic(1)%create(grid)
+      CALL smooth(1)%create(grid)
+      CALL potential(1)%create(grid)
+      CALL tau_potential(1)%create(grid)
+      DO k = grid%bounds_local(1, 3), grid%bounds_local(2, 3)
+         DO j = grid%bounds_local(1, 2), grid%bounds_local(2, 2)
+            DO i = grid%bounds_local(1, 1), grid%bounds_local(2, 1)
+               phase = 2.0_dp*pi*(REAL(i, dp)/8.0_dp + REAL(j, dp)/6.0_dp + REAL(k, dp)/8.0_dp)
+               density(1)%array(i, j, k) = 0.2_dp + 0.1_dp*SIN(phase)
+               kinetic(1)%array(i, j, k) = 0.3_dp + 0.15_dp*COS(phase)
+            END DO
+         END DO
+      END DO
+      CALL qs_upf_inverse_xc_transfer_real(density(1), fine_density)
+      modes = [xc_rho_nn10, xc_rho_nn50, xc_rho_spline2_smooth, xc_rho_spline3_smooth]
+      DO mode = 1, SIZE(modes)
+         CALL xc_pw_smooth(density(1), smooth(1), modes(mode))
+         CALL qs_upf_inverse_xc_pw_fields(smooth, reference, kinetic)
+         CALL qs_upf_inverse_xc_pw_fields(density, fields, kinetic, modes(mode), include_gradient=.FALSE.)
+         CALL check_error(MAXVAL(ABS(fields(:, :, :, 1) - reference(:, :, :, 1))), 0.0_dp, 3.e-14_dp)
+         CALL check_error(MAXVAL(ABS(fields(:, :, :, 2:4))), 0.0_dp, 0.0_dp)
+         CALL check_error(MAXVAL(ABS(fields(:, :, :, 5) - reference(:, :, :, 5))), 0.0_dp, 0.0_dp)
+         CALL qs_upf_inverse_xc_pw_fields(density, fields, kinetic, modes(mode))
+         CALL check_error(MAXVAL(ABS(fields - reference)), 0.0_dp, 3.e-14_dp)
+         CALL qs_upf_inverse_xc_pw_adjoint(fields, potential, tau_potential, modes(mode))
+         projected = pw_integral_ab(density(1), potential(1)) + pw_integral_ab(kinetic(1), tau_potential(1))
+         CALL check_error(projected, SUM(fields**2), 3.e-13_dp)
+         ! The two equal model spin covectors contract into one restricted channel.
+         vrho(:, :) = SPREAD(RESHAPE(fields(:, :, :, 1), [nrows]), 2, 2)
+         vtau(:, :) = SPREAD(RESHAPE(fields(:, :, :, 5), [nrows]), 2, 2)
+         DO axis = 1, 3
+            vgrad(:, axis, :) = SPREAD(RESHAPE(fields(:, :, :, 1 + axis), [nrows]), 2, 2)
+         END DO
+         CALL build_vxc_from_feature_grads(skala_density, skala_tau, density_ptr, pool, &
+                                           vrho, vgrad, vtau, xc_deriv_pw, &
+                                           global_grid_layout=.TRUE., xc_smooth_id=modes(mode))
+         CALL check_error(MAXVAL(ABS(skala_density(1)%array - potential(1)%array)), 0.0_dp, 3.e-13_dp)
+         CALL check_error(MAXVAL(ABS(skala_tau(1)%array - tau_potential(1)%array)), 0.0_dp, 3.e-13_dp)
+         CALL pool%give_back_pw(skala_density(1))
+         CALL pool%give_back_pw(skala_tau(1))
+         DEALLOCATE (skala_density, skala_tau)
+
+         ! A point outside the coarse index range still has a coarse-grid adjoint.
+         CALL xc_pw_smooth(fine_density, fine_filtered, modes(mode))
+         sampled = pw_integral_ab(fine_filtered, fine_point)
+         CALL xc_pw_smooth(fine_point, fine_filtered, modes(mode))
+         CALL qs_upf_inverse_xc_transfer_real(fine_filtered, potential(1))
+         CALL check_error(pw_integral_ab(density(1), potential(1)), sampled, 3.e-13_dp)
+      END DO
+      CALL check_smoothed_xc_kernel(density(1), kinetic(1), pool)
+      CALL density(1)%release()
+      CALL kinetic(1)%release()
+      CALL smooth(1)%release()
+      CALL potential(1)%release()
+      CALL tau_potential(1)%release()
+      CALL fine_density%release()
+      CALL fine_filtered%release()
+      CALL fine_point%release()
+      CALL pw_grid_release(fine_grid)
+      CALL pw_pool_release(pool)
+      CALL pw_grid_release(grid)
+   END SUBROUTINE check_upf_xc_smoothing
+
+! **************************************************************************************************
+!> \brief Compare the filtered semilocal kernel with differences of the native XC potential.
+!> \param base Positive nonuniform source density.
+!> \param perturbation Independent nonuniform direction.
+!> \param pool Native PW pool of both fields.
+! **************************************************************************************************
+   SUBROUTINE check_smoothed_xc_kernel(base, perturbation, pool)
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: base, perturbation
+      TYPE(pw_pool_type), POINTER                        :: pool
+
+      INTEGER                                            :: functional, spin, trial
+#if defined(__LIBXC)
+      INTEGER, PARAMETER                                 :: functional_count = 2
+#else
+      INTEGER, PARAMETER                                 :: functional_count = 1
+#endif
+      REAL(dp), PARAMETER                                :: step = 1.0e-5_dp
+      REAL(dp)                                           :: energy, error, shift, virial(3, 3)
+      TYPE(pw_c1d_gs_type)                               :: direction_g(2)
+      TYPE(pw_c1d_gs_type), POINTER                      :: rho_g(:)
+      TYPE(pw_r3d_rs_type)                               :: direction(2), direction_tau(2), &
+                                                            minus(2), minus_tau(2)
+      TYPE(pw_r3d_rs_type), POINTER                      :: rho(:), tau(:), weights, v(:), vt(:), &
+                                                            kernel(:), kernel_tau(:)
+      TYPE(section_type), POINTER                        :: definition
+      TYPE(section_vals_type), POINTER                   :: xc
+
+      NULLIFY (definition, xc, weights, v, vt, kernel, kernel_tau)
+      CALL create_xc_section(definition)
+      CALL section_vals_create(xc, definition)
+      CALL section_vals_val_set(xc, 'XC_GRID%XC_SMOOTH_RHO', i_val=xc_rho_nn10)
+      ALLOCATE (rho(2), rho_g(2), tau(2))
+      DO spin = 1, 2
+         CALL pool%create_pw(rho(spin))
+         CALL pool%create_pw(rho_g(spin))
+         CALL pool%create_pw(tau(spin))
+         CALL pool%create_pw(direction(spin))
+         CALL pool%create_pw(direction_g(spin))
+         CALL pool%create_pw(direction_tau(spin))
+         CALL pool%create_pw(minus(spin))
+         CALL pool%create_pw(minus_tau(spin))
+         direction(spin)%array = perturbation%array/REAL(spin, dp)
+         direction_tau(spin)%array = 0.15_dp*direction(spin)%array
+         CALL pw_transfer(direction(spin), direction_g(spin))
+      END DO
+      DO functional = 1, functional_count
+         CALL section_vals_val_set(xc, 'XC_FUNCTIONAL%PBE%_SECTION_PARAMETERS_', l_val=functional == 1)
+         IF (functional == 2) THEN
+            CALL section_vals_val_set(xc, 'XC_FUNCTIONAL%MGGA_X_R2SCAN%_SECTION_PARAMETERS_', l_val=.TRUE.)
+            CALL section_vals_val_set(xc, 'XC_FUNCTIONAL%MGGA_C_R2SCAN%_SECTION_PARAMETERS_', l_val=.TRUE.)
+         END IF
+         DO trial = 0, 2
+            shift = 0.0_dp
+            IF (trial > 0) shift = REAL(2*trial - 3, dp)*step
+            DO spin = 1, 2
+               rho(spin)%array = base%array/REAL(spin, dp) + shift*direction(spin)%array
+               tau(spin)%array = 0.12_dp + 0.25_dp*base%array/REAL(spin, dp) + shift*direction_tau(spin)%array
+               CALL pw_transfer(rho(spin), rho_g(spin))
+            END DO
+            IF (trial == 0) THEN
+               CALL qs_upf_inverse_xc_grid_kernel(xc, rho, rho_g, tau, direction, direction_g, direction_tau, &
+                                                  weights, pool, kernel, kernel_tau)
+               CYCLE
+            END IF
+            CALL xc_vxc_pw_create(v, vt, energy, rho, rho_g, tau, xc, weights, pool, .FALSE., virial, &
+                                  project_density_potential=.FALSE.)
+            DO spin = 1, 2
+               IF (trial == 1) THEN
+                  minus(spin)%array = v(spin)%array
+                  minus_tau(spin)%array = 0.0_dp
+                  IF (ASSOCIATED(vt)) minus_tau(spin)%array = vt(spin)%array
+               ELSE
+                  error = MAXVAL(ABS((v(spin)%array - minus(spin)%array)/(2.0_dp*step) - kernel(spin)%array))
+                  CALL check_error(error, 0.0_dp, 3.e-8_dp)
+                  IF (functional == 2 .AND. .NOT. ASSOCIATED(vt)) ERROR STOP 'Missing meta-GGA tau potential'
+                  IF (ASSOCIATED(vt)) THEN
+                     error = MAXVAL(ABS((vt(spin)%array - minus_tau(spin)%array)/(2.0_dp*step) - kernel_tau(spin)%array))
+                     CALL check_error(error, 0.0_dp, 3.e-8_dp)
+                  END IF
+               END IF
+               CALL pool%give_back_pw(v(spin))
+               IF (ASSOCIATED(vt)) CALL pool%give_back_pw(vt(spin))
+            END DO
+            DEALLOCATE (v)
+            IF (ASSOCIATED(vt)) DEALLOCATE (vt)
+            NULLIFY (v, vt)
+         END DO
+         DO spin = 1, 2
+            CALL pool%give_back_pw(kernel(spin))
+            CALL pool%give_back_pw(kernel_tau(spin))
+         END DO
+         DEALLOCATE (kernel, kernel_tau)
+      END DO
+      DO spin = 1, 2
+         CALL pool%give_back_pw(rho(spin))
+         CALL pool%give_back_pw(rho_g(spin))
+         CALL pool%give_back_pw(tau(spin))
+         CALL pool%give_back_pw(direction(spin))
+         CALL pool%give_back_pw(direction_g(spin))
+         CALL pool%give_back_pw(direction_tau(spin))
+         CALL pool%give_back_pw(minus(spin))
+         CALL pool%give_back_pw(minus_tau(spin))
+      END DO
+      DEALLOCATE (rho, rho_g, tau)
+      CALL section_vals_release(xc)
+      CALL section_release(definition)
+   END SUBROUTINE check_smoothed_xc_kernel
+
+! **************************************************************************************************
+!> \brief Preserve even-grid tensor-product Nyquist modes and the real-density/potential adjoint.
+!> \param partial Keep one Nyquist extent unchanged while refining the other two directions.
+! **************************************************************************************************
+   SUBROUTINE check_real_interpolation(partial)
+      LOGICAL, INTENT(IN)                                :: partial
+
+      COMPLEX(dp)                                        :: phase
+      INTEGER                                            :: alias, axes, fine_sizes(3), ig, nalias, &
+                                                            nsplit
+      LOGICAL                                            :: boundary(3)
+      REAL(dp)                                           :: cell(3, 3), error, expected, left, &
+                                                            point(3), right, vectors(3, 8)
+      TYPE(mp_comm_type)                                 :: comm
+      TYPE(pw_c1d_gs_type)                               :: coarse, fine, restricted, test
+      TYPE(pw_grid_type), POINTER                        :: coarse_grid, fine_grid
+
+      NULLIFY (coarse_grid, fine_grid)
+      CALL comm%set_handle(mp_comm_world%get_handle())
+      cell = 0.0_dp
+      DO axes = 1, 3
+         cell(axes, axes) = 7.0_dp
+      END DO
+      fine_sizes = [9, 9, 9]
+      IF (partial) fine_sizes(1) = 6
+      CALL pw_grid_create(fine_grid, comm, cell, grid_span=FULLSPACE, npts=fine_sizes, &
+                          odd=.NOT. partial, fft_usage=.FALSE.)
+      ! As in Quickstep, reference-aligned coarse grids use ray distribution.
+      ! The fine grid may still use a blocked layout when its x extent is small.
+      CALL pw_grid_create(coarse_grid, comm, cell, grid_span=FULLSPACE, npts=[6, 6, 6], &
+                          odd=.FALSE., fft_usage=.FALSE., blocked=do_pw_grid_blocked_false, ref_grid=fine_grid)
+      CALL coarse%create(coarse_grid)
+      CALL fine%create(fine_grid)
+      CALL test%create(fine_grid)
+      CALL restricted%create(coarse_grid)
+      ! Real atomic Fourier kernels need the same independent boundary signs.
+      point = MATMUL(coarse_grid%dh, REAL([1, 2, -1], dp))
+      DO ig = 1, SIZE(coarse%array)
+         CALL pw_real_fourier_aliases(coarse_grid, ig, vectors, nalias)
+         boundary = ABS(coarse_grid%g_hat(:, ig)) == 3
+         IF (nalias /= 2**COUNT(boundary)) ERROR STOP "Missing real Fourier boundary aliases."
+         phase = 0.0_dp
+         DO alias = 1, nalias
+            phase = phase + EXP(CMPLX(0.0_dp, DOT_PRODUCT(vectors(:, alias), point), dp))/REAL(nalias, dp)
+         END DO
+         IF (ABS(phase - EXP(CMPLX(0.0_dp, DOT_PRODUCT(coarse_grid%g(:, ig), point), dp))) > 3.e-14_dp) THEN
+            ERROR STOP "Fourier boundary aliases changed the native grid phase."
+         END IF
+         IF (boundary(1) .AND. boundary(2)) THEN
+            IF (ABS(SUM(vectors(1, :nalias)*vectors(2, :nalias))/REAL(nalias, dp)) > 3.e-14_dp) THEN
+               ERROR STOP "A mixed odd kernel survived independent Nyquist reflection."
+            END IF
+         END IF
+      END DO
+      DO axes = 1, 3
+         nsplit = axes
+         IF (partial) nsplit = axes - 1
+         ! The sampled product of one, two or three Nyquist cosines has a single
+         ! coarse coefficient. Each refined direction splits into two signs.
+         coarse%array = 0.0_dp
+         DO ig = 1, SIZE(coarse%array)
+            IF (ANY(coarse_grid%g_hat(:axes, ig) /= -3)) CYCLE
+            IF (ANY(coarse_grid%g_hat(axes + 1:3, ig) /= 0)) CYCLE
+            coarse%array(ig) = 1.0_dp
+         END DO
+         fine%array = (17.0_dp, -3.0_dp)
+         CALL pw_real_transfer(coarse, fine)
+         error = 0.0_dp
+         DO ig = 1, SIZE(fine%array)
+            expected = 0.0_dp
+            IF (ALL(ABS(fine_grid%g_hat(:axes, ig)) == 3) .AND. &
+                ALL(fine_grid%g_hat(axes + 1:3, ig) == 0)) THEN
+               IF (.NOT. partial .OR. fine_grid%g_hat(1, ig) == -3) expected = 0.5_dp**nsplit
+            END IF
+            error = MAX(error, ABS(fine%array(ig) - expected))
+         END DO
+         CALL comm%max(error)
+         IF (error > 3.e-14_dp) ERROR STOP "Real Fourier interpolation lost a Nyquist sign."
+      END DO
+      DO ig = 1, SIZE(coarse%array)
+         coarse%array(ig) = CMPLX(COS(REAL(SUM(coarse_grid%g_hat(:, ig)), dp)), &
+                                  SIN(REAL(DOT_PRODUCT([2, 3, 5], coarse_grid%g_hat(:, ig)), dp)), dp)
+      END DO
+      DO ig = 1, SIZE(test%array)
+         test%array(ig) = CMPLX(SIN(REAL(SUM(fine_grid%g_hat(:, ig)), dp)), &
+                                COS(REAL(DOT_PRODUCT([3, 5, 7], fine_grid%g_hat(:, ig)), dp)), dp)
+      END DO
+      fine%array = test%array
+      CALL pw_real_transfer(coarse, fine, additive=.TRUE.)
+      fine%array = fine%array - test%array
+      CALL pw_real_transfer(test, restricted)
+      left = REAL(SUM(CONJG(test%array)*fine%array), dp)
+      right = REAL(SUM(CONJG(restricted%array)*coarse%array), dp)
+      CALL comm%sum(left)
+      CALL comm%sum(right)
+      IF (ABS(left - right) > 1.e-13_dp*MAX(1.0_dp, ABS(left), ABS(right))) THEN
+         ERROR STOP "Real Fourier density and potential transfers are not adjoint."
+      END IF
+      CALL coarse%release()
+      CALL fine%release()
+      CALL test%release()
+      CALL restricted%release()
+      CALL pw_grid_release(coarse_grid)
+      CALL pw_grid_release(fine_grid)
+   END SUBROUTINE check_real_interpolation
 
 ! **************************************************************************************************
 !> \brief Preserve independent reflection symmetry on even real-grid Fourier boundaries.
@@ -153,6 +520,80 @@ CONTAINS
    END SUBROUTINE check_cube_values
 
 ! **************************************************************************************************
+!> \brief Compare trilinear cube interpolation and its Cartesian derivatives on two MPI layouts.
+! **************************************************************************************************
+   SUBROUTINE check_external_potential()
+      INTEGER                                            :: axis, i, info, j, k, layout, sample, &
+                                                            window
+      REAL(dp) :: cell(3, 3), derivative(3), expected, fractions(3), gradient(3), inverse(3, 3), &
+         minus, plus, point(3), position(3), sampled_value, shifted(3), step
+      TYPE(mp_comm_type)                                 :: comm
+      TYPE(pw_grid_type), POINTER                        :: grid
+      TYPE(pw_r3d_rs_type), POINTER                      :: potential
+
+      cell = RESHAPE([7.0_dp, 0.0_dp, 0.0_dp, 0.6_dp, 6.0_dp, 0.0_dp, 0.2_dp, 0.4_dp, 5.0_dp], [3, 3])
+      DO layout = 1, 2
+         IF (layout == 1) THEN
+            CALL comm%set_handle(mp_comm_world%get_handle())
+         ELSE
+            CALL comm%set_handle(mp_comm_self%get_handle())
+         END IF
+         NULLIFY (grid)
+         CALL pw_grid_create(grid, comm, cell, grid_span=FULLSPACE, npts=[6, 5, 4], odd=.FALSE., fft_usage=.FALSE.)
+         ALLOCATE (potential)
+         CALL potential%create(grid)
+         DO k = grid%bounds_local(1, 3), grid%bounds_local(2, 3)
+            DO j = grid%bounds_local(1, 2), grid%bounds_local(2, 2)
+               DO i = grid%bounds_local(1, 1), grid%bounds_local(2, 1)
+                  point = REAL([i, j, k] - grid%bounds(1, :), dp)
+                  potential%array(i, j, k) = 0.7_dp + DOT_PRODUCT([0.2_dp, 0.3_dp, -0.1_dp], point**2) + &
+                                             0.07_dp*point(1)*point(2) - 0.04_dp*point(2)*point(3) + 0.01_dp*PRODUCT(point)
+               END DO
+            END DO
+         END DO
+         inverse = grid%dh
+         CALL invmat(inverse, info)
+         IF (info /= 0) ERROR STOP "Invalid external-potential test cell."
+         DO sample = 1, 2
+            point = [1.23_dp, 1.34_dp, 1.45_dp]
+            IF (sample == 2) point = [2.0_dp*grid%npts(1) + 0.61_dp, &
+                                      -REAL(grid%npts(2), dp) + 1.32_dp, REAL(grid%npts(3), dp) - 0.45_dp]
+            position = MATMUL(grid%dh, point)
+            CALL interpolate_external_potential(position, potential, sampled_value, derivative, .TRUE.)
+            IF (sample == 1) THEN
+               fractions = point - REAL(FLOOR(point), dp)
+               expected = 0.7_dp + DOT_PRODUCT([0.2_dp, 0.3_dp, -0.1_dp], point**2 + fractions*(1.0_dp - fractions)) + &
+                          0.07_dp*point(1)*point(2) - 0.04_dp*point(2)*point(3) + 0.01_dp*PRODUCT(point)
+               gradient = [0.2_dp*REAL(2*FLOOR(point(1)) + 1, dp) + 0.07_dp*point(2) + 0.01_dp*point(2)*point(3), &
+                           0.3_dp*REAL(2*FLOOR(point(2)) + 1, dp) + 0.07_dp*point(1) - 0.04_dp*point(3) + &
+                           0.01_dp*point(1)*point(3), &
+                           -0.1_dp*REAL(2*FLOOR(point(3)) + 1, dp) - 0.04_dp*point(2) + 0.01_dp*point(1)*point(2)]
+               gradient = MATMUL(TRANSPOSE(inverse), gradient)
+               IF (ABS(sampled_value - expected) > 3.e-13_dp .OR. MAXVAL(ABS(derivative - gradient)) > 3.e-13_dp) THEN
+                  ERROR STOP "External-potential interpolation lost the sheared-cell energy or gradient."
+               END IF
+            END IF
+            DO window = 1, 2
+               step = 1.e-4_dp/REAL(window, dp)
+               DO axis = 1, 3
+                  shifted = position
+                  shifted(axis) = shifted(axis) + step
+                  CALL interpolate_external_potential(shifted, potential, plus)
+                  shifted(axis) = position(axis) - step
+                  CALL interpolate_external_potential(shifted, potential, minus)
+                  IF (ABS((plus - minus)/(2.0_dp*step) - derivative(axis)) > 2.e-8_dp) THEN
+                     ERROR STOP "External-potential derivative differs from its interpolated energy."
+                  END IF
+               END DO
+            END DO
+         END DO
+         CALL potential%release()
+         DEALLOCATE (potential)
+         CALL pw_grid_release(grid)
+      END DO
+   END SUBROUTINE check_external_potential
+
+! **************************************************************************************************
 !> \brief Compare identical, permuted, redistributed, partial and empty PW grids.
 !> \param mode Layout variant; mode two changes only one rank's ordering.
 !> \author Thomas D. Kuehne (tkuehne@cp2k.org)
@@ -203,6 +644,11 @@ CONTAINS
          IF (mode == 5 .AND. j > nsource) expected = untouched
          IF (ABS(destination%array(i) - expected) > 1.e-14_dp) ERROR STOP 'Incorrect PW copy'
       END DO
+      IF (mode == 5) THEN
+         CALL pw_copy(source, destination)
+         IF (ANY(destination%array(:nsource) /= source%array) .OR. &
+             destination%array(ntarget) /= 0.0_dp) ERROR STOP 'Incorrect PW overwrite'
+      END IF
       DEALLOCATE (source%array, destination%array)
       CALL source_grid%para%group%free()
    END SUBROUTINE check_copy
@@ -462,6 +908,132 @@ CONTAINS
          CALL pw_grid_release(grid)
       END DO
    END SUBROUTINE check_pw_integral_and_poisson
+
+! **************************************************************************************************
+!> \brief Compare native FFT kernels with newly constructed strained-cell kernels.
+!>        Fixed reciprocal indices are matched across MPI layouts, including G0.
+! **************************************************************************************************
+   SUBROUTINE check_green_strain()
+      REAL(dp), PARAMETER :: step = 3.e-4_dp, shifts(4) = [step, -step, 2.0_dp*step, -2.0_dp*step]
+
+      INTEGER                                            :: alpha, axis, beta, ig, mask, sign_step, &
+                                                            test
+      REAL(dp) :: cell(3, 3), derivative, energy(2), norm, shifted_cell(3, 3), strain(3, 3), &
+         strain_energy(4, 2), stress(3, 3, 2), volume_ratio
+      REAL(dp), ALLOCATABLE                              :: response(:), shifted_values(:, :)
+      TYPE(greens_fn_type)                               :: green, shifted_green
+      TYPE(mp_comm_type)                                 :: comm
+      TYPE(pw_c1d_gs_type)                               :: a, b, matched, weighted
+      TYPE(pw_grid_type), POINTER                        :: dct_grid, grid, shifted_grid, super_grid
+      TYPE(pw_poisson_parameter_type)                    :: parameters
+      TYPE(pw_poisson_type)                              :: poisson
+      TYPE(pw_pool_type), POINTER                        :: pool, shifted_pool
+
+      CALL comm%set_handle(mp_comm_world%get_handle())
+      NULLIFY (dct_grid, grid, shifted_grid, super_grid, pool, shifted_pool)
+      ! x*K1(x) tends to one. The missing factor x in the I1 polynomial violates this limit.
+      CALL check_error(1.e-6_dp*bessk1(1.e-6_dp), 1.0_dp, 2.e-11_dp)
+      cell = 0.0_dp
+      DO axis = 1, 3
+         cell(axis, axis) = REAL(5 + 4*axis, dp)
+      END DO
+      DO mask = 0, 9
+         parameters%solver = pw_poisson_analytic
+         parameters%periodic = MERGE(1, 0, BTEST(mask, [0, 1, 2]))
+         IF (mask == 8) THEN
+            parameters%solver = pw_poisson_mt
+            parameters%periodic = [1, 1, 0]
+            parameters%mt_alpha = 1.0_dp
+         ELSE IF (mask == 9) THEN
+            parameters%solver = pw_poisson_mt
+            parameters%periodic = 0
+            parameters%mt_alpha = 1.0_dp
+         END IF
+         ! The isolated MT kernel uses the native FFT of its real-space long-range part.
+         CALL pw_grid_create(grid, comm, cell, grid_span=HALFSPACE, npts=[5, 5, 5], odd=.TRUE., fft_usage=(mask == 9))
+         CALL pw_pool_create(pool, grid)
+         CALL pw_green_create(green, parameters, cell, pool, super_grid, dct_grid)
+         CALL matched%create(grid)
+         CALL a%create(grid)
+         CALL b%create(grid)
+         CALL weighted%create(grid)
+         DO ig = 1, SIZE(a%array)
+            norm = 1.0_dp + REAL(SUM(grid%g_hat(:, ig)**2), dp)
+            a%array(ig) = CMPLX(1.0_dp, 0.3_dp*SIN(REAL(SUM(grid%g_hat(:, ig)), dp)), dp)/norm
+            b%array(ig) = CMPLX(-0.2_dp, 0.5_dp*SIN(REAL(DOT_PRODUCT([1, 2, 3], grid%g_hat(:, ig)), dp)), dp)/norm
+         END DO
+         ALLOCATE (poisson%pw_pools(1))
+         CALL pw_pool_create(poisson%pw_pools(1)%pool, grid)
+         poisson%pw_level = 1
+         poisson%parameters = parameters
+         CALL pw_poisson_set(poisson, cell_hmat=cell, use_level=1)
+         CALL pw_poisson_solve(poisson, a, energy(1), h_stress=stress(:, :, 1))
+         CALL pw_poisson_solve(poisson, a, energy(2), h_stress=stress(:, :, 2), aux_density=b)
+         weighted%array = green%influence_fn%array*a%array
+         CALL check_error(energy(1), 0.5_dp*pw_integral_ab(a, weighted), 3.e-13_dp)
+         CALL check_error(energy(2), 0.5_dp*pw_integral_ab(b, weighted), 3.e-13_dp)
+         IF (mask == 0) THEN
+            CALL pw_poisson_solve(poisson, a, energy(1), h_stress=stress(:, :, 1), greenfn=green%influence_fn)
+            CALL check_error(energy(1), 0.5_dp*pw_integral_ab(a, weighted), 3.e-13_dp)
+         END IF
+         DO axis = 1, 3
+            IF (parameters%periodic(axis) == 1) CYCLE
+            CALL check_error(MAXVAL(ABS(stress(axis, :, :))), 0.0_dp, 0.0_dp)
+            CALL check_error(MAXVAL(ABS(stress(:, axis, :))), 0.0_dp, 0.0_dp)
+         END DO
+         ALLOCATE (response(SIZE(matched%array)), shifted_values(SIZE(matched%array), 4))
+         strain = 0.0_dp
+         CALL pw_green_strain_response(green, strain, response)
+         CALL check_error(MAXVAL(ABS(response)), 0.0_dp, 0.0_dp)
+         DO alpha = 1, 3
+            IF (parameters%periodic(alpha) == 0) CYCLE
+            DO beta = 1, 3
+               IF (parameters%periodic(beta) == 0) CYCLE
+               strain = 0.0_dp
+               strain(alpha, beta) = 1.0_dp
+               CALL pw_green_strain_response(green, strain, response)
+               DO sign_step = 1, 4
+                  shifted_cell = cell + shifts(sign_step)*MATMUL(strain, cell)
+                  CALL pw_grid_create(shifted_grid, comm, shifted_cell, grid_span=HALFSPACE, &
+                                      npts=[5, 5, 5], odd=.TRUE., fft_usage=.FALSE.)
+                  CALL pw_pool_create(shifted_pool, shifted_grid)
+                  CALL pw_green_create(shifted_green, parameters, shifted_cell, shifted_pool, super_grid, dct_grid)
+                  CALL pw_copy_match(shifted_green%influence_fn, matched)
+                  shifted_values(:, sign_step) = REAL(matched%array, dp)
+                  ! Hold Fourier charges V*rho fixed. The reciprocal integral
+                  ! uses the original volume, so divide once by V_strained/V.
+                  volume_ratio = 1.0_dp
+                  IF (alpha == beta) volume_ratio = 1.0_dp + shifts(sign_step)
+                  weighted%array = matched%array*a%array
+                  strain_energy(sign_step, 1) = 0.5_dp*pw_integral_ab(a, weighted)/volume_ratio
+                  strain_energy(sign_step, 2) = 0.5_dp*pw_integral_ab(b, weighted)/volume_ratio
+                  CALL pw_green_release(shifted_green, shifted_pool)
+                  CALL pw_pool_release(shifted_pool)
+                  CALL pw_grid_release(shifted_grid)
+               END DO
+               DO test = 1, 2
+                  derivative = (8.0_dp*(strain_energy(1, test) - strain_energy(2, test)) &
+                                - strain_energy(3, test) + strain_energy(4, test))/(12.0_dp*step)
+                  CALL check_error(stress(alpha, beta, test), -derivative, 3.e-9_dp)
+               END DO
+               DO ig = 1, SIZE(response)
+                  derivative = (8.0_dp*(shifted_values(ig, 1) - shifted_values(ig, 2)) &
+                                - shifted_values(ig, 3) + shifted_values(ig, 4))/(12.0_dp*step)
+                  CALL check_error(response(ig), derivative, 3.e-9_dp)
+               END DO
+            END DO
+         END DO
+         DEALLOCATE (response, shifted_values)
+         CALL matched%release()
+         CALL a%release()
+         CALL b%release()
+         CALL weighted%release()
+         CALL poisson%release()
+         CALL pw_green_release(green, pool)
+         CALL pw_pool_release(pool)
+         CALL pw_grid_release(grid)
+      END DO
+   END SUBROUTINE check_green_strain
 
 ! **************************************************************************************************
 !> \brief Compare the MT2D kernel and in-plane virial with independent strained-cell energies.

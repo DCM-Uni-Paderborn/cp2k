@@ -74,6 +74,7 @@ MODULE qs_force
    USE qs_scf_post_scf,                 ONLY: qs_scf_compute_properties
    USE qs_subsys_types,                 ONLY: qs_subsys_set,&
                                               qs_subsys_type
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE ri_environment_methods,          ONLY: build_ri_matrices
    USE rt_propagation_forces,           ONLY: calc_c_mat_force,&
@@ -344,7 +345,8 @@ CONTAINS
          !swap external_e_potential before external_c_potential, to ensure
          !that external potential on grid is loaded before calculating energy of cores
          CALL external_e_potential(qs_env)
-         IF (.NOT. dft_control%qs_control%gapw) THEN
+         CALL get_qs_env(qs_env, ks_env=ks_env)
+         IF (.NOT. dft_control%qs_control%gapw .OR. qs_upf_inverse_scf_active(ks_env)) THEN
             CALL external_c_potential(qs_env, calculate_forces=.TRUE.)
          END IF
          ! RIGPW  matrices
@@ -439,9 +441,10 @@ CONTAINS
          particle_set(iatom)%f = -force(ikind)%total(1:3, i)
       END DO
 
-      NULLIFY (cell, virial, energy)
-      CALL get_qs_env(qs_env=qs_env, cell=cell, virial=virial, energy=energy)
+      NULLIFY (cell, virial, energy, ks_env)
+      CALL get_qs_env(qs_env=qs_env, cell=cell, virial=virial, energy=energy, ks_env=ks_env)
       IF (virial%pv_availability) THEN
+         CALL get_ks_env(ks_env, upf_inverse=inverse)
          CALL para_env%sum(virial%pv_overlap)
          CALL para_env%sum(virial%pv_ekinetic)
          CALL para_env%sum(virial%pv_ppl)
@@ -475,8 +478,6 @@ CONTAINS
                END IF
             END IF
             hartree_measure = 2.0_dp*(energy%hartree + energy%sccs_pol)
-            CALL get_qs_env(qs_env, ks_env=ks_env)
-            CALL get_ks_env(ks_env, upf_inverse=inverse)
             IF (ASSOCIATED(inverse)) THEN
                ! The complete inverse Coulomb response already differentiates its Fourier measure.
                IF (ASSOCIATED(inverse%coulomb)) hartree_measure = 0.0_dp
@@ -487,7 +488,8 @@ CONTAINS
                virial%pv_virial(i, i) = virial%pv_virial(i, i) - energy%exc &
                                         - hartree_measure
                virial%pv_exc(i, i) = virial%pv_exc(i, i) - energy%exc
-               IF (dft_control%do_admm) THEN
+               ! The complete original-UPF auxiliary response already includes this measure.
+               IF (dft_control%do_admm .AND. .NOT. qs_upf_inverse_scf_active(ks_env)) THEN
                   virial%pv_exc(i, i) = virial%pv_exc(i, i) - energy%exc_aux_fit
                   virial%pv_virial(i, i) = virial%pv_virial(i, i) - energy%exc_aux_fit
                END IF
@@ -496,7 +498,10 @@ CONTAINS
                ! There should be a more elegant solution to that ...
             END DO
          END IF
-         IF ((.NOT. virial%pv_numer) .AND. COUNT(cell%perd /= 0) == 2) THEN
+         IF ((.NOT. virial%pv_numer) .AND. COUNT(cell%perd /= 0) == 0 .AND. ASSOCIATED(inverse)) THEN
+            CALL project_virial_to_periodic_subspace(virial, cell%perd)
+         END IF
+         IF ((.NOT. virial%pv_numer) .AND. COUNT(cell%perd /= 0) >= 1 .AND. COUNT(cell%perd /= 0) <= 2) THEN
             SELECT CASE (dft_control%qs_control%method_id)
             CASE (do_method_gapw, do_method_gapw_xc, do_method_gpw, &
                   do_method_lrigpw, do_method_ofgpw, do_method_rigpw)

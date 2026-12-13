@@ -63,6 +63,8 @@ MODULE qs_ks_types
                                               qs_upf_inverse_scf_type
    USE qs_uspp_types,                   ONLY: qs_uspp_release,&
                                               qs_uspp_type
+   USE skala_density_constraints,       ONLY: skala_density_constraints_reset,&
+                                              skala_density_constraints_type
    USE skala_env_types,                 ONLY: skala_gpw_state_type
    USE task_list_types,                 ONLY: deallocate_task_list,&
                                               task_list_type
@@ -77,6 +79,7 @@ MODULE qs_ks_types
 
    PUBLIC :: qs_ks_env_type, qs_ks_env_create, qs_ks_did_change
    PUBLIC :: qs_ks_release, qs_ks_part_release, get_ks_env, set_ks_env
+   PUBLIC :: qs_ks_release_w
 
 ! **************************************************************************************************
 !> \brief calculation environment to calculate the ks matrix,
@@ -155,6 +158,7 @@ MODULE qs_ks_types
 
       TYPE(qs_uspp_type), POINTER                           :: uspp => NULL()
       TYPE(qs_upf_inverse_scf_type), POINTER                :: upf_inverse => NULL()
+      TYPE(skala_density_constraints_type), POINTER        :: skala_constraints => NULL()
 
       TYPE(kpoint_transitional_type)                        :: matrix_ks, &
                                                                matrix_s, &
@@ -234,6 +238,7 @@ CONTAINS
       CALL qs_rho_create(ks_env%rho)
       ALLOCATE (ks_env%rho_xc)
       CALL qs_rho_create(ks_env%rho_xc)
+      ALLOCATE (ks_env%skala_constraints)
    END SUBROUTINE qs_ks_env_create
 
 ! **************************************************************************************************
@@ -333,7 +338,8 @@ CONTAINS
 !> \param matrix_metric_kp Metric in the image-indexed representation.
 !> \param upf_inverse ...
 !> \param skala ...
-!> \param rho_nlcc_tau_g Per-spin model-core kinetic density on the auxiliary grid.
+!> \param skala_constraints ...
+!> \param rho_nlcc_tau_g Model-core kinetic density per spin in reciprocal space.
 ! **************************************************************************************************
    SUBROUTINE get_ks_env(ks_env, v_hartree_rspace, &
                          s_mstruct_changed, rho_changed, exc_accint, &
@@ -356,7 +362,7 @@ CONTAINS
                          molecule_kind_set, molecule_set, subsys, cp_subsys, virial, results, atprop, &
                          nkind, natom, dft_control, dbcsr_dist, distribution_2d, pw_env, &
                          para_env, blacs_env, nelectron_total, nelectron_spin, uspp, matrix_metric, &
-                         matrix_metric_kp, upf_inverse, skala, rho_nlcc_tau_g)
+                         matrix_metric_kp, upf_inverse, skala, skala_constraints, rho_nlcc_tau_g)
 
       TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
       TYPE(pw_r3d_rs_type), OPTIONAL, POINTER            :: v_hartree_rspace
@@ -417,6 +423,8 @@ CONTAINS
       TYPE(dbcsr_p_type), OPTIONAL, POINTER              :: matrix_metric(:), matrix_metric_kp(:, :)
       TYPE(qs_upf_inverse_scf_type), OPTIONAL, POINTER   :: upf_inverse
       TYPE(skala_gpw_state_type), OPTIONAL, POINTER      :: skala
+      TYPE(skala_density_constraints_type), OPTIONAL, &
+         POINTER                                         :: skala_constraints
       TYPE(pw_c1d_gs_type), OPTIONAL, POINTER            :: rho_nlcc_tau_g
 
       IF (.NOT. ASSOCIATED(ks_env%subsys)) CPABORT("get_ks_env: subsys not associated")
@@ -430,6 +438,7 @@ CONTAINS
       IF (PRESENT(v_hartree_rspace)) v_hartree_rspace => ks_env%v_hartree_rspace
 
       IF (PRESENT(upf_inverse)) upf_inverse => ks_env%upf_inverse
+      IF (PRESENT(skala_constraints)) skala_constraints => ks_env%skala_constraints
       IF (PRESENT(uspp)) uspp => ks_env%uspp
       ! Eigensolvers and electron counts use the metric. AO integrals continue to use matrix_s.
       IF (PRESENT(matrix_metric)) THEN
@@ -617,7 +626,7 @@ CONTAINS
 !> \param uspp Prepared USPP state whose ownership is transferred to the KS environment.
 !> \param upf_inverse ...
 !> \param skala ...
-!> \param rho_nlcc_tau_g Per-spin model-core kinetic density on the auxiliary grid.
+!> \param rho_nlcc_tau_g Model-core kinetic density per spin in reciprocal space.
 ! **************************************************************************************************
    SUBROUTINE set_ks_env(ks_env, v_hartree_rspace, &
                          s_mstruct_changed, rho_changed, exc_accint, &
@@ -810,6 +819,11 @@ CONTAINS
    SUBROUTINE qs_ks_release(ks_env)
       TYPE(qs_ks_env_type), INTENT(INOUT)                :: ks_env
 
+      IF (ASSOCIATED(ks_env%skala_constraints)) THEN
+         CALL skala_density_constraints_reset(ks_env%skala_constraints)
+         DEALLOCATE (ks_env%skala_constraints)
+         NULLIFY (ks_env%skala_constraints)
+      END IF
       CALL qs_upf_inverse_scf_release(ks_env%upf_inverse)
       CALL qs_uspp_release(ks_env%uspp)
 
@@ -926,6 +940,17 @@ CONTAINS
    END SUBROUTINE qs_ks_release
 
 ! **************************************************************************************************
+!> \brief Releases the owned energy-weighted density matrix in its original allocation layout.
+!> \param ks_env KS environment owning the matrix
+! **************************************************************************************************
+   SUBROUTINE qs_ks_release_w(ks_env)
+      TYPE(qs_ks_env_type), INTENT(INOUT)                :: ks_env
+
+      CALL kpoint_transitional_release(ks_env%matrix_w)
+
+   END SUBROUTINE qs_ks_release_w
+
+! **************************************************************************************************
 !> \brief releases part of the ks_env
 !> \param ks_env the ks_env to be released
 !> \par History
@@ -934,6 +959,7 @@ CONTAINS
    SUBROUTINE qs_ks_part_release(ks_env)
       TYPE(qs_ks_env_type), INTENT(INOUT)                :: ks_env
 
+      IF (ASSOCIATED(ks_env%skala_constraints)) CALL skala_density_constraints_reset(ks_env%skala_constraints)
       CALL qs_upf_inverse_scf_release(ks_env%upf_inverse)
       CALL qs_uspp_release(ks_env%uspp)
 

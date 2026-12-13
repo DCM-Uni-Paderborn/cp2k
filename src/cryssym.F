@@ -17,7 +17,8 @@ MODULE cryssym
    USE kinds,                           ONLY: dp
    USE kpsym,                           ONLY: group1s
    USE lebedev,                         ONLY: lebedev_preserves_average
-   USE mathlib,                         ONLY: inv_3x3
+   USE mathlib,                         ONLY: det_3x3,&
+                                              inv_3x3
    USE spglib_f08,                      ONLY: spg_get_international,&
                                               spg_get_major_version,&
                                               spg_get_micro_version,&
@@ -31,14 +32,13 @@ MODULE cryssym
 
    IMPLICIT NONE
    PRIVATE
-   PUBLIC :: crys_sym_lattice_rotations
    PUBLIC :: csym_type, release_csym_type, print_crys_symmetry, print_kp_symmetry
-   PUBLIC :: crys_sym_gen, kpoint_gen, kpoint_gen_general
+   PUBLIC :: crys_sym_gen, kpoint_gen, kpoint_gen_general, crys_sym_cartesian_halfturn
    PUBLIC :: crys_sym_grid_compatible, crys_sym_grid_type
+   PUBLIC :: crys_sym_lattice_rotations
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cryssym'
 
-   !> Uniform quadrature, reciprocal cutoff shape and optional tensor-product interpolation.
    TYPE crys_sym_grid_type
       INTEGER                                     :: npts(3) = 0
       LOGICAL                                     :: spherical = .FALSE.
@@ -54,6 +54,8 @@ MODULE cryssym
       LOGICAL                                     :: symlib = .FALSE.
       LOGICAL                                     :: fullgrid = .FALSE.
       LOGICAL                                     :: inversion_only = .FALSE.
+      LOGICAL                                     :: cartesian_half_turns = .FALSE.
+      LOGICAL                                     :: proper_rotations_only = .FALSE.
       TYPE(crys_sym_grid_type), ALLOCATABLE        :: integration_grids(:)
       REAL(dp), ALLOCATABLE                        :: angular_rotations(:, :, :)
       LOGICAL                                     :: spglib_reduction = .FALSE.
@@ -92,6 +94,73 @@ MODULE cryssym
    END TYPE csym_type
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Identity or a proper half-turn about one of the Cartesian axes.
+!> \param rotation Cartesian spatial action, independently of scalar time reversal.
+!> \return Whether the action is a diagonal sign matrix with positive determinant.
+! **************************************************************************************************
+   PURE LOGICAL FUNCTION crys_sym_cartesian_halfturn(rotation) RESULT(allowed)
+      REAL(dp), INTENT(IN)                               :: rotation(3, 3)
+
+      INTEGER                                            :: i
+      REAL(dp)                                           :: signs(3, 3)
+
+      signs = 0.0_dp
+      DO i = 1, 3
+         signs(i, i) = SIGN(1.0_dp, rotation(i, i))
+      END DO
+      allowed = MAXVAL(ABS(rotation - signs)) <= 1.e-12_dp .AND. &
+                signs(1, 1)*signs(2, 2)*signs(3, 3) > 0.0_dp
+   END FUNCTION crys_sym_cartesian_halfturn
+
+! **************************************************************************************************
+!> \brief Cartesian point group of a fixed reference lattice, independent of atoms and k points.
+!> \param hmat Cartesian reference lattice vectors in columns.
+!> \param rotations Orthogonal rotations, starting with the identity.
+! **************************************************************************************************
+   SUBROUTINE crys_sym_lattice_rotations(hmat, rotations)
+      REAL(dp), INTENT(IN)                               :: hmat(3, 3)
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: rotations(:, :, :)
+
+      REAL(dp), PARAMETER :: identity(3, 3) = RESHAPE([1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp, &
+         0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp], [3, 3])
+
+      INTEGER                                            :: first, n, operation
+      INTEGER, ALLOCATABLE                               :: lattice_rotations(:, :, :)
+      REAL(dp)                                           :: delta, rotation(3, 3)
+      TYPE(csym_type)                                    :: symmetry
+
+      ! An approximate metric symmetry must not define the angular integration rule.
+      delta = 128.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(hmat)))
+      CALL crys_sym_gen(symmetry, RESHAPE([0.0_dp, 0.0_dp, 0.0_dp], [3, 1]), [1], hmat, &
+                        delta=delta, use_spglib=spg_get_major_version() > 0)
+      IF (symmetry%symlib) THEN
+         ALLOCATE (lattice_rotations(3, 3, symmetry%n_operations))
+         CALL setup_spglib_operations(symmetry, lattice_rotations, n)
+      ELSE
+         CALL setup_k290_operations(symmetry)
+         n = symmetry%nrtot
+      END IF
+      first = 0
+      DO operation = 1, n
+         rotation = symmetry%rt(:, :, operation)
+         IF (MAXVAL(ABS(MATMUL(TRANSPOSE(rotation), rotation) - identity)) > 1.e-12_dp) THEN
+            first = 0
+            EXIT
+         END IF
+         IF (MAXVAL(ABS(rotation - identity)) <= 1.e-12_dp) first = operation
+      END DO
+      IF (first > 0) THEN
+         ALLOCATE (rotations, SOURCE=symmetry%rt(:, :, :n))
+         rotations(:, :, first) = rotations(:, :, 1)
+         rotations(:, :, 1) = identity
+      ELSE
+         ALLOCATE (rotations(3, 3, 1))
+         rotations(:, :, 1) = identity
+      END IF
+      CALL release_csym_type(symmetry)
+   END SUBROUTINE crys_sym_lattice_rotations
 
 ! **************************************************************************************************
 !> \brief Whether a fractional Seitz operation preserves the real and reciprocal grids.
@@ -157,8 +226,8 @@ CONTAINS
       LOGICAL, INTENT(OUT)                               :: valid
 
       INTEGER                                            :: atom
-      REAL(dp)                                           :: actual(3), cartesian(3, 3), &
-                                                            difference(3), rotated(3), tolerance
+      REAL(dp)                                           :: actual(3), difference(3), rotated(3), &
+                                                            tolerance
 
       valid = .FALSE.
       IF (csym%nat < 1 .OR. SIZE(permutation) /= csym%nat) RETURN
@@ -167,11 +236,9 @@ CONTAINS
       difference = rotated + translation - csym%scoord(:, permutation(1))
       actual = csym%scoord(:, permutation(1)) + ANINT(difference) - rotated
       IF (.NOT. crys_sym_grid_compatible(rotation, actual, csym%integration_grids)) RETURN
-      ! The atom-centered XC and radial quadratures share the cubic symmetries of a Lebedev rule.
-      cartesian = MATMUL(csym%hmat, MATMUL(rotation, inv_3x3(csym%hmat)))
-      IF (MAXVAL(ABS(cartesian - ANINT(cartesian))) > 1.e-12_dp) RETURN
       IF (ALLOCATED(csym%angular_rotations)) THEN
-         IF (.NOT. lebedev_preserves_average(cartesian, csym%angular_rotations)) RETURN
+         IF (.NOT. lebedev_preserves_average(MATMUL(csym%hmat, MATMUL(rotation, inv_3x3(csym%hmat))), &
+                                             csym%angular_rotations)) RETURN
       END IF
       tolerance = 512.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(csym%scoord)))* &
                   MAX(1.0_dp, MAXVAL(ABS(rotation)))
@@ -229,6 +296,8 @@ CONTAINS
       IF (ALLOCATED(csym%ibrot)) THEN
          DEALLOCATE (csym%ibrot)
       END IF
+      IF (ALLOCATED(csym%integration_grids)) DEALLOCATE (csym%integration_grids)
+      IF (ALLOCATED(csym%angular_rotations)) DEALLOCATE (csym%angular_rotations)
 
       IF (ALLOCATED(csym%integration_grids)) DEALLOCATE (csym%integration_grids)
       IF (ALLOCATED(csym%angular_rotations)) DEALLOCATE (csym%angular_rotations)
@@ -350,21 +419,22 @@ CONTAINS
 !> \param inversion_symmetry_only ...
 !> \param use_spglib_reduction ...
 !> \param use_spglib_backend ...
+!> \param cartesian_half_turns Restrict spatial operations to the Cartesian proper half-turn group.
 !> \param integration_grids Active uniform integration grids and reciprocal cutoff shapes.
+!> \param proper_rotations_only Exclude determinant-negative spatial operations.
 !> \param angular_rotations Point group defining the atom-centered angular rule.
 ! **************************************************************************************************
    SUBROUTINE kpoint_gen(csym, nk, symm, shift, full_grid, gamma_centered, &
-                         inversion_symmetry_only, use_spglib_reduction, use_spglib_backend, &
-                         integration_grids, angular_rotations)
+                         inversion_symmetry_only, use_spglib_reduction, use_spglib_backend, cartesian_half_turns, &
+                         integration_grids, proper_rotations_only, angular_rotations)
       TYPE(csym_type)                                    :: csym
       INTEGER, INTENT(IN)                                :: nk(3)
       LOGICAL, INTENT(IN), OPTIONAL                      :: symm
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: shift(3)
-      LOGICAL, INTENT(IN), OPTIONAL                      :: full_grid, gamma_centered, &
-                                                            inversion_symmetry_only, &
-                                                            use_spglib_reduction, &
-                                                            use_spglib_backend
+      LOGICAL, INTENT(IN), OPTIONAL :: full_grid, gamma_centered, inversion_symmetry_only, &
+         use_spglib_reduction, use_spglib_backend, cartesian_half_turns
       TYPE(crys_sym_grid_type), INTENT(IN), OPTIONAL     :: integration_grids(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: proper_rotations_only
       REAL(dp), INTENT(IN), OPTIONAL                     :: angular_rotations(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'kpoint_gen'
@@ -408,6 +478,10 @@ CONTAINS
          inversion_only = .FALSE.
       END IF
       csym%inversion_only = inversion_only
+      csym%cartesian_half_turns = .FALSE.
+      IF (PRESENT(cartesian_half_turns)) csym%cartesian_half_turns = cartesian_half_turns
+      csym%proper_rotations_only = .FALSE.
+      IF (PRESENT(proper_rotations_only)) csym%proper_rotations_only = proper_rotations_only
       IF (ALLOCATED(csym%integration_grids)) DEALLOCATE (csym%integration_grids)
       IF (PRESENT(integration_grids)) ALLOCATE (csym%integration_grids, SOURCE=integration_grids)
       IF (ALLOCATED(csym%angular_rotations)) DEALLOCATE (csym%angular_rotations)
@@ -456,25 +530,19 @@ CONTAINS
       csym%kplink = 0
       kpop = 0
 
-      ! go through all the options
-      IF (csym%symlib) THEN
+      CALL full_grid_gen(nk, xkp, wkp, csym%wvk0, gamma_centered=gamma_mesh)
+      IF (fullmesh) THEN
+         ! FULL_GRID retains every point, including time-reversed partners.
+         DO i = 1, nkpts
+            csym%kplink(1, i) = i
+         END DO
+      ELSE IF (csym%symlib) THEN
          ! symmetry library is available
-         IF (fullmesh) THEN
-            ! full mesh requested
-            CALL full_grid_gen(nk, xkp, wkp, shift, gamma_centered=gamma_mesh)
-            IF (csym%istriz == 1) THEN
-               ! use inversion symmetry
-               CALL inversion_symm(xkp, wkp, csym%kplink(1, :), nk)
-            ELSE
-               ! full kpoint mesh is used
-            END IF
-         ELSE IF (csym%istriz /= 1 .OR. inversion_only) THEN
+         IF (csym%istriz /= 1 .OR. inversion_only) THEN
             ! use inversion symmetry
-            CALL full_grid_gen(nk, xkp, wkp, shift, gamma_centered=gamma_mesh)
             CALL inversion_symm(xkp, wkp, csym%kplink(1, :), nk)
          ELSE
             ! use symmetry library to reduce k-points
-            CALL full_grid_gen(nk, xkp, wkp, shift, gamma_centered=gamma_mesh)
             IF (spglib_backend) THEN
                CALL kp_symmetry_spglib(csym, xkp, wkp, kpop)
             ELSE
@@ -484,15 +552,9 @@ CONTAINS
          END IF
       ELSE
          ! no symmetry library is available
-         CALL full_grid_gen(nk, xkp, wkp, shift, gamma_centered=gamma_mesh)
-         IF (csym%istriz == 1 .AND. .NOT. fullmesh .AND. .NOT. inversion_only) THEN
+         IF (csym%istriz == 1 .AND. .NOT. inversion_only) THEN
             ! fall back to the K290 atom mapping when SPGLIB is not linked
             CALL kp_symmetry(csym, xkp, wkp, kpop, use_spglib_reduction=.FALSE.)
-         ELSE IF (csym%istriz /= 1 .AND. fullmesh) THEN
-            ! full kpoint mesh is used
-            DO i = 1, nkpts
-               csym%kplink(1, i) = i
-            END DO
          ELSE
             ! use inversion symmetry
             CALL inversion_symm(xkp, wkp, csym%kplink(1, :), nk)
@@ -569,20 +631,24 @@ CONTAINS
 !> \param inversion_symmetry_only ...
 !> \param use_spglib_reduction ...
 !> \param use_spglib_backend ...
+!> \param cartesian_half_turns Restrict spatial operations to the Cartesian proper half-turn group.
 !> \param integration_grids Active uniform integration grids and reciprocal cutoff shapes.
+!> \param proper_rotations_only Exclude determinant-negative spatial operations.
 !> \param angular_rotations Point group defining the atom-centered angular rule.
 ! **************************************************************************************************
    SUBROUTINE kpoint_gen_general(csym, xkp_in, wkp_in, symm, full_grid, &
-                                 inversion_symmetry_only, use_spglib_reduction, use_spglib_backend, &
-                                 integration_grids, angular_rotations)
+                                 inversion_symmetry_only, use_spglib_reduction, use_spglib_backend, cartesian_half_turns, &
+                                 integration_grids, proper_rotations_only, angular_rotations)
       TYPE(csym_type)                                    :: csym
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: xkp_in
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: wkp_in
       LOGICAL, INTENT(IN), OPTIONAL                      :: symm, full_grid, &
                                                             inversion_symmetry_only, &
                                                             use_spglib_reduction, &
-                                                            use_spglib_backend
+                                                            use_spglib_backend, &
+                                                            cartesian_half_turns
       TYPE(crys_sym_grid_type), INTENT(IN), OPTIONAL     :: integration_grids(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: proper_rotations_only
       REAL(dp), INTENT(IN), OPTIONAL                     :: angular_rotations(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'kpoint_gen_general'
@@ -614,6 +680,10 @@ CONTAINS
 
       csym%fullgrid = fullmesh
       csym%inversion_only = inversion_only
+      csym%cartesian_half_turns = .FALSE.
+      IF (PRESENT(cartesian_half_turns)) csym%cartesian_half_turns = cartesian_half_turns
+      csym%proper_rotations_only = .FALSE.
+      IF (PRESENT(proper_rotations_only)) csym%proper_rotations_only = proper_rotations_only
       IF (ALLOCATED(csym%integration_grids)) DEALLOCATE (csym%integration_grids)
       IF (PRESENT(integration_grids)) ALLOCATE (csym%integration_grids, SOURCE=integration_grids)
       IF (ALLOCATED(csym%angular_rotations)) DEALLOCATE (csym%angular_rotations)
@@ -696,7 +766,7 @@ CONTAINS
       INTEGER, DIMENSION(:)                              :: kpop
       LOGICAL, INTENT(IN), OPTIONAL                      :: use_spglib_reduction
 
-      INTEGER                                            :: nc, nrot
+      INTEGER                                            :: i, nc, noperations, nrot
       INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: srot
       INTEGER, DIMENSION(48)                             :: ib
       LOGICAL                                            :: spglib_reduction
@@ -713,7 +783,15 @@ CONTAINS
       CALL detect_k290_symmetry(csym, a1, a2, a3, b1, b2, b3, alat, nc, ib, r)
       IF (spglib_reduction) CALL cite_reference(Togo2018)
 
-      IF (csym%n_operations > nc .AND. .NOT. spglib_reduction) THEN
+      ! Compare K290 coverage with the selected spatial subgroup, retaining the existing fallback.
+      noperations = csym%n_operations
+      IF (csym%proper_rotations_only) THEN
+         noperations = 0
+         DO i = 1, csym%n_operations
+            IF (det_3x3(REAL(csym%rotations(:, :, i), dp)) > 0.0_dp) noperations = noperations + 1
+         END DO
+      END IF
+      IF (noperations > nc .AND. .NOT. spglib_reduction .AND. .NOT. csym%cartesian_half_turns) THEN
          ALLOCATE (srot(3, 3, csym%n_operations))
          CALL setup_spglib_operations(csym, srot, nrot)
          CALL reduce_spglib_kpoint_mesh(csym, xkp, wkp, kpop, srot, nrot)
@@ -861,13 +939,17 @@ CONTAINS
       END DO
       csym%ibrot(1:nc) = ib(1:nc)
 
-      IF (ALLOCATED(csym%integration_grids)) THEN
+      IF (csym%cartesian_half_turns .OR. csym%proper_rotations_only .OR. ALLOCATED(csym%integration_grids)) THEN
          retained_mask = .TRUE.
          h_inv = inv_3x3(csym%hmat)
          DO i = 1, nc
-            rfrac = MATMUL(h_inv, MATMUL(csym%rt(:, :, i), csym%hmat))
-            CALL refine_grid_operation(csym, rfrac, csym%vt(:, i), csym%f0(:, i), grid_valid)
-            retained_mask(i) = grid_valid
+            IF (csym%cartesian_half_turns) retained_mask(i) = crys_sym_cartesian_halfturn(csym%rt(:, :, i))
+            IF (csym%proper_rotations_only) retained_mask(i) = retained_mask(i) .AND. det_3x3(csym%rt(:, :, i)) > 0.0_dp
+            IF (ALLOCATED(csym%integration_grids)) THEN
+               rfrac = MATMUL(h_inv, MATMUL(csym%rt(:, :, i), csym%hmat))
+               CALL refine_grid_operation(csym, rfrac, csym%vt(:, i), csym%f0(:, i), grid_valid)
+               retained_mask(i) = retained_mask(i) .AND. grid_valid
+            END IF
          END DO
          ALLOCATE (retained, SOURCE=PACK([(i, i=1, nc)], retained_mask(:nc)))
          CPASSERT(SIZE(retained) > 0)
@@ -986,6 +1068,13 @@ CONTAINS
                CALL refine_grid_operation(csym, REAL(frot, dp), translation, perm, valid)
                IF (.NOT. valid) CYCLE
             END IF
+            IF (csym%cartesian_half_turns) THEN
+               rfrac = REAL(frot, dp)
+               IF (.NOT. crys_sym_cartesian_halfturn(MATMUL(csym%hmat, MATMUL(rfrac, h_inv)))) CYCLE
+            END IF
+            IF (csym%proper_rotations_only) THEN
+               IF (det_3x3(REAL(frot, dp)) < 0.0_dp) CYCLE
+            END IF
             identity = ALL(frot == eye)
             zero_translation = ALL(ABS(csym%translations(1:3, iop) - &
                                        ANINT(csym%translations(1:3, iop))) <= eps)
@@ -1035,10 +1124,11 @@ CONTAINS
       INTEGER, ALLOCATABLE                               :: perm(:)
       INTEGER, DIMENSION(3, 3)                           :: eye, frot, irot
       LOGICAL                                            :: duplicate, identity, valid
-      REAL(dp)                                           :: translation(3)
+      REAL(dp)                                           :: h_inv(3, 3), translation(3)
 
       CPASSERT(csym%symlib)
 
+      h_inv = inv_3x3(csym%hmat)
       srot = 0
       eye = 0
       eye(1, 1) = 1
@@ -1046,7 +1136,7 @@ CONTAINS
       eye(3, 3) = 1
 
       nrot = 0
-      IF (ALLOCATED(csym%integration_grids)) ALLOCATE (perm(csym%nat))
+      ALLOCATE (perm(csym%nat))
       ! Keep the identity first, matching the representative k-point operation.
       DO pass = 1, 2
          DO iop = 1, csym%n_operations
@@ -1058,6 +1148,12 @@ CONTAINS
                IF (.NOT. valid) CYCLE
                CALL refine_grid_operation(csym, REAL(frot, dp), translation, perm, valid)
                IF (.NOT. valid) CYCLE
+            END IF
+            IF (csym%cartesian_half_turns) THEN
+               IF (.NOT. crys_sym_cartesian_halfturn(MATMUL(csym%hmat, MATMUL(REAL(frot, dp), h_inv)))) CYCLE
+            END IF
+            IF (csym%proper_rotations_only) THEN
+               IF (det_3x3(REAL(frot, dp)) < 0.0_dp) CYCLE
             END IF
             identity = ALL(frot == eye)
             IF (pass == 1 .AND. .NOT. identity) CYCLE
@@ -2099,53 +2195,5 @@ CONTAINS
       END IF
 
    END SUBROUTINE print_kp_symmetry
-
-! **************************************************************************************************
-!> \brief Cartesian point group of a fixed reference lattice, independent of atoms and k points.
-!> \param hmat Cartesian reference lattice vectors in columns.
-!> \param rotations Orthogonal rotations, starting with the identity.
-! **************************************************************************************************
-   SUBROUTINE crys_sym_lattice_rotations(hmat, rotations)
-      REAL(dp), INTENT(IN)                               :: hmat(3, 3)
-      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: rotations(:, :, :)
-
-      REAL(dp), PARAMETER :: identity(3, 3) = RESHAPE([1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp, &
-         0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp], [3, 3])
-
-      INTEGER                                            :: first, n, operation
-      INTEGER, ALLOCATABLE                               :: lattice_rotations(:, :, :)
-      REAL(dp)                                           :: delta, rotation(3, 3)
-      TYPE(csym_type)                                    :: symmetry
-
-      ! An approximate metric symmetry must not define the angular integration rule.
-      delta = 128.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(hmat)))
-      CALL crys_sym_gen(symmetry, RESHAPE([0.0_dp, 0.0_dp, 0.0_dp], [3, 1]), [1], hmat, &
-                        delta=delta, use_spglib=spg_get_major_version() > 0)
-      IF (symmetry%symlib) THEN
-         ALLOCATE (lattice_rotations(3, 3, symmetry%n_operations))
-         CALL setup_spglib_operations(symmetry, lattice_rotations, n)
-      ELSE
-         CALL setup_k290_operations(symmetry)
-         n = symmetry%nrtot
-      END IF
-      first = 0
-      DO operation = 1, n
-         rotation = symmetry%rt(:, :, operation)
-         IF (MAXVAL(ABS(MATMUL(TRANSPOSE(rotation), rotation) - identity)) > 1.e-12_dp) THEN
-            first = 0
-            EXIT
-         END IF
-         IF (MAXVAL(ABS(rotation - identity)) <= 1.e-12_dp) first = operation
-      END DO
-      IF (first > 0) THEN
-         ALLOCATE (rotations, SOURCE=symmetry%rt(:, :, :n))
-         rotations(:, :, first) = rotations(:, :, 1)
-         rotations(:, :, 1) = identity
-      ELSE
-         ALLOCATE (rotations(3, 3, 1))
-         rotations(:, :, 1) = identity
-      END IF
-      CALL release_csym_type(symmetry)
-   END SUBROUTINE crys_sym_lattice_rotations
 
 END MODULE cryssym

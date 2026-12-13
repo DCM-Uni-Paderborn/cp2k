@@ -97,7 +97,8 @@ MODULE pw_env_methods
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_kind_types,                   ONLY: get_qs_kind,&
-                                              has_augmented_upf,&
+                                              has_gaussian_upf,&
+                                              has_uspp,&
                                               qs_kind_type
    USE qs_rho0_types,                   ONLY: get_rho0_mpole,&
                                               rho0_mpole_type
@@ -105,6 +106,8 @@ MODULE pw_env_methods
         realspace_grid_desc_p_type, realspace_grid_desc_type, realspace_grid_input_type, &
         realspace_grid_type, rs_grid_create, rs_grid_create_descriptor, rs_grid_print, &
         rs_grid_release, rs_grid_release_descriptor
+   USE skala_gpw_functional,            ONLY: native_skala_uses_atom_composite_grid,&
+                                              xc_section_uses_native_skala_evaluator
    USE xc_input_constants,              ONLY: &
         xc_deriv_collocate, xc_deriv_nn10_smooth, xc_deriv_nn50_smooth, xc_deriv_pw, &
         xc_deriv_spline2, xc_deriv_spline2_smooth, xc_deriv_spline3, xc_deriv_spline3_smooth, &
@@ -357,9 +360,12 @@ CONTAINS
 
       ! methods that require smoothing or nearest neighbor have to use a plane distributed setup
       ! find the xc properties (FIXME this could miss other xc sections that operate on the grid ...)
-      pw_env%real_grid_interpolation = has_augmented_upf(qs_kind_set) .AND. &
-                                   (dft_control%qs_control%gpw .OR. dft_control%qs_control%gapw_xc .OR. dft_control%qs_control%gapw)
       xc_section => section_vals_get_subs_vals(input, "DFT%XC")
+      ! Preserve the ordinary GPW transfer for common-grid calculations without UPFs.
+      pw_env%real_grid_interpolation = has_gaussian_upf(qs_kind_set)
+      IF (xc_section_uses_native_skala_evaluator(xc_section)) THEN
+         IF (native_skala_uses_atom_composite_grid(xc_section)) pw_env%real_grid_interpolation = .TRUE.
+      END IF
       xc_deriv_method_id = section_get_ival(xc_section, "XC_GRID%XC_DERIV")
       xc_smooth_method_id = section_get_ival(xc_section, "XC_GRID%XC_SMOOTH_RHO")
       smooth_required = .FALSE.
@@ -827,7 +833,7 @@ CONTAINS
 
       eps_rho = dft_control%qs_control%eps_rho_rspace
       eps_gvg = dft_control%qs_control%eps_gvg_rspace
-      accurate_soft = dft_control%qs_control%gapw .AND. has_augmented_upf(qs_kind_set)
+      accurate_soft = dft_control%qs_control%gapw .AND. has_uspp(qs_kind_set)
 
       IF (dft_control%qs_control%gapw) THEN
          CALL get_qs_env(qs_env=qs_env, rho0_mpole=rho0_mpole)

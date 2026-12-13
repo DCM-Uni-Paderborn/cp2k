@@ -500,17 +500,27 @@ CONTAINS
 
       CALL keyword_create(keyword, __LOCATION__, name="USPP_METHOD", &
                           description="Orbital representation for scalar ultrasoft and PAW datasets. "// &
-                          "DIRECT expands soft orbitals. USPP DIRECT with LDA or GGA needs no full reference waves. "// &
-                          "PAW retains its one-center corrections in every representation. "// &
+                          "DIRECT expands soft orbitals. LDA/GGA USPP DIRECT does not require full reference waves. "// &
+                          "PAW retains its regular one-center corrections in every representation. "// &
                           "INVERSE_1C uses atom-local transformed projectors and native Gaussian kinetic integrals. "// &
                           "It requires nonoverlapping reconstruction and projector supports. "// &
                           "INVERSE retains couplings between reconstruction regions. "// &
-                          "Both inverse representations retain the original augmentation and reconstruction residuals.", &
+                          "Both inverse representations retain the original augmentation and finite reconstruction residuals. "// &
+                          "Spatial k-point reduction supports semilocal GPW, GAPW_XC and GAPW calculations.", &
                           usage="USPP_METHOD INVERSE_1C", &
                           enum_c_vals=s2a("DIRECT", "INVERSE", "INVERSE_1C"), &
                           enum_desc=s2a("Soft Gaussian orbitals", "General coupled inverse", "Nonoverlapping atom-local inverse"), &
                           enum_i_vals=[uspp_method_direct, uspp_method_inverse, uspp_method_inverse_1c], &
                           default_i_val=uspp_method_inverse_1c)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="UPF_ANGULAR_REFERENCE_CELL", &
+                          description="Reference lattice for the angular quadrature of original USPP and PAW. "// &
+                          "Restart files retain the three lattice vectors independently of the FFT grid. "// &
+                          "By default the angular reference is the Quickstep reference cell.", &
+                          usage="UPF_ANGULAR_REFERENCE_CELL ax ay az bx by bz cx cy cz", &
+                          n_var=9, type_of_var=real_t, unit_str="bohr")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 

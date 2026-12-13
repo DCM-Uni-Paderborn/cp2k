@@ -59,6 +59,7 @@ MODULE qs_tensors
                                               hfx_real_cache_type
    USE input_constants,                 ONLY: do_potential_coulomb,&
                                               do_potential_id,&
+                                              do_potential_long,&
                                               do_potential_mix_cl_trunc,&
                                               do_potential_short,&
                                               do_potential_truncated
@@ -103,11 +104,11 @@ MODULE qs_tensors
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_tensors'
 
-   PUBLIC :: build_3c_neighbor_lists, &
-             neighbor_list_3c_destroy, neighbor_list_3c_iterate, neighbor_list_3c_iterator_create, &
+   PUBLIC :: build_3c_neighbor_lists, build_3c_neighbor_lists_in_range, neighbor_list_3c_destroy, &
+             neighbor_list_3c_iterate, neighbor_list_3c_iterator_create, &
              neighbor_list_3c_iterator_destroy, get_3c_iterator_info, build_3c_integrals, &
-             build_2c_neighbor_lists, build_2c_integrals, cutoff_screen_factor, &
-             get_tensor_occupancy, compress_tensor, decompress_tensor, &
+             build_2c_neighbor_lists, build_2c_neighbor_lists_in_range, build_2c_integrals, &
+             cutoff_screen_factor, get_tensor_occupancy, compress_tensor, decompress_tensor, &
              build_3c_derivatives, build_2c_derivatives, calc_2c_virial, calc_3c_virial
 
    TYPE one_dim_int_array
@@ -145,10 +146,42 @@ CONTAINS
       TYPE(distribution_2d_type), OPTIONAL, POINTER      :: dist_2d
       INTEGER, INTENT(IN), OPTIONAL                      :: pot_to_rad
 
+      CALL build_2c_neighbor_lists_in_range(ij_list, basis_i, basis_j, potential_parameter, name, qs_env, &
+                                            sym_ij, molecular, dist_2d, pot_to_rad)
+   END SUBROUTINE build_2c_neighbor_lists
+
+! **************************************************************************************************
+!> \brief Build native two-center neighbors within an optional prescribed spatial domain.
+!>        The domain bounds the neighbor search without changing the integral operator.
+!> \param ij_list ...
+!> \param basis_i ...
+!> \param basis_j ...
+!> \param potential_parameter ...
+!> \param name ...
+!> \param qs_env ...
+!> \param sym_ij ...
+!> \param molecular ...
+!> \param dist_2d ...
+!> \param pot_to_rad ...
+!> \param max_distance Largest interatomic distance needed by the caller, in bohr.
+! **************************************************************************************************
+   SUBROUTINE build_2c_neighbor_lists_in_range(ij_list, basis_i, basis_j, potential_parameter, name, qs_env, &
+                                               sym_ij, molecular, dist_2d, pot_to_rad, max_distance)
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: ij_list
+      TYPE(gto_basis_set_p_type), DIMENSION(:)           :: basis_i, basis_j
+      TYPE(coulomb_operator_type), INTENT(IN)            :: potential_parameter
+      CHARACTER(LEN=*), INTENT(IN)                       :: name
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      LOGICAL, INTENT(IN), OPTIONAL                      :: sym_ij, molecular
+      TYPE(distribution_2d_type), OPTIONAL, POINTER      :: dist_2d
+      INTEGER, INTENT(IN), OPTIONAL                      :: pot_to_rad
+      REAL(dp), INTENT(IN), OPTIONAL                     :: max_distance
+
       INTEGER                                            :: ikind, nkind, pot_to_rad_prv
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: i_present, j_present
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: pair_radius
-      REAL(KIND=dp)                                      :: subcells
+      REAL(KIND=dp)                                      :: search_distance, subcells
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: i_radius, j_radius
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: cell
@@ -200,7 +233,8 @@ CONTAINS
             END IF
          END DO
 
-      ELSE IF (potential_parameter%potential_type == do_potential_coulomb) THEN
+      ELSE IF (potential_parameter%potential_type == do_potential_coulomb .OR. &
+               potential_parameter%potential_type == do_potential_long) THEN
 
          !Coulomb operator, virtually infinite range => set j_radius to arbitrarily large number
          DO ikind = 1, nkind
@@ -238,6 +272,13 @@ CONTAINS
 
       ALLOCATE (pair_radius(nkind, nkind), SOURCE=0.0_dp)
       CALL pair_radius_setup(i_present, j_present, i_radius, j_radius, pair_radius)
+      IF (PRESENT(max_distance)) THEN
+         CPASSERT(max_distance >= 0.0_dp)
+         ! The builder uses a strict radius test. Round the search bound upward
+         ! to retain pairs on the caller's inclusive fitting-domain boundary.
+         search_distance = max_distance + EPSILON(1.0_dp)*MAX(1.0_dp, max_distance)
+         pair_radius = MIN(pair_radius, search_distance)
+      END IF
 
       ALLOCATE (atom2d(nkind))
 
@@ -248,7 +289,7 @@ CONTAINS
 
       CALL atom2d_cleanup(atom2d)
 
-   END SUBROUTINE build_2c_neighbor_lists
+   END SUBROUTINE build_2c_neighbor_lists_in_range
 
 ! **************************************************************************************************
 !> \brief Build a 3-center neighbor list
@@ -281,7 +322,46 @@ CONTAINS
       INTEGER, INTENT(IN), OPTIONAL                      :: op_pos
       LOGICAL, INTENT(IN), OPTIONAL                      :: own_dist
 
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_3c_neighbor_lists'
+      CALL build_3c_neighbor_lists_in_range(ijk_list, basis_i, basis_j, basis_k, &
+                                            dist_3d, potential_parameter, name, qs_env, &
+                                            sym_ij, sym_jk, sym_ik, molecular, op_pos, own_dist)
+   END SUBROUTINE build_3c_neighbor_lists
+
+! **************************************************************************************************
+!> \brief Build three-center neighbors with an optional spatial bound on the j,k pair.
+!>        The bound restricts the search without modifying the integral operator.
+!> \param ijk_list ...
+!> \param basis_i ...
+!> \param basis_j ...
+!> \param basis_k ...
+!> \param dist_3d ...
+!> \param potential_parameter ...
+!> \param name ...
+!> \param qs_env ...
+!> \param sym_ij ...
+!> \param sym_jk ...
+!> \param sym_ik ...
+!> \param molecular ...
+!> \param op_pos ...
+!> \param own_dist ...
+!> \param max_jk_distance Largest required j,k interatomic distance, in bohr.
+! **************************************************************************************************
+   SUBROUTINE build_3c_neighbor_lists_in_range(ijk_list, basis_i, basis_j, basis_k, &
+                                               dist_3d, potential_parameter, name, qs_env, &
+                                               sym_ij, sym_jk, sym_ik, molecular, op_pos, own_dist, &
+                                               max_jk_distance)
+      TYPE(neighbor_list_3c_type), INTENT(OUT)           :: ijk_list
+      TYPE(gto_basis_set_p_type), DIMENSION(:)           :: basis_i, basis_j, basis_k
+      TYPE(distribution_3d_type), INTENT(IN)             :: dist_3d
+      TYPE(coulomb_operator_type), INTENT(IN)            :: potential_parameter
+      CHARACTER(LEN=*), INTENT(IN)                       :: name
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      LOGICAL, INTENT(IN), OPTIONAL                      :: sym_ij, sym_jk, sym_ik, molecular
+      INTEGER, INTENT(IN), OPTIONAL                      :: op_pos
+      LOGICAL, INTENT(IN), OPTIONAL                      :: own_dist
+      REAL(dp), INTENT(IN), OPTIONAL                     :: max_jk_distance
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_3c_neighbor_lists_in_range'
 
       INTEGER                                            :: handle, op_pos_prv, sym_level
       TYPE(coulomb_operator_type)                        :: pot_par_1, pot_par_2
@@ -307,9 +387,9 @@ CONTAINS
                                    qs_env, sym_ij=.FALSE., molecular=molecular, &
                                    dist_2d=dist_3d%dist_2d_1, pot_to_rad=1)
 
-      CALL build_2c_neighbor_lists(ijk_list%jk_list, basis_j, basis_k, pot_par_2, TRIM(name)//"_sub_2", &
-                                   qs_env, sym_ij=.FALSE., molecular=molecular, &
-                                   dist_2d=dist_3d%dist_2d_2, pot_to_rad=2)
+      CALL build_2c_neighbor_lists_in_range(ijk_list%jk_list, basis_j, basis_k, pot_par_2, TRIM(name)//"_sub_2", &
+                                            qs_env, sym_ij=.FALSE., molecular=molecular, &
+                                            dist_2d=dist_3d%dist_2d_2, pot_to_rad=2, max_distance=max_jk_distance)
 
       ijk_list%sym = symmetric_none
 
@@ -347,7 +427,7 @@ CONTAINS
       END IF
 
       CALL timestop(handle)
-   END SUBROUTINE build_3c_neighbor_lists
+   END SUBROUTINE build_3c_neighbor_lists_in_range
 
 ! **************************************************************************************************
 !> \brief Symmetry criterion
@@ -719,7 +799,7 @@ CONTAINS
           .OR. op_ij == do_potential_mix_cl_trunc) THEN
          dr_ij = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_ij == do_potential_coulomb) THEN
+      ELSE IF (op_ij == do_potential_coulomb .OR. op_ij == do_potential_long) THEN
          dr_ij = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -728,7 +808,7 @@ CONTAINS
           .OR. op_jk == do_potential_mix_cl_trunc) THEN
          dr_jk = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_jk == do_potential_coulomb) THEN
+      ELSE IF (op_jk == do_potential_coulomb .OR. op_jk == do_potential_long) THEN
          dr_jk = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -1035,7 +1115,7 @@ CONTAINS
           .OR. op_ij == do_potential_mix_cl_trunc) THEN
          dr_ij = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_ij == do_potential_coulomb) THEN
+      ELSE IF (op_ij == do_potential_coulomb .OR. op_ij == do_potential_long) THEN
          dr_ij = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -1044,7 +1124,7 @@ CONTAINS
           .OR. op_jk == do_potential_mix_cl_trunc) THEN
          dr_jk = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_jk == do_potential_coulomb) THEN
+      ELSE IF (op_jk == do_potential_coulomb .OR. op_jk == do_potential_long) THEN
          dr_jk = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -1692,7 +1772,7 @@ CONTAINS
           .OR. op_ij == do_potential_mix_cl_trunc) THEN
          dr_ij = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_ij == do_potential_coulomb) THEN
+      ELSE IF (op_ij == do_potential_coulomb .OR. op_ij == do_potential_long) THEN
          dr_ij = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -1701,7 +1781,7 @@ CONTAINS
           .OR. op_jk == do_potential_mix_cl_trunc) THEN
          dr_jk = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_jk == do_potential_coulomb) THEN
+      ELSE IF (op_jk == do_potential_coulomb .OR. op_jk == do_potential_long) THEN
          dr_jk = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -2216,7 +2296,7 @@ CONTAINS
           .OR. op_ij == do_potential_mix_cl_trunc) THEN
          dr_ij = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_ij == do_potential_coulomb) THEN
+      ELSE IF (op_ij == do_potential_coulomb .OR. op_ij == do_potential_long) THEN
          dr_ij = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF
@@ -2225,7 +2305,7 @@ CONTAINS
           .OR. op_jk == do_potential_mix_cl_trunc) THEN
          dr_jk = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ik = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op_jk == do_potential_coulomb) THEN
+      ELSE IF (op_jk == do_potential_coulomb .OR. op_jk == do_potential_long) THEN
          dr_jk = 1000000.0_dp
          dr_ik = 1000000.0_dp
       END IF

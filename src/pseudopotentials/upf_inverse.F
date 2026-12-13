@@ -49,14 +49,15 @@ MODULE upf_inverse
    END TYPE upf_inverse_atomic_type
 
    PUBLIC :: upf_inverse_type, upf_inverse_init, upf_inverse_project, upf_inverse_project_response
+   PUBLIC :: upf_inverse_project_adjoint
    PUBLIC :: upf_inverse_basis, upf_inverse_basis_response
    PUBLIC :: upf_inverse_operator, upf_inverse_operator_response
    PUBLIC :: upf_inverse_delta_init, upf_inverse_fields_init
    PUBLIC :: upf_inverse_kinetic_type, upf_inverse_kinetic_init, upf_inverse_kinetic_evaluate
    PUBLIC :: upf_inverse_atomic_type, upf_inverse_atomic_init, upf_inverse_kinetic_matrix
+   PUBLIC :: upf_inverse_atomic_difference_init
    PUBLIC :: upf_inverse_density_evaluate
    PUBLIC :: upf_inverse_atomic_residual
-   PUBLIC :: upf_inverse_atomic_difference_init
 
 CONTAINS
 
@@ -65,7 +66,7 @@ CONTAINS
 !>        Both factors of a nonlocal term use these transformed projectors. Original Q and
 !>        norm data remain independent and are not replaced by a partial-wave identity here.
 !>        The hard reference may be an AE or a harder NC wave, as supplied by its generator.
-!> \param pot Scalar UPF dataset and compatible projector-indexed hard/soft reference pairs.
+!> \param pot Original scalar NC/USPP and compatible projector-indexed hard/soft reference pairs.
 !> \param degree Largest Gaussian Cartesian degree plus derivatives or moments.
 !> \param atomic New owned one-center inverse, hard projectors and kinetic correction.
 !> \param info Zero on success, otherwise the atomic inverse-factorization status.
@@ -329,7 +330,7 @@ CONTAINS
       COMPLEX(dp), ALLOCATABLE                           :: mixed(:, :)
       INTEGER                                            :: n, np
 
-      np = SIZE(atomic%difference_kinetic, 1)
+      np = atomic%difference%nproj
       n = SIZE(coefficients, 2)
       CPASSERT(SIZE(coefficients, 1) == np)
       CPASSERT(ALL(SHAPE(delta_overlap) == [np, n]))
@@ -343,37 +344,8 @@ CONTAINS
    END SUBROUTINE upf_inverse_atomic_residual
 
 ! **************************************************************************************************
-!> \brief Independent valence kinetic augmentation from original projector-indexed AE/PS pairs.
-!>        Charge Q is not used. The noncompact PS table is retained over its full supplied mesh.
-!>        Only the compact AE-minus-PS difference is evaluated outside the reconstruction region.
-!>        This kernel does not supply a frozen-core kinetic density or a pseudization of tau.
-!> \param pot Original scalar dataset with compatible full-wave pairs.
-!> \param kinetic New radial caches in the original magnetic-projector order.
-! **************************************************************************************************
-   SUBROUTINE upf_inverse_kinetic_init(pot, kinetic)
-      TYPE(atom_upfpot_type), INTENT(IN), TARGET         :: pot
-      TYPE(upf_inverse_kinetic_type), INTENT(OUT)        :: kinetic
-
-      CLASS(upf_partial_waves_type), POINTER             :: waves
-      INTEGER                                            :: i
-      TYPE(atom_upfpot_type)                             :: radial
-
-      waves => inverse_reference_waves(pot)
-      CALL inverse_radial_data(pot, radial)
-      CALL upf_radial_fields_init(radial%r, radial%beta, radial%lbeta, kinetic%delta)
-      DO i = 1, pot%number_of_proj
-         IF (pot%r(1) == 0.0_dp) THEN
-            radial%beta(2:, i) = waves%ps_wfc(2:, i)/pot%r(2:)
-            radial%beta(1, i) = 0.0_dp
-         ELSE
-            radial%beta(:, i) = waves%ps_wfc(:, i)/pot%r
-         END IF
-      END DO
-      CALL upf_radial_fields_init(radial%r, radial%beta, radial%lbeta, kinetic%pseudo, finite_table=.TRUE.)
-   END SUBROUTINE upf_inverse_kinetic_init
-
-! **************************************************************************************************
 !> \brief Hard-minus-soft partial-wave density products and their Cartesian gradients.
+!>        Subtraction from the supplied Q gives the remaining one-center density kernel.
 !>        Factoring through Delta preserves compact support without subtracting two tails.
 !> \param fields Compatible hard/soft reference caches shared with the kinetic construction.
 !> \param displacement Point minus atomic center in bohr.
@@ -440,6 +412,36 @@ CONTAINS
          END DO
       END DO
    END SUBROUTINE upf_inverse_density_evaluate
+
+! **************************************************************************************************
+!> \brief Independent valence kinetic augmentation from original projector-indexed AE/PS pairs.
+!>        Charge Q is not used. The noncompact PS table is retained over its full supplied mesh.
+!>        Only the compact AE-minus-PS difference is evaluated outside the reconstruction region.
+!>        This kernel does not supply a frozen-core kinetic density or a pseudization of tau.
+!> \param pot Original scalar dataset with compatible full-wave pairs.
+!> \param kinetic New radial caches in the original magnetic-projector order.
+! **************************************************************************************************
+   SUBROUTINE upf_inverse_kinetic_init(pot, kinetic)
+      TYPE(atom_upfpot_type), INTENT(IN), TARGET         :: pot
+      TYPE(upf_inverse_kinetic_type), INTENT(OUT)        :: kinetic
+
+      CLASS(upf_partial_waves_type), POINTER             :: waves
+      INTEGER                                            :: i
+      TYPE(atom_upfpot_type)                             :: radial
+
+      waves => inverse_reference_waves(pot)
+      CALL inverse_radial_data(pot, radial)
+      CALL upf_radial_fields_init(radial%r, radial%beta, radial%lbeta, kinetic%delta)
+      DO i = 1, pot%number_of_proj
+         IF (pot%r(1) == 0.0_dp) THEN
+            radial%beta(2:, i) = waves%ps_wfc(2:, i)/pot%r(2:)
+            radial%beta(1, i) = 0.0_dp
+         ELSE
+            radial%beta(:, i) = waves%ps_wfc(:, i)/pot%r
+         END IF
+      END DO
+      CALL upf_radial_fields_init(radial%r, radial%beta, radial%lbeta, kinetic%pseudo, finite_table=.TRUE.)
+   END SUBROUTINE upf_inverse_kinetic_init
 
 ! **************************************************************************************************
 !> \brief One-half grad(AE_i).grad(AE_j) minus one-half grad(PS_i).grad(PS_j).
@@ -787,6 +789,43 @@ CONTAINS
       rhs(:, :) = beta_gaussian_response - MATMUL(beta_delta_response, coefficients)
       CALL upf_inverse_project(inverse, rhs, response)
    END SUBROUTINE upf_inverse_project_response
+
+! **************************************************************************************************
+!> \brief Propagate a real energy covector through K*W=B using the existing full LU factors.
+!>        The complex pairing is Re sum(conjg(G)*dW). Its reverse solve is K**H*GB=G,
+!>        with GK=-GB*W**H. No symmetry of K, occupation factor or regularization is assumed.
+!> \param inverse Original factored reconstruction matrix K.
+!> \param coefficients Original solution W.
+!> \param coefficients_covector Real energy derivative with respect to the complex W.
+!> \param beta_gaussian_covector Covector with respect to B.
+!> \param beta_delta_covector Covector with respect to K=I+P*Delta.
+! **************************************************************************************************
+   SUBROUTINE upf_inverse_project_adjoint(inverse, coefficients, coefficients_covector, &
+                                          beta_gaussian_covector, beta_delta_covector)
+      TYPE(upf_inverse_type), INTENT(IN)                 :: inverse
+      COMPLEX(KIND=dp), INTENT(IN)                       :: coefficients(:, :), &
+                                                            coefficients_covector(:, :)
+      COMPLEX(KIND=dp), INTENT(OUT)                      :: beta_gaussian_covector(:, :), &
+                                                            beta_delta_covector(:, :)
+
+      INTEGER                                            :: info, n, nrhs
+
+      EXTERNAL zgetrs
+
+      CPASSERT(inverse%ready)
+      n = inverse%nproj
+      nrhs = SIZE(coefficients, 2)
+      CPASSERT(SIZE(coefficients, 1) == n)
+      CPASSERT(ALL(SHAPE(coefficients_covector) == SHAPE(coefficients)))
+      CPASSERT(ALL(SHAPE(beta_gaussian_covector) == SHAPE(coefficients)))
+      CPASSERT(ALL(SHAPE(beta_delta_covector) == [n, n]))
+      beta_gaussian_covector = coefficients_covector
+      beta_delta_covector = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (n == 0 .OR. nrhs == 0) RETURN
+      CALL zgetrs('C', n, nrhs, inverse%lu, n, inverse%pivots, beta_gaussian_covector, n, info)
+      CPASSERT(info == 0)
+      beta_delta_covector = -MATMUL(beta_gaussian_covector, CONJG(TRANSPOSE(coefficients)))
+   END SUBROUTINE upf_inverse_project_adjoint
 
 ! **************************************************************************************************
 !> \brief Evaluate inverse images on a field batch: U*chi=chi-Delta*W.

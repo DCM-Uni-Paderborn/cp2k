@@ -307,6 +307,7 @@ list(
   hartree_local_types.F
   header.F
   hfx_admm_utils.F
+  hfx_ace_affine.F
   hfx_ace_methods.F
   hfx_communication.F
   hfx_compression_methods.F
@@ -530,7 +531,6 @@ list(
   pair_potential_types.F
   pair_potential_util.F
   particle_methods.F
-  paw_proj_set_types.F
   pexsi_interface.F
   pexsi_methods.F
   pexsi_types.F
@@ -659,9 +659,9 @@ list(
   qs_integrate_potential_product.F
   qs_integrate_potential_single.F
   qs_interactions.F
+  qs_ionic_charge.F
   qs_kernel_methods.F
   qs_kernel_types.F
-  qs_ionic_charge.F
   qs_kind_types.F
   qs_kinetic.F
   qs_kpoint_operators.F
@@ -941,7 +941,31 @@ list(
   xas_tdp_utils.F
   xas_tp_scf.F
   gapw_gspace_reconstruction.F
-  xray_diffraction.F)
+  xray_diffraction.F
+  aobasis/gaussian_coulomb_fields.F
+  common/compensated_arithmetic.F
+  pseudopotentials/gth_local_fields.F
+  pseudopotentials/gth_projector_fields.F
+  pseudopotentials/upf_inverse_exchange.F
+  pseudopotentials/upf_inverse_lattice.F
+  pseudopotentials/upf_inverse_precision.F
+  qs_atom_grid_partition.F
+  qs_skala_orbitals.F
+  qs_skala_scf.F
+  qs_upf_inverse_aux_density.F
+  qs_upf_inverse_aux_operator.F
+  qs_upf_inverse_aux_xc.F
+  qs_upf_inverse_background.F
+  qs_upf_inverse_basis.F
+  qs_upf_inverse_charge_metric.F
+  qs_upf_inverse_gaussian_centers.F
+  qs_upf_inverse_gth.F
+  qs_upf_inverse_gth_local.F
+  qs_upf_inverse_hfx.F
+  qs_upf_inverse_lattice.F
+  qs_upf_inverse_scf_response.F
+  xc/skala_density_constraints.F
+  xc/skala_orbital_constraints.F)
 
 list(
   APPEND
@@ -1121,7 +1145,6 @@ list(
   fm/cp_cfm_cholesky.F
   fm/cp_cfm_basic_linalg.F
   fm/cp_cfm_diag.F
-  fm/cp_cfm_basic_linalg.F
   fm/cp_cfm_elpa.F
   fm/cp_cfm_types.F
   fm/cp_fm_basic_linalg.F
@@ -1737,4 +1760,5 @@ set(CP2K_PROGS_F
     motion/xyz2dcd.F
     nequip_unittest.F
     xc/skala_periodic_partition_unittest.F
-    gx_ac_unittest.F)
+    gx_ac_unittest.F
+    pseudopotentials/upf_inverse_unittest.F)

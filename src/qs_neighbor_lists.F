@@ -21,7 +21,9 @@ MODULE qs_neighbor_lists
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind,&
                                               get_atomic_kind_set
-   USE basis_set_types,                 ONLY: get_gto_basis_set,&
+   USE basis_set_types,                 ONLY: copy_gto_basis_set,&
+                                              deallocate_gto_basis_set,&
+                                              get_gto_basis_set,&
                                               gto_basis_set_p_type,&
                                               gto_basis_set_type
    USE cell_types,                      ONLY: cell_type,&
@@ -50,7 +52,7 @@ MODULE qs_neighbor_lists
    USE input_constants,                 ONLY: &
         dispersion_uff, do_method_lrigpw, do_method_rigpw, do_potential_id, &
         do_potential_mix_cl_trunc, do_potential_short, do_potential_truncated, do_se_IS_slater, &
-        vdw_pairpot_dftd4, xc_vdw_fun_pairpot
+        uspp_method_direct, uspp_method_inverse_1c, vdw_pairpot_dftd4, xc_vdw_fun_pairpot
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
@@ -74,6 +76,7 @@ MODULE qs_neighbor_lists
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_gcp_types,                    ONLY: qs_gcp_type
+   USE qs_interactions,                 ONLY: init_interaction_radii_orb_basis
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               get_qs_kind_set,&
                                               qs_kind_type
@@ -91,6 +94,8 @@ MODULE qs_neighbor_lists
                                               deallocate_subcell,&
                                               give_ijk_subcell,&
                                               subcell_type
+   USE upf_inverse,                     ONLY: upf_inverse_fields_init
+   USE upf_radial_fields,               ONLY: upf_radial_fields_type
    USE util,                            ONLY: locate,&
                                               sort
    USE xtb_types,                       ONLY: get_xtb_atom_param,&
@@ -302,15 +307,16 @@ CONTAINS
                                                             ngp, nkind, zat
       LOGICAL :: all_potential_present, almo, cneo_potential_present, dftb, do_hfx, dokp, &
          gth_potential_present, lri_optbas, lrigpw, mic, molecule_only, nddo, paw_atom, &
-         paw_atom_present, rigpw, sgp_potential_present, stable_images, xtb
+         paw_atom_present, rigpw, sgp_potential_present, stable_images, upf_present, xtb
       LOGICAL, ALLOCATABLE, DIMENSION(:) :: all_present, aux_fit_present, aux_present, &
          cneo_present, core_present, default_present, nonbond1_atom, nonbond2_atom, oce_present, &
          orb_present, ppl_present, ppnl_present, ri_present, xb1_atom, xb2_atom
       REAL(dp)                                           :: almo_rcov, almo_rvdw, pdist, rcut, &
-                                                            roperator, subcells
+                                                            roperator, subcells, upf_eps_pgf, &
+                                                            upf_reach, upf_ri_reach
       REAL(dp), ALLOCATABLE, DIMENSION(:) :: all_pot_rad, aux_fit_radius, c_radius, calpha, &
          core_radius, nuc_orb_radius, oce_radius, orb_radius, ppl_radius, ppnl_radius, ri_radius, &
-         zeff
+         upf_orb_radius, zeff
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: pair_radius, pair_radius_lb
       TYPE(all_potential_type), POINTER                  :: all_potential
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
@@ -324,7 +330,7 @@ CONTAINS
       TYPE(gth_potential_type), POINTER                  :: gth_potential
       TYPE(gto_basis_set_type), POINTER                  :: aux_basis_set, aux_fit_basis_set, &
                                                             nuc_basis_set, orb_basis_set, &
-                                                            ri_basis_set
+                                                            ri_basis_set, screening_basis
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(local_atoms_type), ALLOCATABLE, DIMENSION(:)  :: atom2d
       TYPE(molecule_type), DIMENSION(:), POINTER         :: molecule_set
@@ -341,6 +347,7 @@ CONTAINS
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(section_vals_type), POINTER                   :: hfx_sections, neighbor_list_section
       TYPE(sgp_potential_type), POINTER                  :: sgp_potential
+      TYPE(upf_radial_fields_type)                       :: upf_beta, upf_delta
       TYPE(xtb_atom_type), POINTER                       :: xtb_atom
 
       CALL timeset(routineN, handle)
@@ -349,7 +356,7 @@ CONTAINS
 
       NULLIFY (atomic_kind_set, qs_kind_set, cell, neighbor_list_section, &
                distribution_1d, distribution_2d, gth_potential, sgp_potential, orb_basis_set, &
-               particle_set, molecule_set, dft_control, ks_env)
+               particle_set, molecule_set, dft_control, ks_env, screening_basis)
 
       NULLIFY (sab_orb)
       NULLIFY (sac_ae)
@@ -641,6 +648,7 @@ CONTAINS
          ! For non-HFX calculations we use the overlap list
          ! For HFX we use the interaction radius of kinds (ORB or ADMM basis)
          ! plus a range for the operator
+         roperator = 0.0_dp
          IF (do_hfx) THEN
 
             ASSOCIATE (potential => qs_env%x_data(1, 1)%potential_parameter)
@@ -672,6 +680,68 @@ CONTAINS
             pair_radius = pair_radius + cutoff_screen_factor*roperator
          ELSE
             CALL pair_radius_setup(orb_present, orb_present, orb_radius, orb_radius, pair_radius)
+         END IF
+         upf_present = .FALSE.
+         upf_reach = 0.0_dp
+         DO ikind = 1, nkind
+            IF (qs_kind_set(ikind)%ghost) CYCLE
+            sgp_potential => qs_kind_set(ikind)%sgp_potential
+            IF (.NOT. ASSOCIATED(sgp_potential)) CYCLE
+            IF (.NOT. ALLOCATED(sgp_potential%upf_data)) CYCLE
+            ASSOCIATE (pot => sgp_potential%upf_data)
+               IF (.NOT. (pot%is_ultrasoft .OR. pot%is_paw)) CYCLE
+               upf_present = .TRUE.
+               IF (pot%number_of_proj == 0) CYCLE
+               IF (dft_control%qs_control%uspp_method == uspp_method_direct .OR. &
+                   dft_control%qs_control%uspp_method == uspp_method_inverse_1c) THEN
+                  ! Only the local representations have an atom-local support bound.
+                  ! Projector pairs reach 2*r_beta, Gaussian/difference pairs r_beta+r_delta.
+                  CALL upf_inverse_fields_init(pot, upf_beta, upf_delta, &
+                                               dft_control%qs_control%uspp_method == uspp_method_direct)
+                  upf_reach = MAX(upf_reach, upf_beta%radius + MAX(upf_beta%radius, upf_delta%radius))
+               END IF
+            END ASSOCIATE
+         END DO
+         ! RI fitting sites and auxiliary pairs need their full image domain in every
+         ! UPF orbital representation, including the coupled general inverse.
+         IF (upf_present .AND. (do_hfx .OR. upf_reach > 0.0_dp)) THEN
+            ALLOCATE (upf_orb_radius, SOURCE=orb_radius)
+            upf_ri_reach = 0.0_dp
+            IF (do_hfx) THEN
+               ! The local fit uses the largest AO radius for every atom. Its
+               ! RI sites, local metric pairs and RI/RI exchange images must also
+               ! occur in the global map, independently of Gaussian AO overlap.
+               CALL section_vals_val_get(hfx_sections, "RI%EPS_PGF_ORB", r_val=upf_eps_pgf)
+               DO ikind = 1, nkind
+                  CALL get_qs_kind(qs_kind_set(ikind), basis_set=orb_basis_set, basis_type="ORB")
+                  IF (ASSOCIATED(orb_basis_set)) THEN
+                     ! Evaluate the same radii as RI-HFX on a copy, preserving
+                     ! the native orbital and auxiliary screening arrays.
+                     CALL copy_gto_basis_set(orb_basis_set, screening_basis)
+                     CALL init_interaction_radii_orb_basis(screening_basis, upf_eps_pgf)
+                     upf_orb_radius(ikind) = MAX(upf_orb_radius(ikind), screening_basis%kind_radius)
+                     CALL deallocate_gto_basis_set(screening_basis)
+                  END IF
+                  CALL get_qs_kind(qs_kind_set(ikind), basis_set=ri_basis_set, basis_type="RI_HFX")
+                  IF (.NOT. ASSOCIATED(ri_basis_set)) CYCLE
+                  CALL copy_gto_basis_set(ri_basis_set, screening_basis)
+                  CALL init_interaction_radii_orb_basis(screening_basis, upf_eps_pgf)
+                  upf_ri_reach = MAX(upf_ri_reach, 2.0_dp*screening_basis%kind_radius + &
+                                     cutoff_screen_factor*roperator)
+                  CALL deallocate_gto_basis_set(screening_basis)
+               END DO
+               upf_ri_reach = MAX(upf_ri_reach, 2.0_dp*MAXVAL(upf_orb_radius))
+            END IF
+            DO jkind = 1, nkind
+               IF (.NOT. orb_present(jkind)) CYCLE
+               DO ikind = 1, nkind
+                  IF (.NOT. orb_present(ikind)) CYCLE
+                  pair_radius(ikind, jkind) = MAX(pair_radius(ikind, jkind), upf_ri_reach, &
+                                                  upf_orb_radius(ikind) + upf_orb_radius(jkind) + upf_reach + &
+                                                  cutoff_screen_factor*roperator)
+               END DO
+            END DO
+            DEALLOCATE (upf_orb_radius)
          END IF
          CALL build_neighbor_lists(sab_kp, particle_set, atom2d, cell, pair_radius, &
                                    subcells=subcells, nlname="sab_kp", stable_images=stable_images)

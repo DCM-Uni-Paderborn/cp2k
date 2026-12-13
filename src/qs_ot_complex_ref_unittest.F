@@ -13,19 +13,44 @@ PROGRAM qs_ot_complex_ref_unittest
    USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
                                               cp_blacs_env_release,&
                                               cp_blacs_env_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_create,&
+                                              cp_cfm_get_submatrix,&
+                                              cp_cfm_release,&
+                                              cp_cfm_set_all,&
+                                              cp_cfm_set_submatrix
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_create, dbcsr_distribution_new, dbcsr_distribution_release, dbcsr_distribution_type, &
         dbcsr_finalize, dbcsr_finalize_lib, dbcsr_get_block_p, dbcsr_init_lib, dbcsr_p_type, &
-        dbcsr_put_block, dbcsr_release, dbcsr_reserve_blocks, dbcsr_type, dbcsr_type_no_symmetry
+        dbcsr_put_block, dbcsr_release, dbcsr_reserve_blocks, dbcsr_type, dbcsr_type_no_symmetry, &
+        dbcsr_type_symmetric
    USE cp_dbcsr_contrib,                ONLY: dbcsr_dot
+   USE cp_files,                        ONLY: close_file,&
+                                              open_file
+   USE cp_fm_diag,                      ONLY: diag_finalize,&
+                                              diag_init
+   USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
+                                              cp_fm_struct_release,&
+                                              cp_fm_struct_type
+   USE cp_fm_types,                     ONLY: cp_fm_create,&
+                                              cp_fm_get_submatrix,&
+                                              cp_fm_release,&
+                                              cp_fm_set_submatrix,&
+                                              cp_fm_type
    USE cp_log_handling,                 ONLY: cp_add_default_logger,&
                                               cp_logger_create,&
                                               cp_logger_release,&
                                               cp_logger_type,&
                                               cp_rm_default_logger
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
-   USE input_constants,                 ONLY: do_dgemm_blas
+   USE input_constants,                 ONLY: cholesky_inverse,&
+                                              cholesky_reduce,&
+                                              do_dgemm_blas,&
+                                              ot_precond_full_all,&
+                                              ot_precond_solver_default,&
+                                              uspp_method_inverse,&
+                                              uspp_method_inverse_1c
    USE kinds,                           ONLY: dp
+   USE kpoint_types,                    ONLY: kpoint_type
    USE local_gemm_api,                  ONLY: local_gemm_set_library
    USE machine,                         ONLY: default_output_unit
    USE mathlib,                         ONLY: diag_complex
@@ -36,6 +61,14 @@ PROGRAM qs_ot_complex_ref_unittest
                                               mp_para_env_type,&
                                               mp_world_finalize,&
                                               mp_world_init
+   USE preconditioner_makes,            ONLY: make_preconditioner_matrix
+   USE preconditioner_types,            ONLY: destroy_preconditioner,&
+                                              init_preconditioner,&
+                                              preconditioner_type
+   USE qs_kpoint_density_state,         ONLY: kpoint_density_state_initialize,&
+                                              kpoint_density_state_read,&
+                                              kpoint_density_state_write
+   USE qs_kpoint_operators,             ONLY: kpoint_slot_s
    USE qs_ot,                           ONLY: qs_ot_ref_update
    USE qs_ot_kp,                        ONLY: qs_ot_apply_complex_frechet_dbcsr,&
                                               qs_ot_complex_exp_frechet_kernel,&
@@ -77,6 +110,8 @@ PROGRAM qs_ot_complex_ref_unittest
    CALL cp_add_default_logger(logger)
    CALL add_all_references()
    CALL dbcsr_init_lib(mp_comm%get_handle(), io_unit)
+   CALL test_real_full_all_ordering(para_env, nfail)
+   CALL test_inverse_density_restart(para_env, nfail)
    ! Sparse matrix rotations and derivative pullbacks.
    CALL test_sparse_frechet_patterns(para_env, nfail)
 
@@ -97,6 +132,7 @@ PROGRAM qs_ot_complex_ref_unittest
    CALL cart_comm%free()
    DEALLOCATE (row_dist, col_dist, row_n, row_k, col_k)
 
+   CALL diag_finalize()
    CALL dbcsr_finalize_lib()
    CALL remove_all_references()
    CALL cp_rm_default_logger()
@@ -107,6 +143,215 @@ PROGRAM qs_ot_complex_ref_unittest
    IF (nfail > 0) ERROR STOP "qs_ot_complex_ref_unittest failed"
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Retain the complete FULL_ALL basis when a reference lies above its complement.
+!> \param para_env parallel environment
+!> \param nfail accumulated failures
+! **************************************************************************************************
+   SUBROUTINE test_real_full_all_ordering(para_env, nfail)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(INOUT)                             :: nfail
+
+      INTEGER                                            :: dims(2), mode, solver
+      INTEGER, CONTIGUOUS, POINTER                       :: cols(:), rows(:), sizes(:)
+      LOGICAL                                            :: fallback
+      REAL(dp)                                           :: c(2, 1), error, evals(1), gram(2, 2), &
+                                                            h(2, 2), metric(2, 2), vectors(2, 2)
+      TYPE(cp_blacs_env_type), POINTER                   :: blacs
+      TYPE(cp_fm_struct_type), POINTER                   :: fmstruct
+      TYPE(cp_fm_type)                                   :: reference
+      TYPE(dbcsr_distribution_type)                      :: dist
+      TYPE(dbcsr_type), POINTER                          :: hmat, smat
+      TYPE(mp_cart_type)                                 :: distribution_comm
+      TYPE(preconditioner_type)                          :: preconditioner
+
+      NULLIFY (blacs, fmstruct, hmat, smat)
+      CALL diag_init('ScaLAPACK', fallback, elpa_kernel=0, elpa_neigvec_min_input=200, &
+                     elpa_qr=.FALSE., elpa_print=.FALSE., elpa_one_stage=.FALSE., &
+                     dlaf_neigvec_min_input=200, eps_check_diag_input=1.0E-9_dp)
+      CALL cp_blacs_env_create(blacs_env=blacs, para_env=para_env)
+      CALL cp_fm_struct_create(fmstruct, nrow_global=2, ncol_global=1, &
+                               context=blacs, para_env=para_env)
+      CALL cp_fm_create(reference, fmstruct, name='FULL_ALL high reference')
+      CALL cp_fm_struct_release(fmstruct)
+      ALLOCATE (hmat, smat, rows(1), cols(1), sizes(1))
+      dims = [para_env%num_pe, 1]
+      CALL distribution_comm%create(para_env, 2, dims)
+      rows = 0
+      cols = 0
+      sizes = 2
+      CALL dbcsr_distribution_new(dist, group=distribution_comm%get_handle(), row_dist=rows, col_dist=cols)
+      CALL dbcsr_create(hmat, 'FULL_ALL H', dist, dbcsr_type_symmetric, sizes, sizes)
+      CALL dbcsr_create(smat, 'FULL_ALL S', dist, dbcsr_type_symmetric, sizes, sizes)
+      error = 0.0_dp
+      evals = 100.0_dp
+      DO mode = 0, 2
+         metric = 0.0_dp
+         metric(1, 1) = 1.0_dp
+         metric(2, 2) = 1.0_dp
+         IF (mode /= 0) THEN
+            metric(1, 1) = 0.49_dp
+            metric(2, 2) = 1.96_dp
+         END IF
+         c(:, 1) = [1.0_dp/SQRT(metric(1, 1)), 0.0_dp]
+         h = 0.0_dp
+         h(1, 1) = 100.0_dp*metric(1, 1)
+         h(2, 2) = -200.0_dp*metric(2, 2)
+         IF (para_env%is_source()) THEN
+            CALL dbcsr_put_block(hmat, 1, 1, h)
+            CALL dbcsr_put_block(smat, 1, 1, metric)
+         END IF
+         CALL dbcsr_finalize(hmat)
+         CALL dbcsr_finalize(smat)
+         CALL cp_fm_set_submatrix(reference, c)
+         CALL init_preconditioner(preconditioner, para_env, blacs)
+         preconditioner%in_use = ot_precond_full_all
+         preconditioner%cholesky_use = cholesky_reduce
+         IF (mode == 2) preconditioner%cholesky_use = cholesky_inverse
+         solver = ot_precond_solver_default
+         IF (mode == 0) THEN
+            CALL make_preconditioner_matrix(preconditioner, hmat, mo_coeff=reference, energy_homo=100.0_dp, &
+                                            eigenvalues_ot=evals, energy_gap=0.1_dp, my_solver_type=solver)
+         ELSE
+            CALL make_preconditioner_matrix(preconditioner, hmat, smat, mo_coeff=reference, energy_homo=100.0_dp, &
+                                            eigenvalues_ot=evals, energy_gap=0.1_dp, my_solver_type=solver)
+         END IF
+         CALL cp_fm_get_submatrix(preconditioner%fm, vectors)
+         gram = MATMUL(TRANSPOSE(vectors), MATMUL(metric, vectors))
+         gram(1, 1) = gram(1, 1) - 1.0_dp
+         gram(2, 2) = gram(2, 2) - 1.0_dp
+         error = MAX(error, MAXVAL(ABS(gram)), MAXVAL(ABS(vectors(:, 1) - c(:, 1))), &
+                     ABS(preconditioner%full_evals(2) + 200.0_dp))
+         CALL destroy_preconditioner(preconditioner)
+      END DO
+      IF (error > 1.0E-11_dp) nfail = nfail + 1
+      IF (para_env%is_source()) WRITE (io_unit, '(A,ES13.6)') 'real FULL_ALL reference ordering error ', error
+      CALL dbcsr_release(hmat)
+      CALL dbcsr_release(smat)
+      DEALLOCATE (hmat, smat)
+      CALL dbcsr_distribution_release(dist)
+      CALL distribution_comm%free()
+      DEALLOCATE (rows, cols, sizes)
+      CALL cp_fm_release(reference)
+      CALL cp_blacs_env_release(blacs)
+   END SUBROUTINE test_real_full_all_ordering
+
+! **************************************************************************************************
+!> \brief Transfer a complex density and an empty spin between inverse methods and changed metrics.
+!> \param para_env ...
+!> \param nfail ...
+! **************************************************************************************************
+   SUBROUTINE test_inverse_density_restart(para_env, nfail)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(INOUT)                             :: nfail
+
+      REAL(dp), PARAMETER :: root_diagonal(n) = [1.2_dp, 0.85_dp, 1.1_dp]
+
+      COMPLEX(dp) :: actual(n, n), density(n, n), expected(n, n), metric(n, n), &
+         relative_root(n, n), transformed_metric(n, n), transport(n, n), upper(n, n), vector(n)
+      INTEGER                                            :: direction, i, j, part, spin, unit
+      REAL(dp)                                           :: error, imaginary_part(n, n), &
+                                                            real_part(n, n)
+      TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
+      TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct
+      TYPE(kpoint_type)                                  :: points
+
+      NULLIFY (blacs_env, matrix_struct)
+      CALL cp_blacs_env_create(blacs_env=blacs_env, para_env=para_env)
+      CALL cp_fm_struct_create(matrix_struct, nrow_global=n, ncol_global=n, &
+                               context=blacs_env, para_env=para_env)
+      points%nkp = 1
+      points%kp_range = [1, 1]
+      points%para_env => para_env
+      points%para_env_kp => para_env
+      points%use_real_wfn = .FALSE.
+      ALLOCATE (points%xkp(3, 1), points%wkp(1), points%kp_env(1))
+      points%xkp(:, 1) = [0.17_dp, -0.09_dp, 0.03_dp]
+      points%wkp = 1.0_dp
+      ALLOCATE (points%kp_env(1)%pmat(2, 2))
+      DO spin = 1, 2
+         DO part = 1, 2
+            CALL cp_fm_create(points%kp_env(1)%pmat(part, spin), matrix_struct)
+         END DO
+      END DO
+      ALLOCATE (points%native_operators(kpoint_slot_s)%matrices(1, 1))
+      CALL cp_cfm_create(points%native_operators(kpoint_slot_s)%matrices(1, 1), matrix_struct)
+      CALL kpoint_density_state_initialize(points, uspp_method_inverse)
+      upper = CMPLX(0.0_dp, 0.0_dp, dp)
+      relative_root = CMPLX(0.0_dp, 0.0_dp, dp)
+      DO i = 1, n
+         upper(i, i) = 1.0_dp + 0.1_dp*i
+         relative_root(i, i) = root_diagonal(i)
+      END DO
+      upper(1, 2) = CMPLX(0.1_dp, 0.05_dp, dp)
+      upper(2, 3) = CMPLX(0.07_dp, -0.03_dp, dp)
+      relative_root(1, 3) = CMPLX(0.06_dp, -0.04_dp, dp)
+      relative_root(3, 1) = CONJG(relative_root(1, 3))
+      ! For R = upper and positive B = relative_root, the metrics R^H B^2 R
+      ! and R^H R give the analytic principal transport R^-1 B R.
+      transport = MATMUL(relative_root, upper)
+      metric = MATMUL(CONJG(TRANSPOSE(transport)), transport)
+      transformed_metric = MATMUL(CONJG(TRANSPOSE(upper)), upper)
+      DO i = n, 1, -1
+         DO j = i + 1, n
+            transport(i, :) = transport(i, :) - upper(i, j)*transport(j, :)
+         END DO
+         transport(i, :) = transport(i, :)/upper(i, i)
+      END DO
+      vector = [CMPLX(0.4_dp, 0.1_dp, dp), CMPLX(0.2_dp, -0.3_dp, dp), CMPLX(-0.15_dp, 0.22_dp, dp)]
+      DO j = 1, n
+         DO i = 1, n
+            density(i, j) = vector(i)*CONJG(vector(j))
+         END DO
+         density(j, j) = density(j, j) + 0.03_dp
+      END DO
+      CALL cp_cfm_set_submatrix(points%native_operators(kpoint_slot_s)%matrices(1, 1), metric)
+      CALL cp_cfm_set_submatrix(points%native_density(1, 1), density)
+      CALL cp_cfm_set_all(points%native_density(1, 2), CMPLX(0.0_dp, 0.0_dp, dp))
+      points%native_density_seeded = .TRUE.
+      error = 0.0_dp
+      DO direction = 1, 2
+         unit = -1
+         IF (para_env%is_source()) THEN
+            CALL open_file(unit_number=unit, file_status="SCRATCH", file_form="UNFORMATTED", file_action="READWRITE")
+         END IF
+         CALL kpoint_density_state_write(points, unit)
+         points%native_density_representation = MERGE(uspp_method_inverse_1c, uspp_method_inverse, direction == 1)
+         IF (direction == 1) THEN
+            CALL cp_cfm_set_submatrix(points%native_operators(kpoint_slot_s)%matrices(1, 1), transformed_metric)
+            expected = MATMUL(transport, MATMUL(density, CONJG(TRANSPOSE(transport))))
+         ELSE
+            CALL cp_cfm_set_submatrix(points%native_operators(kpoint_slot_s)%matrices(1, 1), metric)
+            expected = density
+         END IF
+         points%native_trial_valid = .TRUE.
+         IF (unit > 0) REWIND (unit)
+         CALL kpoint_density_state_read(points, unit)
+         IF (unit > 0) CALL close_file(unit)
+         IF (.NOT. points%native_density_seeded .OR. points%native_trial_valid) nfail = nfail + 1
+         CALL cp_cfm_get_submatrix(points%native_density(1, 1), actual)
+         error = MAX(error, MAXVAL(ABS(actual - expected)))
+         CALL cp_fm_get_submatrix(points%kp_env(1)%pmat(1, 1), real_part)
+         CALL cp_fm_get_submatrix(points%kp_env(1)%pmat(2, 1), imaginary_part)
+         error = MAX(error, MAXVAL(ABS(CMPLX(real_part, imaginary_part, dp) - expected)))
+         CALL cp_cfm_get_submatrix(points%native_density(1, 2), actual)
+         error = MAX(error, MAXVAL(ABS(actual)))
+      END DO
+      CALL check_error('inverse density restart transport', error, 5.0E-12_dp, nfail)
+      DO spin = 1, 2
+         CALL cp_cfm_release(points%native_density(1, spin))
+         CALL cp_cfm_release(points%native_trial(1, spin))
+         DO part = 1, 2
+            CALL cp_fm_release(points%kp_env(1)%pmat(part, spin))
+         END DO
+      END DO
+      CALL cp_cfm_release(points%native_operators(kpoint_slot_s)%matrices(1, 1))
+      DEALLOCATE (points%kp_env(1)%pmat)
+      DEALLOCATE (points%kp_env, points%xkp, points%wkp)
+      CALL cp_fm_struct_release(matrix_struct)
+      CALL cp_blacs_env_release(blacs_env)
+   END SUBROUTINE test_inverse_density_restart
 
 ! **************************************************************************************************
 !> \brief Check the coupled finite-chart density tangent against a central finite difference.

@@ -391,6 +391,7 @@ QS/regtest-gapw-lsroks
 QS/regtest-almo-strong
 xTB/regtest-tblite-gfn2-4                                   tblite spglib
 QS/regtest-upf
+QS/regtest-upf-hfx                                          libint !ifx
 QS/regtest-dm-ls-scf-2
 Fist/regtest-9
 QMMM/QS/regtest-4

@@ -79,6 +79,7 @@ MODULE torch_api
              torch_pinned_finish, torch_pinned_release
    PUBLIC :: torch_tensor_data_ptr, torch_tensor_backward, torch_tensor_backward_scalar
    PUBLIC :: torch_tensor_grad, torch_tensor_grad_batch, torch_tensor_grad_batch3
+   PUBLIC :: torch_tensor_hessian_product3
    PUBLIC :: torch_tensor_hessian_vector
    PUBLIC :: torch_tensor_grad_batch_deferred, torch_tensor_grad_batch3_deferred
    PUBLIC :: torch_tensor_to_device_leaf, torch_tensor_set_requires_grad
@@ -87,14 +88,17 @@ MODULE torch_api
    PUBLIC :: torch_dict_type, torch_dict_clone, torch_dict_create, torch_dict_insert
    PUBLIC :: torch_dict_get, torch_dict_release, torch_dict_set
    PUBLIC :: torch_get_num_threads, torch_set_default_threads
+   PUBLIC :: torch_dict_clone_detached
    PUBLIC :: torch_model_type, torch_model_load, torch_model_load_with_metadata, &
              torch_model_forward, torch_model_release
    PUBLIC :: torch_model_disable_parameter_gradients, torch_model_forward_mol_tensor, &
              torch_model_remap_device_constants
    PUBLIC :: torch_model_promote_float32
+   PUBLIC :: torch_model_normalize_gradient_squares
    PUBLIC :: torch_model_prepare_higher_derivatives
    PUBLIC :: torch_model_get_attr, torch_model_read_metadata, torch_model_prefetch_metadata
    PUBLIC :: torch_cuda_device_count, torch_cuda_is_available
+   PUBLIC :: torch_model_feature_clamps
    PUBLIC :: torch_allow_tf32, torch_model_freeze, torch_model_freeze_preserving_method, &
              torch_use_cuda
 
@@ -552,6 +556,57 @@ CONTAINS
       CPABORT("CP2K was compiled without LibTorch support.")
 #endif
    END SUBROUTINE torch_tensor_hessian_vector
+
+! **************************************************************************************************
+!> \brief Joint Hessian product of a scalar tensor with three input-field directions.
+!>        Returns independent CPU tensors and retains the original backward graph.
+!>        Does not accumulate input gradients or define derivatives at a nonsmooth tie.
+!> \param tensor Scalar energy tensor.
+!> \param fields Three differentiable inputs, which may be views of larger leaves.
+!> \param directions Matching input directions, in the original input units.
+!> \param response Directional derivatives of the three weighted input covectors.
+! **************************************************************************************************
+   SUBROUTINE torch_tensor_hessian_product3(tensor, fields, directions, response)
+      TYPE(torch_tensor_type), INTENT(IN)                :: tensor, fields(3), directions(3)
+      TYPE(torch_tensor_type), INTENT(INOUT)             :: response(3)
+
+#if defined(__LIBTORCH)
+      INTEGER                                            :: i
+      TYPE(C_PTR)                                        :: input_pointers(3), direction_pointers(3), &
+                                                            output_pointers(3)
+
+      INTERFACE
+         SUBROUTINE torch_c_tensor_hessian_product3(tensor, fields, directions, response) &
+            BIND(C, name="torch_c_tensor_hessian_product3")
+            IMPORT :: C_PTR
+            TYPE(C_PTR), VALUE                           :: tensor
+            TYPE(C_PTR), INTENT(IN)                      :: fields(3), directions(3)
+            TYPE(C_PTR), INTENT(INOUT)                   :: response(3)
+         END SUBROUTINE torch_c_tensor_hessian_product3
+      END INTERFACE
+
+      CPASSERT(C_ASSOCIATED(tensor%c_ptr))
+      DO i = 1, 3
+         CPASSERT(C_ASSOCIATED(fields(i)%c_ptr))
+         CPASSERT(C_ASSOCIATED(directions(i)%c_ptr))
+         CPASSERT(.NOT. C_ASSOCIATED(response(i)%c_ptr))
+         input_pointers(i) = fields(i)%c_ptr
+         direction_pointers(i) = directions(i)%c_ptr
+      END DO
+      output_pointers = C_NULL_PTR
+      CALL torch_c_tensor_hessian_product3(tensor%c_ptr, input_pointers, direction_pointers, output_pointers)
+      DO i = 1, 3
+         CPASSERT(C_ASSOCIATED(output_pointers(i)))
+         response(i)%c_ptr = output_pointers(i)
+      END DO
+#else
+      CPABORT("CP2K compiled without the Torch library.")
+      MARK_USED(tensor)
+      MARK_USED(fields)
+      MARK_USED(directions)
+      MARK_USED(response)
+#endif
+   END SUBROUTINE torch_tensor_hessian_product3
 
 ! **************************************************************************************************
 !> \brief Moves a tensor to the active Torch device and makes it an autograd leaf.
@@ -1157,6 +1212,39 @@ CONTAINS
       MARK_USED(TARGET)
 #endif
    END SUBROUTINE torch_dict_clone
+
+! **************************************************************************************************
+!> \brief Copy inputs without their autograd graphs, omitting one replaced tensor.
+!> \param source Original inputs, whose storage remains borrowed by the detached copy.
+!> \param target New owned dictionary.
+!> \param exclude Key to omit before inserting a new differentiable leaf.
+! **************************************************************************************************
+   SUBROUTINE torch_dict_clone_detached(source, target, exclude)
+      TYPE(torch_dict_type), INTENT(IN)                  :: source
+      TYPE(torch_dict_type), INTENT(INOUT)               :: target
+      CHARACTER(len=*), INTENT(IN)                       :: exclude
+
+#if defined(__LIBTORCH)
+      INTERFACE
+         SUBROUTINE torch_c_dict_clone_detached(source, exclude, target) BIND(C, name="torch_c_dict_clone_detached")
+            IMPORT :: C_CHAR, C_PTR
+            TYPE(C_PTR), VALUE                        :: source
+            CHARACTER(kind=C_CHAR), DIMENSION(*)     :: exclude
+            TYPE(C_PTR)                               :: target
+         END SUBROUTINE torch_c_dict_clone_detached
+      END INTERFACE
+
+      CPASSERT(C_ASSOCIATED(source%c_ptr))
+      CPASSERT(.NOT. C_ASSOCIATED(target%c_ptr))
+      CALL torch_c_dict_clone_detached(source%c_ptr, TRIM(exclude)//C_NULL_CHAR, target%c_ptr)
+      CPASSERT(C_ASSOCIATED(target%c_ptr))
+#else
+      CPABORT("CP2K was compiled without Torch library.")
+      MARK_USED(source)
+      MARK_USED(target)
+      MARK_USED(exclude)
+#endif
+   END SUBROUTINE torch_dict_clone_detached
 
 ! **************************************************************************************************
 !> \brief Inserts a Torch tensor into a Torch dictionary.
@@ -1808,6 +1896,86 @@ CONTAINS
       MARK_USED(model)
 #endif
    END SUBROUTINE torch_model_freeze_preserving_method
+
+! **************************************************************************************************
+!> \brief Remove absolute values only from proven nonnegative real gradient-square features.
+!>        Preserve signed density and kinetic features, model parameters, and energy values.
+!> \param model Frozen physical-feature model with real Cartesian gradient inputs.
+!> \param method_name Exported dictionary method, before its first evaluation.
+! **************************************************************************************************
+   SUBROUTINE torch_model_normalize_gradient_squares(model, method_name)
+      TYPE(torch_model_type), INTENT(INOUT)              :: model
+      CHARACTER(len=*), INTENT(IN)                       :: method_name
+
+#if defined(__LIBTORCH)
+      INTEGER(kind=C_INT)                               :: count
+
+      INTERFACE
+         FUNCTION torch_c_model_normalize_gradient_squares(model, method_name) RESULT(count) &
+            BIND(C, name="torch_c_model_normalize_gradient_squares")
+            IMPORT :: C_CHAR, C_INT, C_PTR
+            TYPE(C_PTR), VALUE                        :: model
+            CHARACTER(kind=C_CHAR), DIMENSION(*)      :: method_name
+            INTEGER(kind=C_INT)                       :: count
+         END FUNCTION torch_c_model_normalize_gradient_squares
+      END INTERFACE
+
+      CPASSERT(C_ASSOCIATED(model%c_ptr))
+      count = torch_c_model_normalize_gradient_squares(model%c_ptr, TRIM(method_name)//C_NULL_CHAR)
+      CPASSERT(count >= 0)
+#else
+      CPABORT("CP2K was compiled without Torch library.")
+      MARK_USED(method_name)
+      MARK_USED(model)
+#endif
+   END SUBROUTINE torch_model_normalize_gradient_squares
+
+! **************************************************************************************************
+!> \brief Read constant clamp bounds of unscaled dictionary-feature samples from a copied method graph.
+!> \param model Loaded TorchScript model.
+!> \param method_name Exported method to inspect.
+!> \param feature Dictionary key of the unscaled feature.
+!> \param values Unique finite bounds. Unsupported feature transformations are excluded.
+! **************************************************************************************************
+   SUBROUTINE torch_model_feature_clamps(model, method_name, feature, values)
+      TYPE(torch_model_type), INTENT(IN)                 :: model
+      CHARACTER(len=*), INTENT(IN)                       :: method_name, feature
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                  :: values(:)
+
+#if defined(__LIBTORCH)
+      INTEGER(kind=C_INT)                               :: count, copied
+      REAL(kind=C_DOUBLE)                               :: unused(1)
+
+      INTERFACE
+         FUNCTION torch_c_model_feature_clamps(model, method_name, feature, capacity, values) RESULT(count) &
+            BIND(C, name="torch_c_model_feature_clamps")
+            IMPORT :: C_CHAR, C_DOUBLE, C_INT, C_PTR
+            TYPE(C_PTR), VALUE                           :: model
+            CHARACTER(kind=C_CHAR), DIMENSION(*)          :: method_name, feature
+            INTEGER(kind=C_INT), VALUE                    :: capacity
+            REAL(kind=C_DOUBLE), DIMENSION(*)             :: values
+            INTEGER(kind=C_INT)                           :: count
+         END FUNCTION torch_c_model_feature_clamps
+      END INTERFACE
+
+      CPASSERT(C_ASSOCIATED(model%c_ptr))
+      count = torch_c_model_feature_clamps(model%c_ptr, TRIM(method_name)//C_NULL_CHAR, &
+                                           TRIM(feature)//C_NULL_CHAR, 0_C_INT, unused)
+      CPASSERT(count >= 0)
+      ALLOCATE (values(count))
+      IF (count > 0) THEN
+         copied = torch_c_model_feature_clamps(model%c_ptr, TRIM(method_name)//C_NULL_CHAR, &
+                                               TRIM(feature)//C_NULL_CHAR, count, values)
+         CPASSERT(copied == count)
+      END IF
+#else
+      CPABORT("CP2K was compiled without Torch library.")
+      MARK_USED(model)
+      MARK_USED(method_name)
+      MARK_USED(feature)
+      MARK_USED(values)
+#endif
+   END SUBROUTINE torch_model_feature_clamps
 
    #:set typenames = ['int64', 'double', 'string']
    #:set types_f = ['INTEGER(kind=int_8)', 'REAL(dp)', 'CHARACTER(LEN=default_string_length)']

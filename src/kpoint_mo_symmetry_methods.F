@@ -14,6 +14,7 @@ MODULE kpoint_mo_symmetry_methods
                                               cp_cfm_set_submatrix,&
                                               cp_cfm_to_cfm,&
                                               cp_cfm_type
+   USE cryssym,                         ONLY: crys_sym_cartesian_halfturn
    USE kinds,                           ONLY: dp
    USE kpoint_types,                    ONLY: find_kpoint_rotation_slot,&
                                               kind_rotmat_type,&
@@ -28,9 +29,35 @@ MODULE kpoint_mo_symmetry_methods
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_mo_symmetry_methods'
 
    PUBLIC :: kpoint_same_periodic, &
-             kpoint_transform_scf_mo, kpoint_cell_gauge_action
+             kpoint_transform_scf_mo, kpoint_cell_gauge_action, kpoint_halfturn_symmetry
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Check every selected spatial action, including operations fixing one point.
+!> \param kpoints Initialized native mesh with its spatial and time-reversal metadata.
+!> \return Whether all spatial actions belong to the Cartesian proper half-turn group.
+! **************************************************************************************************
+   LOGICAL FUNCTION kpoint_halfturn_symmetry(kpoints) RESULT(allowed)
+      TYPE(kpoint_type), POINTER                         :: kpoints
+
+      INTEGER                                            :: ik, op
+      TYPE(kpoint_sym_type), POINTER                     :: sym
+
+      allowed = .FALSE.
+      IF (.NOT. ASSOCIATED(kpoints)) RETURN
+      IF (.NOT. ASSOCIATED(kpoints%kp_sym)) RETURN
+      DO ik = 1, kpoints%nkp
+         sym => kpoints%kp_sym(ik)%kpoint_sym
+         IF (.NOT. ASSOCIATED(sym)) RETURN
+         IF (sym%nwred <= 0) CYCLE
+         IF (.NOT. ASSOCIATED(sym%rot)) RETURN
+         DO op = 1, sym%nwred
+            IF (.NOT. crys_sym_cartesian_halfturn(sym%rot(:, :, op))) RETURN
+         END DO
+      END DO
+      allowed = .TRUE.
+   END FUNCTION kpoint_halfturn_symmetry
 
 ! **************************************************************************************************
 !> \brief AO action in the cell Fourier gauge H(k)=sum_R exp(+ikR) H(R).
@@ -42,11 +69,13 @@ CONTAINS
 !> \param rotation Cartesian spatial operation
 !> \param antiunitary Whether the source coefficients must be conjugated
 !> \param status Zero on success, negative for unavailable or inconsistent mappings
+!> \param for_aux_fit Use the auxiliary fitting basis rotations instead of primary AO rotations.
+!> \param original_atom_positions Use input atom images instead of native folded centers.
 !> \note An atom shifted to image L contributes exp(-i*k_target*L). No atomic-gauge
 !>       reciprocal-vector phase or legacy SCF phase calibration belongs in this cell gauge.
 ! **************************************************************************************************
    SUBROUTINE kpoint_cell_gauge_action(kpoints, representative, operation, TARGET, action, &
-                                       rotation, antiunitary, status)
+                                       rotation, antiunitary, status, for_aux_fit, original_atom_positions)
       TYPE(kpoint_type), POINTER                         :: kpoints
       INTEGER, INTENT(IN)                                :: representative, operation
       REAL(dp), INTENT(IN)                               :: target(3)
@@ -54,10 +83,13 @@ CONTAINS
       REAL(dp), INTENT(OUT)                              :: rotation(3, 3)
       LOGICAL, INTENT(OUT)                               :: antiunitary
       INTEGER, INTENT(OUT)                               :: status
+      LOGICAL, INTENT(IN), OPTIONAL                      :: for_aux_fit, original_atom_positions
 
       INTEGER                                            :: a, b, first, i, kind, n, na, nb, slot
       INTEGER, ALLOCATABLE                               :: offset(:), seen(:), width(:)
+      INTEGER, POINTER                                   :: cell_shift(:, :, :)
       REAL(dp)                                           :: angle
+      TYPE(kind_rotmat_type), POINTER                    :: kind_rot(:, :)
       TYPE(kpoint_sym_type), POINTER                     :: sym
 
       action = 0.0_dp
@@ -86,22 +118,33 @@ CONTAINS
       IF (operation < 1 .OR. .NOT. ASSOCIATED(kpoints%kp_sym)) RETURN
       sym => kpoints%kp_sym(representative)%kpoint_sym
       IF (.NOT. ASSOCIATED(sym)) RETURN
-      IF (.NOT. sym%apply_symmetry .OR. operation > sym%nwred) RETURN
+      IF (operation > sym%nwred) RETURN
+      IF (.NOT. ASSOCIATED(sym%xkp) .OR. .NOT. ASSOCIATED(sym%rotp) .OR. &
+          .NOT. ASSOCIATED(sym%rot) .OR. .NOT. ASSOCIATED(sym%f0)) RETURN
       IF (.NOT. kpoint_same_periodic(TARGET, sym%xkp(:, operation))) RETURN
-      IF (.NOT. ASSOCIATED(kpoints%atype) .OR. .NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
-      IF (.NOT. ASSOCIATED(sym%fcell_gauge)) RETURN
+      IF (.NOT. ASSOCIATED(kpoints%atype)) RETURN
+      kind_rot => kpoints%kind_rotmat
+      IF (PRESENT(for_aux_fit)) THEN
+         IF (for_aux_fit) kind_rot => kpoints%kind_rotmat_aux
+      END IF
+      IF (.NOT. ASSOCIATED(kind_rot)) RETURN
+      cell_shift => sym%fcell_gauge
+      IF (PRESENT(original_atom_positions)) THEN
+         IF (original_atom_positions) cell_shift => sym%fcell
+      END IF
+      IF (.NOT. ASSOCIATED(cell_shift)) RETURN
       slot = find_kpoint_rotation_slot(kpoints, sym%rotp(operation))
-      IF (slot == 0) RETURN
+      IF (slot < 1 .OR. slot > SIZE(kind_rot, 1)) RETURN
       na = SIZE(kpoints%atype)
       ALLOCATE (offset(na), width(na), seen(na))
       first = 1
       seen = 0
       DO a = 1, na
          kind = kpoints%atype(a)
-         IF (kind < 1 .OR. kind > SIZE(kpoints%kind_rotmat, 2)) RETURN
-         IF (.NOT. ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat)) RETURN
+         IF (kind < 1 .OR. kind > SIZE(kind_rot, 2)) RETURN
+         IF (.NOT. ASSOCIATED(kind_rot(slot, kind)%rmat)) RETURN
          offset(a) = first
-         width(a) = SIZE(kpoints%kind_rotmat(slot, kind)%rmat, 2)
+         width(a) = SIZE(kind_rot(slot, kind)%rmat, 2)
          first = first + width(a)
       END DO
       IF (first /= n + 1) RETURN
@@ -112,10 +155,10 @@ CONTAINS
          IF (seen(b) /= 1 .OR. kpoints%atype(b) /= kpoints%atype(a)) RETURN
          kind = kpoints%atype(a)
          nb = width(b)
-         IF (SIZE(kpoints%kind_rotmat(slot, kind)%rmat, 1) /= nb) RETURN
-         angle = -twopi*DOT_PRODUCT(TARGET, REAL(sym%fcell_gauge(:, a, operation), dp))
+         IF (SIZE(kind_rot(slot, kind)%rmat, 1) /= nb) RETURN
+         angle = -twopi*DOT_PRODUCT(TARGET, REAL(cell_shift(:, a, operation), dp))
          action(offset(b):offset(b) + nb - 1, offset(a):offset(a) + width(a) - 1) = &
-            CMPLX(COS(angle), SIN(angle), dp)*kpoints%kind_rotmat(slot, kind)%rmat
+            CMPLX(COS(angle), SIN(angle), dp)*kind_rot(slot, kind)%rmat
       END DO
       rotation = sym%rot(:, :, operation)
       antiunitary = sym%rotp(operation) < 0

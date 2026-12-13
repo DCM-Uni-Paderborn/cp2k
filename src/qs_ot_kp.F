@@ -45,6 +45,7 @@ MODULE qs_ot_kp
    USE qs_ot,                           ONLY: qs_ot_complex_multiply,&
                                               qs_ot_p2m_diag,&
                                               qs_ot_project_gradient_real => qs_ot_project_gradient,&
+                                              qs_ot_project_tangent_complex,&
                                               qs_ot_ref_update,&
                                               qs_ot_spectral_kernel,&
                                               qs_ot_spectral_values,&
@@ -62,6 +63,7 @@ MODULE qs_ot_kp
    PUBLIC :: qs_ot_get_orbitals_local_batch
    PUBLIC :: qs_ot_get_derivative_complex
    PUBLIC :: qs_ot_get_derivative_local_batch
+   PUBLIC :: qs_ot_local_channels
    PUBLIC :: qs_ot_prepare_complex_tangent_metric
    PUBLIC :: qs_ot_prepare_complex_tangent_metric_batch
    PUBLIC :: qs_ot_get_orbitals_ref_complex
@@ -154,9 +156,9 @@ CONTAINS
       REAL(KIND=dp)                                      :: denominator
 
       denominator = fixed_n_curvature_sum
-      IF (ABS(denominator) <= EPSILON(denominator)) denominator = local_curvature_sum
+      IF (ABS(denominator) <= TINY(denominator)) denominator = local_curvature_sum
       mu_shift = 0.0_dp
-      IF (ABS(denominator) > EPSILON(denominator)) mu_shift = weighted_energy_response/denominator
+      IF (ABS(denominator) > TINY(denominator)) mu_shift = weighted_energy_response/denominator
 
    END FUNCTION qs_ot_fixed_n_response_mu_shift
 
@@ -181,7 +183,7 @@ CONTAINS
       REAL(KIND=dp)                                      :: fixed_n_mean
 
       fixed_n_mean = 0.0_dp
-      IF (ABS(fixed_n_weight_sum) > EPSILON(fixed_n_weight_sum)) THEN
+      IF (ABS(fixed_n_weight_sum) > TINY(fixed_n_weight_sum)) THEN
          fixed_n_mean = fixed_n_weighted_residual/fixed_n_weight_sum
       END IF
       gradient(:) = response_weight(:)* &
@@ -1171,6 +1173,10 @@ CONTAINS
       tmp_nk => qs_ot_env%buf1_n_k
 
       CALL dbcsr_get_info(c_re, nfullrows_total=n, nfullcols_total=k)
+      IF (k == 0) THEN
+         CALL timestop(handle)
+         RETURN
+      END IF
       IF (PRESENT(qs_ot_env1)) THEN
          update = qs_ot_ref_update(qs_ot_env1)
       ELSE
@@ -1799,6 +1805,7 @@ CONTAINS
       CPASSERT(qs_ot_env%has_complex_kpoint_state)
       CPASSERT(qs_ot_env%settings%ot_algorithm == 'TOD')
 
+      CALL qs_ot_project_tangent_complex(qs_ot_env, qs_ot_env%matrix_x, qs_ot_env%matrix_x_im)
       CALL qs_ot_complex_multiply('N', 'N', matrix_s, matrix_s_im, &
                                   qs_ot_env%matrix_x, qs_ot_env%matrix_x_im, &
                                   qs_ot_env%matrix_sx, qs_ot_env%matrix_sx_im, &
@@ -1912,6 +1919,11 @@ CONTAINS
       IF (.NOT. preconditioned) qs_ot_env%os_valid = .FALSE.
       IF (PRESENT(preconditioner_rejected)) preconditioner_rejected = .FALSE.
       IF (qs_ot_env%os_valid) RETURN
+      CALL dbcsr_get_info(qs_ot_env%matrix_sc0, nfullcols_total=k)
+      IF (k == 0) THEN
+         qs_ot_env%os_valid = preconditioned
+         RETURN
+      END IF
 
       IF (preconditioned .AND. ASSOCIATED(qs_ot_env%preconditioner)) THEN
          target_re => qs_ot_env%matrix_psc0
@@ -2205,12 +2217,14 @@ CONTAINS
    LOGICAL FUNCTION qs_ot_local_channels(qs_ot_env) RESULT(local)
       TYPE(qs_ot_type), INTENT(IN)                       :: qs_ot_env(:)
 
-      INTEGER                                            :: i
+      INTEGER                                            :: i, k
 
       local = .FALSE.
       IF (SIZE(qs_ot_env) == 0) RETURN
       DO i = 1, SIZE(qs_ot_env)
          IF (.NOT. qs_ot_env(i)%has_complex_kpoint_state) RETURN
+         CALL dbcsr_get_info(qs_ot_env(i)%matrix_x, nfullcols_total=k)
+         IF (k == 0) RETURN
          SELECT CASE (qs_ot_env(i)%settings%ot_algorithm)
          CASE ('TOD', 'REF')
          CASE DEFAULT
@@ -2272,6 +2286,10 @@ CONTAINS
                work(j)%x(:, :, 1) = REAL(matrix_c(i)%matrix%local_data(1:n, 1:k), KIND=dp)
                work(j)%x(:, :, 2) = AIMAG(matrix_c(i)%matrix%local_data(1:n, 1:k))
             ELSE
+               IF (.NOT. ref) THEN
+                  CALL qs_ot_project_tangent_complex(qs_ot_env(i), &
+                                                     qs_ot_env(i)%matrix_x, qs_ot_env(i)%matrix_x_im)
+               END IF
                CALL qs_ot_load_local_pair(qs_ot_env(i)%matrix_x, qs_ot_env(i)%matrix_x_im, work(j)%x)
                IF (.NOT. ref) THEN
                   CALL qs_ot_load_local_pair(qs_ot_env(i)%matrix_c0, qs_ot_env(i)%matrix_c0_im, work(j)%c0)

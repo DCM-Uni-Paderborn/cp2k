@@ -8,6 +8,7 @@
 ! **************************************************************************************************
 MODULE xc_atom
 
+   USE cp_array_utils,                  ONLY: cp_3d_r_cp_type
    USE cp_linked_list_xc_deriv,         ONLY: cp_sll_xc_deriv_next,&
                                               cp_sll_xc_deriv_type
    USE input_section_types,             ONLY: section_vals_get_subs_vals,&
@@ -18,13 +19,16 @@ MODULE xc_atom
    USE xc,                              ONLY: divide_by_norm_drho,&
                                               xc_calc_2nd_deriv_analytical
    USE xc_derivative_desc,              ONLY: &
-        deriv_norm_drho, deriv_norm_drhoa, deriv_norm_drhob, deriv_rho, deriv_rhoa, deriv_rhob, &
-        deriv_tau, deriv_tau_a, deriv_tau_b
+        deriv_laplace_rho, deriv_laplace_rhoa, deriv_laplace_rhob, deriv_norm_drho, &
+        deriv_norm_drhoa, deriv_norm_drhob, deriv_rho, deriv_rhoa, deriv_rhob, deriv_tau, &
+        deriv_tau_a, deriv_tau_b
    USE xc_derivative_set_types,         ONLY: xc_derivative_set_type,&
-                                              xc_dset_get_derivative
+                                              xc_dset_get_derivative,&
+                                              xc_field_response_type
    USE xc_derivative_types,             ONLY: xc_derivative_get,&
                                               xc_derivative_type
-   USE xc_derivatives,                  ONLY: xc_functionals_eval
+   USE xc_derivatives,                  ONLY: xc_functionals_eval,&
+                                              xc_functionals_get_needs
    USE xc_rho_cflags_types,             ONLY: xc_rho_cflags_type
    USE xc_rho_set_types,                ONLY: xc_rho_set_get,&
                                               xc_rho_set_type
@@ -57,10 +61,11 @@ CONTAINS
 !> \param vtau ...
 !> \param energy_only ...
 !> \param adiabatic_rescale_factor ...
+!> \param vlaplacian Optional weighted derivatives with respect to the spin density Laplacians.
 ! **************************************************************************************************
    SUBROUTINE vxc_of_r_new(xc_fun_section, rho_set, deriv_set, deriv_order, needs, w, &
                            lsd, na, nr, exc, vxc, vxg, vtau, &
-                           energy_only, adiabatic_rescale_factor)
+                           energy_only, adiabatic_rescale_factor, vlaplacian)
 
 ! This routine updates rho_set by giving to it the rho and drho that are needed.
 ! Since for the local densities rho1_h and rho1_s local grids are used it is not possible
@@ -86,17 +91,19 @@ CONTAINS
       REAL(dp), DIMENSION(:, :, :), POINTER              :: vtau
       LOGICAL, INTENT(IN), OPTIONAL                      :: energy_only
       REAL(dp), INTENT(IN), OPTIONAL                     :: adiabatic_rescale_factor
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: vlaplacian(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'vxc_of_r_new'
+      INTEGER, PARAMETER :: spin_laplace(2) = [deriv_laplace_rhoa, deriv_laplace_rhob]
 
-      INTEGER                                            :: handle, ia, idir, ir
+      INTEGER                                            :: handle, ia, idir, ir, spin
       LOGICAL                                            :: gradient_f, my_only_energy
       REAL(dp)                                           :: my_adiabatic_rescale_factor
       REAL(dp), DIMENSION(:, :, :), POINTER              :: deriv_data
-      REAL(KIND=dp)                                      :: drho_cutoff
       TYPE(xc_derivative_type), POINTER                  :: deriv_att
 
       CALL timeset(routineN, handle)
+      IF (PRESENT(vlaplacian)) vlaplacian = 0.0_dp
       my_only_energy = .FALSE.
       IF (PRESENT(energy_only)) my_only_energy = energy_only
 
@@ -115,8 +122,6 @@ CONTAINS
                                rho_set=rho_set, &
                                deriv_set=deriv_set, &
                                deriv_order=deriv_order)
-
-      CALL xc_rho_set_get(rho_set, drho_cutoff=drho_cutoff)
 
       NULLIFY (deriv_data)
 
@@ -171,11 +176,11 @@ CONTAINS
                CALL xc_derivative_get(deriv_att, deriv_data=deriv_data)
 !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
 !$OMP             PRIVATE(ia, idir, ir) &
-!$OMP             SHARED(deriv_data, drho_cutoff, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
+!$OMP             SHARED(deriv_data, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
                DO ir = 1, nr
                   DO ia = 1, na
                      DO idir = 1, 3
-                        IF (rho_set%norm_drhoa(ia, ir, 1) > drho_cutoff) THEN
+                        IF (rho_set%norm_drhoa(ia, ir, 1) > 0.0_dp) THEN
                            vxg(idir, ia, ir, 1) = rho_set%drhoa(idir)%array(ia, ir, 1)* &
                                                   deriv_data(ia, ir, 1)*w(ia, ir)/ &
                                                   rho_set%norm_drhoa(ia, ir, 1)*my_adiabatic_rescale_factor
@@ -193,11 +198,11 @@ CONTAINS
                CALL xc_derivative_get(deriv_att, deriv_data=deriv_data)
 !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
 !$OMP             PRIVATE(ia, idir, ir) &
-!$OMP             SHARED(deriv_data, drho_cutoff, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
+!$OMP             SHARED(deriv_data, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
                DO ir = 1, nr
                   DO ia = 1, na
                      DO idir = 1, 3
-                        IF (rho_set%norm_drhob(ia, ir, 1) > drho_cutoff) THEN
+                        IF (rho_set%norm_drhob(ia, ir, 1) > 0.0_dp) THEN
                            vxg(idir, ia, ir, 2) = rho_set%drhob(idir)%array(ia, ir, 1)* &
                                                   deriv_data(ia, ir, 1)*w(ia, ir)/ &
                                                   rho_set%norm_drhob(ia, ir, 1)*my_adiabatic_rescale_factor
@@ -216,11 +221,11 @@ CONTAINS
                CALL xc_derivative_get(deriv_att, deriv_data=deriv_data)
 !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
 !$OMP             PRIVATE(ia, idir, ir) &
-!$OMP             SHARED(deriv_data, drho_cutoff, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
+!$OMP             SHARED(deriv_data, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
                DO ir = 1, nr
                   DO ia = 1, na
                      DO idir = 1, 3
-                        IF (rho_set%norm_drho(ia, ir, 1) > drho_cutoff) THEN
+                        IF (rho_set%norm_drho(ia, ir, 1) > 0.0_dp) THEN
                            vxg(idir, ia, ir, 1:2) = &
                               vxg(idir, ia, ir, 1:2) + ( &
                               rho_set%drhoa(idir)%array(ia, ir, 1) + &
@@ -240,10 +245,10 @@ CONTAINS
                CALL xc_derivative_get(deriv_att, deriv_data=deriv_data)
 !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(STATIC) &
 !$OMP             PRIVATE(ia, idir, ir) &
-!$OMP             SHARED(deriv_data, drho_cutoff, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
+!$OMP             SHARED(deriv_data, my_adiabatic_rescale_factor, na, nr, rho_set, vxg, w)
                DO ir = 1, nr
                   DO ia = 1, na
-                     IF (rho_set%norm_drho(ia, ir, 1) > drho_cutoff) THEN
+                     IF (rho_set%norm_drho(ia, ir, 1) > 0.0_dp) THEN
                         DO idir = 1, 3
                            vxg(idir, ia, ir, 1) = rho_set%drho(idir)%array(ia, ir, 1)* &
                                                   deriv_data(ia, ir, 1)*w(ia, ir)/ &
@@ -287,6 +292,23 @@ CONTAINS
                NULLIFY (deriv_data)
             END IF
          END IF ! lsd
+         IF (PRESENT(vlaplacian)) THEN
+            deriv_att => xc_dset_get_derivative(deriv_set, [deriv_laplace_rho])
+            IF (ASSOCIATED(deriv_att)) THEN
+               CALL xc_derivative_get(deriv_att, deriv_data=deriv_data)
+               DO spin = 1, SIZE(vlaplacian, 3)
+                  vlaplacian(:, :, spin) = deriv_data(:, :, 1)*w*my_adiabatic_rescale_factor
+               END DO
+            END IF
+            IF (lsd) THEN
+               DO spin = 1, 2
+                  deriv_att => xc_dset_get_derivative(deriv_set, [spin_laplace(spin)])
+                  IF (.NOT. ASSOCIATED(deriv_att)) CYCLE
+                  CALL xc_derivative_get(deriv_att, deriv_data=deriv_data)
+                  vlaplacian(:, :, spin) = vlaplacian(:, :, spin) + deriv_data(:, :, 1)*w*my_adiabatic_rescale_factor
+               END DO
+            END IF
+         END IF
       END IF ! only_energy
 
       CALL timestop(handle)
@@ -413,9 +435,10 @@ CONTAINS
 !> \param vtau ...
 !> \param do_triplet ...
 !> \param do_sf ...
+!> \param vlaplacian Optional weighted response conjugate to the spin density Laplacians.
 ! **************************************************************************************************
    SUBROUTINE xc_2nd_deriv_of_r(rho_set, rho1_set, xc_section, &
-                                deriv_set, w, vxc, vxg, vtau, do_triplet, do_sf)
+                                deriv_set, w, vxc, vxg, vtau, do_triplet, do_sf, vlaplacian)
 
 ! As input of this routine one gets rho and drho on a one dimensional grid.
 ! The grid is the angular grid corresponding to a given point ir on the radial grid.
@@ -433,10 +456,12 @@ CONTAINS
       REAL(dp), CONTIGUOUS, DIMENSION(:, :, :), &
          OPTIONAL, POINTER                               :: vtau
       LOGICAL, INTENT(IN), OPTIONAL                      :: do_triplet, do_sf
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: vlaplacian(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'xc_2nd_deriv_of_r'
 
-      INTEGER                                            :: handle, ispin, nspins
+      INTEGER                                            :: axis, bounds(3), handle, ispin, nspins, &
+                                                            offset
       LOGICAL                                            :: lsd, my_do_sf
       REAL(dp)                                           :: drho_cutoff, my_fac_triplet
       TYPE(cp_sll_xc_deriv_type), POINTER                :: pos
@@ -444,6 +469,8 @@ CONTAINS
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: vxc_pw, vxc_tau_pw
       TYPE(section_vals_type), POINTER                   :: xc_fun_section
       TYPE(xc_derivative_type), POINTER                  :: deriv_att
+      TYPE(xc_field_response_type)                       :: field_response
+      TYPE(xc_rho_cflags_type)                           :: field_needs
 
       CALL timeset(routineN, handle)
 
@@ -465,11 +492,15 @@ CONTAINS
                                                    "XC_FUNCTIONAL")
 
       !  Calculate the derivatives
-      CALL xc_functionals_eval(xc_fun_section, &
-                               lsd=lsd, &
-                               rho_set=rho_set, &
-                               deriv_set=deriv_set, &
-                               deriv_order=2)
+      IF (.NOT. my_do_sf .AND. my_fac_triplet == 1.0_dp .AND. (lsd .EQV. (nspins == 2))) THEN
+         CALL collect_cartesian_fields(rho_set, nspins, field_response%fields)
+         CALL collect_cartesian_fields(rho1_set, nspins, field_response%directions)
+         ALLOCATE (field_response%potentials, MOLD=field_response%fields)
+         field_response%potentials = 0.0_dp
+         CALL xc_functionals_eval(xc_fun_section, lsd, rho_set, deriv_set, 2, field_response)
+      ELSE
+         CALL xc_functionals_eval(xc_fun_section, lsd, rho_set, deriv_set, 2)
+      END IF
 
       CALL divide_by_norm_drho(deriv_set, rho_set, lsd)
 
@@ -497,8 +528,27 @@ CONTAINS
 
       CALL xc_calc_2nd_deriv_analytical(vxc_pw, vxc_tau_pw, deriv_set, rho_set, rho1_set, pw_pool, &
                                         xc_section, gapw=.TRUE., vxg=vxg, &
-                                        tddfpt_fac=my_fac_triplet, spinflip=do_sf)
+                                        tddfpt_fac=my_fac_triplet, spinflip=do_sf, vlaplacian=vlaplacian)
 
+      IF (ALLOCATED(field_response%potentials)) THEN
+         CPASSERT(.NOT. my_do_sf .AND. my_fac_triplet == 1.0_dp)
+         field_needs = xc_functionals_get_needs(xc_fun_section, lsd, calc_potential=.TRUE.)
+         IF (field_needs%tau .OR. field_needs%tau_spin) THEN
+            CPASSERT(ASSOCIATED(vxc_tau_pw))
+         END IF
+         bounds = SHAPE(vxc_pw(1)%array)
+         DO ispin = 1, nspins
+            offset = 5*(ispin - 1)
+            vxc_pw(ispin)%array = vxc_pw(ispin)%array + &
+                                  RESHAPE(field_response%potentials(offset + 1, :), bounds)*SPREAD(w, 3, 1)
+            DO axis = 1, 3
+               vxg(axis, :, :, ispin) = vxg(axis, :, :, ispin) + &
+                                        RESHAPE(field_response%potentials(offset + 1 + axis, :), SHAPE(w))*w
+            END DO
+            IF (ASSOCIATED(vxc_tau_pw)) vxc_tau_pw(ispin)%array = vxc_tau_pw(ispin)%array + &
+                                                           RESHAPE(field_response%potentials(offset + 5, :), bounds)*SPREAD(w, 3, 1)
+         END DO
+      END IF
       DEALLOCATE (vxc_pw)
       IF (ASSOCIATED(vxc_tau_pw)) DEALLOCATE (vxc_tau_pw)
 
@@ -511,6 +561,40 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE xc_2nd_deriv_of_r
+
+! **************************************************************************************************
+!> \brief Collect the same physical Cartesian fields used by atomic XC and their signed directions.
+!> \param rho_set Original base or response descriptor set.
+!> \param ns Physical spin count, with no spin-flip or triplet remapping.
+!> \param fields Owned rho,gx,gy,gz,tau fields per spin, retaining original point order and units.
+! **************************************************************************************************
+   SUBROUTINE collect_cartesian_fields(rho_set, ns, fields)
+      TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
+      INTEGER, INTENT(IN)                                :: ns
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: fields(:, :)
+
+      REAL(dp), POINTER                                  :: rho(:, :, :), tau(:, :, :)
+      TYPE(cp_3d_r_cp_type)                              :: grad(3)
+
+      INTEGER::np, spin, axis, off
+      np = PRODUCT(rho_set%local_bounds(2, :) - rho_set%local_bounds(1, :) + 1)
+      ALLOCATE (fields(5*ns, np), SOURCE=0.0_dp)
+      DO spin = 1, ns
+         IF (ns == 1) THEN
+            CALL xc_rho_set_get(rho_set, rho=rho, drho=grad, tau=tau, can_return_null=.TRUE.)
+         ELSE IF (spin == 1) THEN
+            CALL xc_rho_set_get(rho_set, rhoa=rho, drhoa=grad, tau_a=tau, can_return_null=.TRUE.)
+         ELSE
+            CALL xc_rho_set_get(rho_set, rhob=rho, drhob=grad, tau_b=tau, can_return_null=.TRUE.)
+         END IF
+         CPASSERT(ASSOCIATED(rho)); off = 5*(spin - 1)
+         fields(off + 1, :) = RESHAPE(rho, [np])
+         DO axis = 1, 3
+            IF (ASSOCIATED(grad(axis)%array)) fields(off + 1 + axis, :) = RESHAPE(grad(axis)%array, [np])
+         END DO
+         IF (ASSOCIATED(tau)) fields(off + 5, :) = RESHAPE(tau, [np])
+      END DO
+   END SUBROUTINE collect_cartesian_fields
 
 ! **************************************************************************************************
 !> \brief ...
@@ -678,8 +762,9 @@ CONTAINS
 !> \param tau ...
 !> \param na ...
 !> \param ir ...
+!> \param laplacian Optional density Laplacian on the same radial-angular grid as rho.
 ! **************************************************************************************************
-   SUBROUTINE fill_rho_set(rho_set, lsd, nspins, needs, rho, drho, tau, na, ir)
+   SUBROUTINE fill_rho_set(rho_set, lsd, nspins, needs, rho, drho, tau, na, ir, laplacian)
 
       TYPE(xc_rho_set_type), INTENT(INOUT)               :: rho_set
       LOGICAL, INTENT(IN)                                :: lsd
@@ -689,6 +774,7 @@ CONTAINS
       REAL(dp), DIMENSION(:, :, :, :), INTENT(IN)        :: drho
       REAL(dp), DIMENSION(:, :, :), INTENT(IN)           :: tau
       INTEGER, INTENT(IN)                                :: na, ir
+      REAL(dp), INTENT(IN), OPTIONAL                     :: laplacian(:, :, :)
 
       REAL(KIND=dp), PARAMETER                           :: f13 = (1.0_dp/3.0_dp)
 
@@ -919,6 +1005,24 @@ CONTAINS
          END DO
          rho_set%owns%tau_spin = .TRUE.
          rho_set%has%tau_spin = .TRUE.
+      END IF
+
+      IF (PRESENT(laplacian)) THEN
+         CPASSERT(SIZE(laplacian, 3) == nspins)
+         IF (needs%laplace_rho) THEN
+            rho_set%laplace_rho(1:na, ir, 1) = SUM(laplacian(1:na, ir, :), DIM=2)
+            rho_set%has%laplace_rho = .TRUE.
+         END IF
+         IF (needs%laplace_rho_spin) THEN
+            IF (tddft_split) THEN
+               rho_set%laplace_rhoa(1:na, ir, 1) = 0.5_dp*laplacian(1:na, ir, 1)
+               rho_set%laplace_rhob(1:na, ir, 1) = rho_set%laplace_rhoa(1:na, ir, 1)
+            ELSE
+               rho_set%laplace_rhoa(1:na, ir, 1) = laplacian(1:na, ir, 1)
+               rho_set%laplace_rhob(1:na, ir, 1) = laplacian(1:na, ir, 2)
+            END IF
+            rho_set%has%laplace_rho_spin = .TRUE.
+         END IF
       END IF
 
    END SUBROUTINE fill_rho_set

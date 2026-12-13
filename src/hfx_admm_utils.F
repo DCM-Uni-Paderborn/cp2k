@@ -21,6 +21,7 @@ MODULE hfx_admm_utils
    USE admm_types,                      ONLY: admm_env_create,&
                                               admm_gapw_r3d_rs_type,&
                                               admm_type,&
+                                              admm_upf_density_type,&
                                               get_admm_env,&
                                               set_admm_env
    USE atomic_kind_types,               ONLY: atomic_kind_type
@@ -111,7 +112,8 @@ MODULE hfx_admm_utils
                                               init_gapw_basis_set,&
                                               init_gapw_nlcc,&
                                               qs_kind_type
-   USE qs_ks_types,                     ONLY: qs_ks_env_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
    USE qs_local_rho_types,              ONLY: local_rho_set_create
    USE qs_matrix_pools,                 ONLY: mpools_get
    USE qs_mo_types,                     ONLY: allocate_mo_set,&
@@ -135,6 +137,11 @@ MODULE hfx_admm_utils
    USE qs_rho_types,                    ONLY: qs_rho_create,&
                                               qs_rho_get,&
                                               qs_rho_type
+   USE qs_upf_inverse_basis,            ONLY: qs_upf_inverse_basis_admm,&
+                                              qs_upf_inverse_basis_select
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_charge_metric_release,&
+                                              qs_upf_inverse_scf_release,&
+                                              qs_upf_inverse_scf_type
    USE rt_propagation_types,            ONLY: rt_prop_type
    USE task_list_methods,               ONLY: generate_qs_task_list
    USE task_list_types,                 ONLY: allocate_task_list,&
@@ -172,7 +179,8 @@ CONTAINS
       INTEGER                                            :: handle, ispin, n_rep_hf, nao_aux_fit, &
                                                             natoms, nelectron, nmo
       LOGICAL                                            :: calc_forces, do_kpoints, &
-                                                            s_mstruct_changed, use_virial
+                                                            projection_changed, s_mstruct_changed, &
+                                                            use_virial
       REAL(dp)                                           :: maxocc
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
@@ -208,6 +216,7 @@ CONTAINS
 
       calc_forces = .FALSE.
       IF (PRESENT(calculate_forces)) calc_forces = .TRUE.
+      projection_changed = .NOT. ASSOCIATED(admm_env) .OR. s_mstruct_changed
 
       hfx_sections => section_vals_get_subs_vals(input, "DFT%XC%HF")
       IF (PRESENT(ext_xc_section)) hfx_sections => section_vals_get_subs_vals(ext_xc_section, "HF")
@@ -357,9 +366,6 @@ CONTAINS
                END DO
                CALL cp_fm_struct_release(ao_ao_fm_struct)
 
-               ! Create and populate the internal ADMM overlap matrices at each KP
-               CALL kpoint_calc_admm_matrices(qs_env, calc_forces)
-
             END BLOCK
          END IF
 
@@ -368,21 +374,26 @@ CONTAINS
          CALL admm_update_s_mstruct(admm_env, qs_env, "AUX_FIT")
          CALL admm_alloc_ks_matrices(admm_env, qs_env)
          IF (admm_env%do_gapw) CALL update_admm_gapw(qs_env)
-         IF (do_kpoints) CALL kpoint_calc_admm_matrices(qs_env, calc_forces)
       END IF
+
+      CALL qs_upf_inverse_basis_admm(qs_env)
+      ! The inverse auxiliary and mixed metrics must exist before fitting the native projection.
+      IF (do_kpoints .AND. projection_changed) CALL kpoint_calc_admm_matrices(qs_env, calc_forces)
 
       IF (admm_env%do_gapw .AND. dft_control%do_admm_dm) THEN
          CPABORT("GAPW ADMM not implemented for MCWEENY or NONE_DM purification.")
       END IF
 
-      !ADMMS and ADMMP stress tensors only available for close-shell systesms, because virial cannot
-      !be scaled by gsi spin component wise
+      ! The original-UPF functional contracts each spin's scaled geometry before summation.
+      ! The ordinary Gaussian implementation still has no separate spin virials.
       use_virial = virial%pv_availability .AND. (.NOT. virial%pv_numer)
-      IF (use_virial .AND. admm_env%do_admms .AND. dft_control%nspins == 2) THEN
-         CPABORT("ADMMS stress tensor is only available for closed-shell systems")
-      END IF
-      IF (use_virial .AND. admm_env%do_admmp .AND. dft_control%nspins == 2) THEN
-         CPABORT("ADMMP stress tensor is only available for closed-shell systems")
+      IF (use_virial .AND. .NOT. admm_env%upf_aux_metric%ready .AND. dft_control%nspins == 2) THEN
+         IF (admm_env%do_admms) THEN
+            CPABORT("ADMMS stress tensor is only available for closed-shell systems")
+         END IF
+         IF (admm_env%do_admmp) THEN
+            CPABORT("ADMMP stress tensor is only available for closed-shell systems")
+         END IF
       END IF
 
       IF (dft_control%do_admm_dm .AND. .NOT. ASSOCIATED(admm_env%admm_dm)) THEN
@@ -629,6 +640,11 @@ CONTAINS
                ks_env, para_env, qs_kind_set, matrix_s_aux_fit_kp, matrix_s_aux_fit_vs_orb_kp)
 
       CALL timeset(routineN, handle)
+
+      admm_env%upf_density = admm_upf_density_type()
+      CALL qs_upf_inverse_charge_metric_release(admm_env%upf_aux_metric)
+      CALL qs_upf_inverse_charge_metric_release(admm_env%upf_mixed_metric)
+      CALL qs_upf_inverse_scf_release(admm_env%upf_inverse)
 
       CALL get_qs_env(qs_env, nkind=nkind, particle_set=particle_set, cell=cell, kpoints=kpoints, &
                       local_particles=distribution_1d, distribution_2d=distribution_2d, &
@@ -963,8 +979,7 @@ CONTAINS
                                                             nimages, nspins
       LOGICAL                                            :: do_adiabatic_rescaling, &
                                                             s_mstruct_changed, use_virial
-      REAL(dp)                                           :: correction_factor, eh1, ehfx, eold
-      REAL(dp), ALLOCATABLE, DIMENSION(:)                :: hf_energy
+      REAL(dp)                                           :: correction_factor, ehfx
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_ks_aux_fit_im, matrix_ks_im
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_h, matrix_ks_aux_fit_hfx_kp, &
                                                             matrix_ks_aux_fit_kp, matrix_ks_orb, &
@@ -975,7 +990,9 @@ CONTAINS
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_poisson_type), POINTER                     :: poisson_env
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho_orb
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(section_vals_type), POINTER                   :: adiabatic_rescaling_section, &
                                                             hfx_sections, input
       TYPE(virial_type), POINTER                         :: virial
@@ -996,7 +1013,18 @@ CONTAINS
                       virial=virial, &
                       matrix_ks_im=matrix_ks_im, &
                       s_mstruct_changed=s_mstruct_changed, &
-                      x_data=x_data)
+                      x_data=x_data, ks_env=ks_env)
+      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      IF (ASSOCIATED(inverse)) THEN
+         IF (ALLOCATED(inverse%exchange_k)) inverse%exchange_k = CMPLX(0.0_dp, 0.0_dp, dp)
+      END IF
+      IF (dft_control%do_admm) THEN
+         IF (qs_upf_inverse_basis_select(qs_env, 'AUX_FIT', inverse)) THEN
+            ! RI adds each HF repetition to the selected basis owner. Start a fresh
+            ! auxiliary operator as well as a fresh primary assembled operator.
+            IF (ALLOCATED(inverse%exchange_k)) inverse%exchange_k = CMPLX(0.0_dp, 0.0_dp, dp)
+         END IF
+      END IF
 
       ! No RTP
       IF (qs_env%run_rtp) CPABORT("No RTP implementation with K-points HFX")
@@ -1035,9 +1063,7 @@ CONTAINS
          END DO
       END DO
 
-      ALLOCATE (hf_energy(n_rep_hf))
-
-      eold = 0.0_dp
+      energy%ex = 0.0_dp
 
       DO irep = 1, n_rep_hf
 
@@ -1066,6 +1092,8 @@ CONTAINS
                                          correction_factor, hfx_sections, calculate_forces)
          END IF
 
+         energy%ex = energy%ex + ehfx
+
          IF (calculate_forces .AND. x_data(irep, 1)%do_hfx_ri) THEN
             !Scale auxiliary density matrix for ADMMP (see Merlot2014) with gsi(ispin) to scale force
             IF (dft_control%do_admm) THEN
@@ -1082,14 +1110,9 @@ CONTAINS
          END IF
 
          CALL pw_env_get(pw_env, auxbas_pw_pool=auxbas_pw_pool, poisson_env=poisson_env)
-         eh1 = ehfx - eold
-         CALL pw_hfx(qs_env, eh1, hfx_sections, poisson_env, auxbas_pw_pool, irep)
-         eold = ehfx
+         CALL pw_hfx(qs_env, ehfx, hfx_sections, poisson_env, auxbas_pw_pool, irep)
 
       END DO
-
-      ! *** Set the total HFX energy
-      energy%ex = ehfx
 
       ! *** Add Core-Hamiltonian-Matrix ***
       DO ispin = 1, nspins

@@ -1880,3 +1880,30 @@ present = true
 text    = 'SKALA_GPW| Native grid Torch CUDA device 0 of'
 
 # Fail the GauXC device regtests when the device runtime is not used.
+
+[Hirshfeld_total_charge]
+class   = 'GenericMatcher'
+pattern = '^  Total Charge '
+column  = 3
+regex   = true
+
+[Hirshfeld_atom_2_reference]
+class   = 'GenericMatcher'
+pattern = '^ {6}2 {7}[A-Z][a-z]? +\d+ +([-+]?\d+\.\d{3})(?: |$)'
+column  = 4
+regex   = true
+
+[Kpoint_count]
+class   = 'GenericMatcher'
+pattern = 'BRILLOUIN| Number of k-points'
+column  = 5
+
+[Total_charge_gspace]
+class   = 'GenericMatcher'
+pattern = 'Total charge density g-space grids:'
+column  = 6
+
+[Total_gapw_source_charge]
+class   = 'GenericMatcher'
+pattern = 'Total charge of the complete source:'
+column  = 7

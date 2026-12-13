@@ -313,7 +313,7 @@ CONTAINS
          CALL hirshfeld_integration(qs_env, hirshfeld_env, rhonorm, charges(:, is))
          charges(:, is) = charges(:, is)*hirshfeld_env%charges(:)
       END DO
-      IF (PRESENT(density)) CALL gaussian_hirshfeld_tails(qs_env, hirshfeld_env, rho_r, charges)
+      CALL gaussian_hirshfeld_tails(qs_env, hirshfeld_env, rho_r, charges)
       CALL auxbas_pw_pool%give_back_pw(rhonorm)
 
    END SUBROUTINE comp_hirshfeld_charges
@@ -415,7 +415,7 @@ CONTAINS
             CALL hirshfeld_integration(qs_env, hirshfeld_env, rhonorm, charges(:, is))
             charges(:, is) = charges(:, is)*hirshfeld_env%charges(:)
          END DO
-         IF (PRESENT(density)) CALL gaussian_hirshfeld_tails(qs_env, hirshfeld_env, rho_r, charges)
+         CALL gaussian_hirshfeld_tails(qs_env, hirshfeld_env, rho_r, charges)
          ! residual
          res = 0.0_dp
          DO iat = 1, natom

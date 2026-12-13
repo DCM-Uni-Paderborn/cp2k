@@ -105,6 +105,7 @@ MODULE qs_ks_utils
    USE qs_energy_types,                 ONLY: qs_energy_type
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
+   USE qs_external_potential,           ONLY: external_upf_potential
    USE qs_force_types,                  ONLY: qs_force_type
    USE qs_integrate_potential,          ONLY: integrate_v_rspace,&
                                               integrate_v_rspace_diagonal,&
@@ -132,7 +133,8 @@ MODULE qs_ks_utils
    USE qs_upf_inverse_forces,           ONLY: qs_upf_inverse_force
    USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
                                               qs_upf_inverse_scf_add_coulomb,&
-                                              qs_upf_inverse_scf_integrate
+                                              qs_upf_inverse_scf_integrate,&
+                                              qs_upf_inverse_scf_integrate_kinetic
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom
    USE skala_gpw_functional,            ONLY: native_skala_gapw_composite_direct_ao,&
@@ -155,7 +157,7 @@ MODULE qs_ks_utils
 
    PUBLIC :: low_spin_roks, sic_explicit_orbitals, calc_v_sic_rspace, check_sum_energies, &
              print_densities, print_detailed_energy, compute_matrix_vxc, sum_up_and_integrate, &
-             calculate_zmp_potential, get_embed_potential_energy
+             calculate_zmp_potential, get_embed_potential_energy, sum_ks_energies
 
 CONTAINS
 
@@ -1045,48 +1047,59 @@ CONTAINS
    SUBROUTINE check_sum_energies(energy)
       TYPE(qs_energy_type), INTENT(INOUT), POINTER       :: energy
 
-      ! Reset the total energy counter, just in case
-      ! it is used to store some intermediate value
-      energy%total = 0.0_dp
+      energy%total = sum_ks_energies(energy, .FALSE.)
+   END SUBROUTINE check_sum_energies
 
-      CALL check_sum_energy(energy%total, energy%core_overlap, "Core overlap energy")
-      CALL check_sum_energy(energy%total, energy%core_self, "Core self energy")
-      CALL check_sum_energy(energy%total, energy%core_cneo, "Quantum nuclear core energy")
-      CALL check_sum_energy(energy%total, energy%core, "Core Hamiltonian energy")
-      CALL check_sum_energy(energy%total, energy%hartree, "Hartree energy")
-      CALL check_sum_energy(energy%total, energy%hartree_1c, "Energy from GAPW local Eh = 1 center integrals")
-      CALL check_sum_energy(energy%total, energy%exc, "Exchange-correlation energy")
-      CALL check_sum_energy(energy%total, energy%exc1, "Exc1 energy")
-      CALL check_sum_energy(energy%total, energy%paw_hartree, "PAW one-center Hartree energy")
-      CALL check_sum_energy(energy%total, energy%paw_xc, "PAW one-center XC energy")
-      CALL check_sum_energy(energy%total, energy%paw_core, "PAW frozen-core energy")
-      CALL check_sum_energy(energy%total, energy%ex, "Ex energy")
-      CALL check_sum_energy(energy%total, energy%dispersion, "Dispersion energy")
-      CALL check_sum_energy(energy%total, energy%gcp, "gCP energy")
-      CALL check_sum_energy(energy%total, energy%qmmm_el, "QM/MM Electrostatic energy")
-      CALL check_sum_energy(energy%total, energy%mulliken, "Mulliken restraint energy")
-      CALL check_sum_energy(energy%total, SUM(energy%ddapc_restraint), "DDAPC restraint energy")
-      CALL check_sum_energy(energy%total, energy%s2_restraint, "S2 restraint energy")
-      CALL check_sum_energy(energy%total, energy%dft_plus_u, "DFT+U energy")
-      CALL check_sum_energy(energy%total, energy%kTS, "Electronic entropic contribution energy")
-      CALL check_sum_energy(energy%total, energy%efield, "Electric field interaction energy")
-      CALL check_sum_energy(energy%total, energy%efield_core, "Electric field core interaction energy")
-      CALL check_sum_energy(energy%total, energy%ee, "External potential interaction energy")
-      CALL check_sum_energy(energy%total, energy%ee_core, "External potential core interaction energy")
-      CALL check_sum_energy(energy%total, energy%exc_aux_fit, "Wfn fit exchange-correlation energy")
-      CALL check_sum_energy(energy%total, energy%image_charge, "QM/MM image charge energy energy")
-      CALL check_sum_energy(energy%total, energy%sccs_pol, "SCCS polarisation energy")
-      CALL check_sum_energy(energy%total, energy%cdft, "CDFT constraint energy")
-      CALL check_sum_energy(energy%total, energy%exc1_aux_fit, "Wfn fit soft/hard atomic rho1 Exc contribution energy")
-      CALL check_sum_energy(energy%total, energy%embed_corr, "Embedding potential correction energy")
-      CALL check_sum_energy(energy%total, energy%soc, "Spin-orbit coupling energy")
+! **************************************************************************************************
+!> \brief Sum the checked energy components.
+!> \param energy Quickstep energy components.
+!> \param omit_paw_core Exclude the constant frozen-core energy during orbital optimization.
+!> \return Sum of the selected energy components.
+! **************************************************************************************************
+   FUNCTION sum_ks_energies(energy, omit_paw_core) RESULT(total)
+      TYPE(qs_energy_type), INTENT(IN)                   :: energy
+      LOGICAL, INTENT(IN)                                :: omit_paw_core
+      REAL(KIND=dp)                                      :: total
 
-      IF (abnormal_value(energy%total)) THEN
+      total = 0.0_dp
+
+      CALL check_sum_energy(total, energy%core_overlap, "Core overlap energy")
+      CALL check_sum_energy(total, energy%core_self, "Core self energy")
+      CALL check_sum_energy(total, energy%core_cneo, "Quantum nuclear core energy")
+      CALL check_sum_energy(total, energy%core, "Core Hamiltonian energy")
+      CALL check_sum_energy(total, energy%hartree, "Hartree energy")
+      CALL check_sum_energy(total, energy%hartree_1c, "Energy from GAPW local Eh = 1 center integrals")
+      CALL check_sum_energy(total, energy%exc, "Exchange-correlation energy")
+      CALL check_sum_energy(total, energy%exc1, "Exc1 energy")
+      CALL check_sum_energy(total, energy%paw_hartree, "PAW one-center Hartree energy")
+      CALL check_sum_energy(total, energy%paw_xc, "PAW one-center XC energy")
+      IF (.NOT. omit_paw_core) CALL check_sum_energy(total, energy%paw_core, "PAW frozen-core energy")
+      CALL check_sum_energy(total, energy%ex, "Ex energy")
+      CALL check_sum_energy(total, energy%dispersion, "Dispersion energy")
+      CALL check_sum_energy(total, energy%gcp, "gCP energy")
+      CALL check_sum_energy(total, energy%qmmm_el, "QM/MM Electrostatic energy")
+      CALL check_sum_energy(total, energy%mulliken, "Mulliken restraint energy")
+      CALL check_sum_energy(total, SUM(energy%ddapc_restraint), "DDAPC restraint energy")
+      CALL check_sum_energy(total, energy%s2_restraint, "S2 restraint energy")
+      CALL check_sum_energy(total, energy%dft_plus_u, "DFT+U energy")
+      CALL check_sum_energy(total, energy%kTS, "Electronic entropic contribution energy")
+      CALL check_sum_energy(total, energy%efield, "Electric field interaction energy")
+      CALL check_sum_energy(total, energy%efield_core, "Electric field core interaction energy")
+      CALL check_sum_energy(total, energy%ee, "External potential interaction energy")
+      CALL check_sum_energy(total, energy%ee_core, "External potential core interaction energy")
+      CALL check_sum_energy(total, energy%exc_aux_fit, "Wfn fit exchange-correlation energy")
+      CALL check_sum_energy(total, energy%image_charge, "QM/MM image charge energy energy")
+      CALL check_sum_energy(total, energy%sccs_pol, "SCCS polarisation energy")
+      CALL check_sum_energy(total, energy%cdft, "CDFT constraint energy")
+      CALL check_sum_energy(total, energy%exc1_aux_fit, "Wfn fit soft/hard atomic rho1 Exc contribution energy")
+      CALL check_sum_energy(total, energy%embed_corr, "Embedding potential correction energy")
+
+      IF (abnormal_value(total)) THEN
          CALL cp_abort(__LOCATION__, &
                        "Total energy after summing up the terms is an abnormal value (NaN/Inf).")
       END IF
 
-   END SUBROUTINE check_sum_energies
+   END FUNCTION sum_ks_energies
 
 ! **************************************************************************************************
 !> \brief Check one term of the energy and sum to total if normal
@@ -1360,6 +1373,12 @@ CONTAINS
                "Integral of the (density * v_xc):              ", energy%exc
          END IF
 
+         IF (energy%paw_hartree /= 0.0_dp .OR. energy%paw_xc /= 0.0_dp .OR. energy%paw_core /= 0.0_dp) THEN
+            WRITE (UNIT=output_unit, FMT="(/,(T3,A,T61,F20.10))") &
+               "PAW| one-center Hartree correction:           ", energy%paw_hartree, &
+               "PAW| one-center XC correction:                ", energy%paw_xc, &
+               "PAW| frozen-core energy:                      ", energy%paw_core
+         END IF
          IF (energy%e_hartree /= 0.0_dp) THEN
             WRITE (UNIT=output_unit, FMT="(T3,A,T61,F20.10)") &
                "Coulomb (electron-electron) energy:            ", energy%e_hartree
@@ -1546,7 +1565,7 @@ CONTAINS
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
       LOGICAL :: do_ppl, gapw, gapw_composite_direct_ao, gapw_composite_reference, gapw_xc, &
          inverse_coulomb, inverse_scf, lrigpw, rigpw, use_work_v_rspace
-      REAL(KIND=dp)                                      :: csign, dvol, fadm
+      REAL(KIND=dp)                                      :: csign, dvol, external_energy, fadm
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: ksmat, rho_ao, rho_ao_nokp, smat
@@ -1645,7 +1664,7 @@ CONTAINS
                ! Now the Hartree potential to be integrated with the full basis
                CALL pw_copy(v_rspace, v_rspace_new(ispin))
             ELSE IF (inverse_coulomb) THEN
-               ! The complete Hartree operator has a separate source transpose.
+               ! Integrate XC here. The complete Hartree operator has its own density transpose.
                CALL pw_scale(v_rspace_new(ispin), v_rspace_new(ispin)%pw_grid%dvol)
             ELSE
                ! Add v_hartree + v_xc = v_rspace_new
@@ -1764,14 +1783,12 @@ CONTAINS
                   CALL inverse_potential(ispin)%create(v_rspace_new(ispin)%pw_grid)
                   CALL pw_copy(v_rspace_new(ispin), inverse_potential(ispin))
                END IF
-               IF (inverse_coulomb) THEN
+               IF (inverse%gaussian_background) THEN
                   CALL qs_upf_inverse_coulomb_xc_integrate(qs_env, v_rspace_new(ispin), &
-                                                           ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin, &
-                                                           kinetic_potential=v_tau_rspace)
+                                                           ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin)
                ELSE
                   CALL qs_upf_inverse_scf_integrate(ks_env, v_rspace_new(ispin), &
-                                                    ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin, &
-                                                    kinetic_potential=v_tau_rspace)
+                                                    ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin)
                END IF
             ELSE
                rho_ao => my_rho(ispin, :)
@@ -1886,14 +1903,12 @@ CONTAINS
                   CALL inverse_potential(ispin)%create(v_rspace_used%pw_grid)
                   CALL pw_copy(v_rspace_used, inverse_potential(ispin))
                END IF
-               IF (inverse_coulomb) THEN
+               IF (inverse%gaussian_background) THEN
                   CALL qs_upf_inverse_coulomb_xc_integrate(qs_env, v_rspace_used, &
-                                                           ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin, &
-                                                           kinetic_potential=v_tau_rspace)
+                                                           ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin)
                ELSE
                   CALL qs_upf_inverse_scf_integrate(ks_env, v_rspace_used, &
-                                                    ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin, &
-                                                    kinetic_potential=v_tau_rspace)
+                                                    ks_matrix(ispin, 1)%matrix, weighted=.TRUE., spin=ispin)
                END IF
             ELSE
                rho_ao => my_rho(ispin, :)
@@ -1910,9 +1925,18 @@ CONTAINS
       END IF ! ASSOCIATED(v_rspace_new)
 
       IF (inverse_coulomb) CALL qs_upf_inverse_scf_add_coulomb(ks_env)
+      IF (inverse_scf .AND. dft_control%apply_external_potential) THEN
+         DO ispin = 1, nspins
+            CALL external_upf_potential(qs_env, external_energy, ks_matrix(ispin, 1)%matrix, ispin)
+         END DO
+      END IF
 
       IF (ALLOCATED(inverse_potential)) THEN
-         CALL qs_upf_inverse_force(qs_env, inverse_potential, v_tau_rspace)
+         IF (ASSOCIATED(v_tau_rspace)) THEN
+            CALL qs_upf_inverse_force(qs_env, inverse_potential, v_tau_rspace)
+         ELSE
+            CALL qs_upf_inverse_force(qs_env, inverse_potential)
+         END IF
          DO ispin = 1, nspins
             CALL inverse_potential(ispin)%release()
          END DO
@@ -1948,22 +1972,30 @@ CONTAINS
             CPABORT("LRIGPW/RIGPW not implemented for meta-GGAs")
          END IF
          DO ispin = 1, nspins
-            IF (.NOT. inverse_scf) THEN
+            IF (inverse_coulomb) THEN
+               CALL qs_upf_inverse_coulomb_xc_integrate(qs_env, v_tau_rspace(ispin), &
+                                                        ks_matrix(ispin, 1)%matrix, .FALSE., ispin, kinetic=.TRUE.)
+            ELSE IF (inverse_scf) THEN
+               CALL qs_upf_inverse_scf_integrate_kinetic(ks_env, v_tau_rspace(ispin), ks_matrix(ispin, 1)%matrix, ispin)
+            ELSE
                CALL pw_scale(v_tau_rspace(ispin), v_tau_rspace(ispin)%pw_grid%dvol)
+
                rho_ao => rho_ao_kp(ispin, :)
                ksmat => ks_matrix(ispin, :)
                CALL integrate_v_rspace(v_rspace=v_tau_rspace(ispin), &
-                                       pmat_kp=rho_ao, hmat_kp=ksmat, qs_env=qs_env, &
+                                       pmat_kp=rho_ao, hmat_kp=ksmat, &
+                                       qs_env=qs_env, &
                                        calculate_forces=calculate_forces, compute_tau=.TRUE., &
-                                       gapw=(gapw .OR. gapw_xc) .AND. .NOT. gapw_composite_direct_ao)
+                                       gapw=(gapw .OR. gapw_xc) .AND. &
+                                       .NOT. gapw_composite_direct_ao)
             END IF
             CALL auxbas_pw_pool%give_back_pw(v_tau_rspace(ispin))
          END DO
          DEALLOCATE (v_tau_rspace)
       END IF
 
-      ! Add contributions from ADMM if requested
-      IF (dft_control%do_admm) THEN
+      ! Original-UPF ADMM supplies its complete transferred operator separately.
+      IF (dft_control%do_admm .AND. .NOT. inverse_scf) THEN
          CALL get_qs_env(qs_env, admm_env=admm_env)
          CALL get_admm_env(admm_env, matrix_ks_aux_fit_kp=matrix_ks_aux_fit, rho_aux_fit=rho_aux_fit, &
                            matrix_ks_aux_fit_dft_kp=matrix_ks_aux_fit_dft)

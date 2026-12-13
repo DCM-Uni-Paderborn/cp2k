@@ -60,10 +60,12 @@ MODULE qs_ks_methods
    USE hfx_admm_utils,                  ONLY: hfx_admm_init,&
                                               hfx_ks_matrix,&
                                               hfx_ks_matrix_kp
-   USE input_constants,                 ONLY: do_ppl_grid,&
-                                              outer_scf_becke_constraint,&
-                                              outer_scf_hirshfeld_constraint,&
-                                              smeagol_runtype_emtransport
+   USE hfx_types,                       ONLY: hfx_type
+   USE input_constants,                 ONLY: &
+        do_potential_coulomb, do_potential_id, do_potential_long, do_potential_short, &
+        do_potential_truncated, do_ppl_grid, outer_scf_becke_constraint, &
+        outer_scf_hirshfeld_constraint, smeagol_runtype_emtransport
+   USE input_cp2k_hfx,                  ONLY: ri_pmat
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
@@ -108,6 +110,7 @@ MODULE qs_ks_methods
    USE qs_energy_types,                 ONLY: qs_energy_type
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
+   USE qs_external_potential,           ONLY: external_upf_potential
    USE qs_force_types,                  ONLY: qs_force_type
    USE qs_gapw_densities,               ONLY: prepare_gapw_den
    USE qs_harris_types,                 ONLY: harris_type
@@ -140,10 +143,14 @@ MODULE qs_ks_methods
    USE qs_sccs,                         ONLY: sccs,&
                                               sccs_core_fill_coefficients
    USE qs_scf_types,                    ONLY: qs_scf_env_type
-   USE qs_upf_inverse_core,             ONLY: qs_upf_inverse_core_force
+   USE qs_upf_inverse_aux_operator,     ONLY: qs_upf_inverse_aux_evaluate
+   USE qs_upf_inverse_basis,            ONLY: qs_upf_inverse_basis_select
+   USE qs_upf_inverse_core,             ONLY: qs_upf_inverse_core_force,&
+                                              qs_upf_nc_core_force
    USE qs_upf_inverse_coulomb,          ONLY: qs_upf_inverse_coulomb_update
    USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
                                               qs_upf_inverse_scf_add_paw,&
+                                              qs_upf_inverse_scf_integrate_background,&
                                               qs_upf_inverse_scf_paw_evaluate,&
                                               qs_upf_inverse_scf_traces
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
@@ -153,6 +160,8 @@ MODULE qs_ks_methods
    USE rtp_admm_methods,                ONLY: rtp_admm_calc_rho_aux,&
                                               rtp_admm_merge_ks_matrix
    USE se_fock_matrix,                  ONLY: build_se_fock_matrix
+   USE skala_density_constraints,       ONLY: skala_density_constraints_type,&
+                                              skala_density_samples_only
    USE skala_gpw_functional,            ONLY: ensure_native_skala_grid_scope,&
                                               native_skala_gapw_atom_composite_requested,&
                                               native_skala_gapw_composite_direct_ao,&
@@ -185,7 +194,8 @@ MODULE qs_ks_methods
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_ks_methods'
 
    PUBLIC :: calc_rho_tot_gspace, qs_ks_update_qs_env, qs_ks_build_kohn_sham_matrix, &
-             qs_ks_allocate_basics, evaluate_core_matrix_traces, rebuild_ks_matrix
+             qs_ks_allocate_basics, evaluate_core_matrix_traces, rebuild_ks_matrix, &
+             calc_mo_derivatives
 
 CONTAINS
 
@@ -226,24 +236,25 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_ks_build_kohn_sham_matrix'
 
       CHARACTER(LEN=default_string_length)               :: gauxc_model_name, name
+      COMPLEX(dp), ALLOCATABLE                           :: auxiliary_operator(:, :, :, :)
       INTEGER :: ace_rebuild_frequency, atom_a, gapw_representation, handle, iatom, ikind, img, &
          ispin, natom, nimages, nspins, output_unit
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of
-      LOGICAL :: ace_active, do_adiabatic_rescaling, do_ddapc, do_hfx, do_kpoints, do_ppl, gapw, &
-         gapw_all_all_electron, gapw_all_pseudopotentials, gapw_mixed_core_representations, &
-         gapw_xc, gauxc_model_none, inverse_coulomb, just_energy_xc, lrigpw, my_print, &
-         native_direct_valence_atom_composite, native_gapw_all_electron_atom_composite, &
+      LOGICAL :: ace_active, do_adiabatic_rescaling, do_ddapc, do_hfx, do_kpoints, do_ppl, dokp, &
+         gapw, gapw_all_all_electron, gapw_all_pseudopotentials, gapw_mixed_core_representations, &
+         gapw_xc, gauxc_model_none, inverse_admm, inverse_coulomb, just_energy_xc, lrigpw, &
+         my_print, native_direct_valence_atom_composite, native_gapw_all_electron_atom_composite, &
          native_gapw_atom_composite_reference, native_gapw_atom_composite_requested, &
          native_gapw_composite_direct_ao, native_gapw_composite_reference, &
-         native_gapw_periodic_atom_composite, native_grid_diagnostics, native_grid_use_cuda, &
-         native_skala_evaluator
-      LOGICAL :: native_skala_restore_exc, paw_composite_representation, rigpw, use_gauxc_matrix, &
-         use_virial
+         native_gapw_periodic_atom_composite, native_grid_diagnostics, native_grid_use_cuda
+      LOGICAL :: native_skala_evaluator, native_skala_restore_exc, paw_composite_representation, &
+         rigpw, skala_fields_only, use_gauxc_matrix, use_virial
       LOGICAL, SAVE :: native_grid_cpu_kpoints_warned = .FALSE.
+      REAL(dp)                                           :: auxiliary_energies(4), paw_energies(3)
       REAL(KIND=dp) :: ecore_ppl, edisp, ee_ener, ekin_mol, mulliken_order_p, &
          native_skala_composite_contraction, native_skala_composite_rho_contraction, &
          native_skala_composite_tau_contraction, native_skala_exc_scf, native_skala_total_scf, &
-         paw_energies(3), vscale
+         vscale
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: cdft_gapw_values
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: cdft_charge_correction, &
                                                             cdft_electronic_charge, &
@@ -262,6 +273,7 @@ CONTAINS
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(ecoul_1center_type), DIMENSION(:), POINTER    :: ecoul_1c
       TYPE(harris_type), POINTER                         :: harris_env
+      TYPE(hfx_type), POINTER                            :: exchange(:, :)
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(local_rho_type), POINTER                      :: local_rho_set
       TYPE(lri_density_type), POINTER                    :: lri_density
@@ -280,8 +292,9 @@ CONTAINS
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r, v_rspace_embed, v_rspace_new, &
                                                             v_rspace_new_aux_fit, v_tau_rspace, &
                                                             v_tau_rspace_aux_fit
-      TYPE(pw_r3d_rs_type), POINTER :: rho0_s_rs, rho_nlcc, rhoz_cneo_s_rs, v_hartree_rspace, &
-         v_sccs_rspace, v_sic_rspace, v_spin_ddapc_rest_r, vee, vppl_rspace
+      TYPE(pw_r3d_rs_type), POINTER :: inverse_weight_potential, inverse_weights, rho0_s_rs, &
+         rho_nlcc, rhoz_cneo_s_rs, v_hartree_rspace, v_sccs_rspace, v_sic_rspace, &
+         v_spin_ddapc_rest_r, vee, vppl_rspace
       TYPE(qs_energy_type), POINTER                      :: energy
       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
@@ -290,6 +303,7 @@ CONTAINS
       TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(section_vals_type), POINTER :: ace_section, adiabatic_rescaling_section, gauxc_section, &
          hfx_sections, input, native_section, scf_section, xc_section
+      TYPE(skala_density_constraints_type), POINTER      :: skala_samples
       TYPE(virial_type), POINTER                         :: virial
 
       CALL timeset(routineN, handle)
@@ -302,7 +316,7 @@ CONTAINS
                v_rspace_new, v_rspace_new_aux_fit, v_tau_rspace, v_tau_rspace_aux_fit, matrix_vxc, &
                matrix_vhxc, &
                vee, rho_nlcc, ks_env, ks_matrix, ks_matrix_im, rho, energy, rho_xc, rho_r, rho_ao, &
-               rho_core, sab_orb, particle_set, qs_kind_set, kpoints)
+               rho_core, sab_orb, particle_set, qs_kind_set, kpoints, inverse_weight_potential, inverse_weights)
 
       CPASSERT(ASSOCIATED(qs_env))
 
@@ -370,8 +384,16 @@ CONTAINS
 
       CALL qs_rho_get(rho, rho_r=rho_r, rho_ao_kp=rho_ao)
 
+      CALL get_ks_env(ks_env, skala_constraints=skala_samples)
+      skala_fields_only = .FALSE.
+      IF (ASSOCIATED(skala_samples)) skala_fields_only = skala_density_samples_only(skala_samples)
+      IF (skala_fields_only) THEN
+         CPASSERT(just_energy .AND. .NOT. calculate_forces)
+      END IF
+
       nimages = dft_control%nimages
       nspins = dft_control%nspins
+      inverse_admm = dft_control%do_admm .AND. qs_upf_inverse_scf_active(ks_env)
 
       ! remap pointer to allow for non-kpoint external ks matrix
       IF (PRESENT(ext_ks_matrix)) ks_matrix(1:nspins, 1:1) => ext_ks_matrix(1:nspins)
@@ -412,15 +434,14 @@ CONTAINS
       ! Check for GAPW method : additional terms for local densities
       gapw = dft_control%qs_control%gapw
       gapw_xc = dft_control%qs_control%gapw_xc
-      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      CALL get_ks_env(ks_env, upf_inverse=inverse, xcint_weights=inverse_weights)
       inverse_coulomb = .FALSE.
       IF (ASSOCIATED(inverse)) inverse_coulomb = ASSOCIATED(inverse%coulomb)
       IF (inverse_coulomb) THEN
-         IF (do_ddapc .OR. dft_control%do_pcc .OR. dft_control%correct_surf_dip .OR. &
-             dft_control%apply_external_potential .OR. qs_env%qmmm) THEN
+         IF (do_ddapc .OR. dft_control%do_pcc .OR. dft_control%correct_surf_dip .OR. qs_env%qmmm) THEN
             CPABORT("Complete inverse GAPW external density operators are not implemented yet")
          END IF
-         ! The complete Coulomb functional replaces the native one-center Hartree contributions.
+         ! The owned source and common AO adjoint replace the earlier one-center Hartree terms.
          gapw = .FALSE.
       END IF
       ! Inverse GAPW_XC has its own density and atom operators, assembled with the native PW XC.
@@ -447,6 +468,11 @@ CONTAINS
 
       ! gets the tmp grids
       CALL pw_env_get(pw_env, auxbas_pw_pool=auxbas_pw_pool, poisson_env=poisson_env)
+      IF (calculate_forces .AND. qs_upf_inverse_scf_active(ks_env) .AND. ASSOCIATED(inverse_weights)) THEN
+         ALLOCATE (inverse_weight_potential)
+         CALL auxbas_pw_pool%create_pw(inverse_weight_potential)
+         inverse_weight_potential%array = 0.0_dp
+      END IF
 
       IF (gapw .AND. (poisson_env%parameters%solver == pw_poisson_implicit)) THEN
          CPABORT("The implicit Poisson solver cannot be used in conjunction with GAPW.")
@@ -465,7 +491,8 @@ CONTAINS
       IF (BTEST(cp_print_key_should_output(logger%iter_info, scf_section, &
                                            "PRINT%DETAILED_ENERGY"), &
                 cp_p_file) .AND. &
-          (.NOT. gapw) .AND. (.NOT. gapw_xc) .AND. (.NOT. inverse_coulomb) .AND. &
+          (.NOT. gapw) .AND. (.NOT. gapw_xc) .AND. &
+          (.NOT. inverse_coulomb) .AND. &
           (.NOT. (poisson_env%parameters%solver == pw_poisson_implicit))) THEN
          CALL pw_zero(rho_tot_gspace)
          CALL calc_rho_tot_gspace(rho_tot_gspace, qs_env, rho, skip_nuclear_density=.TRUE.)
@@ -496,8 +523,16 @@ CONTAINS
       END IF
 
       IF (inverse_coulomb) THEN
-         CALL qs_upf_inverse_coulomb_update(qs_env, energy%hartree, electronic_energy=energy%e_hartree)
-         CALL pw_copy(inverse%coulomb%potential_g, v_hartree_gspace)
+         IF (skala_fields_only) THEN
+            ! These probes consume only physical fields. The density counter leaves
+            ! the cached Coulomb operator invalid until the next full evaluation.
+            energy%hartree = 0.0_dp
+            energy%e_hartree = 0.0_dp
+            CALL pw_zero(v_hartree_gspace)
+         ELSE
+            CALL qs_upf_inverse_coulomb_update(qs_env, energy%hartree, electronic_energy=energy%e_hartree)
+            CALL pw_copy(inverse%coulomb%potential_g, v_hartree_gspace)
+         END IF
       ELSE IF (dft_control%do_sccs) THEN
          ! Self-consistent continuum solvation (SCCS) model
          NULLIFY (v_sccs_rspace)
@@ -591,6 +626,10 @@ CONTAINS
          END IF
          ! the sign accounts for the charge of the electrons
          energy%ee = -ee_ener
+         IF (qs_upf_inverse_scf_active(ks_env)) THEN
+            CALL external_upf_potential(qs_env, ee_ener)
+            energy%ee = energy%ee + ee_ener
+         END IF
       END IF
 
       ! Adds the QM/MM potential
@@ -641,14 +680,18 @@ CONTAINS
                                       dft_control%smeagol_control%aux%isexplicit_HartreeLeadsBottom)
       END IF
 
-      ! calculate the density matrix for the fitted mo_coeffs
+      ! Initialize the auxiliary geometry and the primary XC section.
       IF (dft_control%do_admm) THEN
          IF (PRESENT(ext_xc_section)) THEN
             CALL hfx_admm_init(qs_env, calculate_forces, ext_xc_section)
          ELSE
             CALL hfx_admm_init(qs_env, calculate_forces)
          END IF
+      END IF
 
+      ! Original-UPF descriptor probes sample only the primary fields.
+      ! The next complete evaluation fits the auxiliary density to its own orbitals.
+      IF (dft_control%do_admm .AND. .NOT. (inverse_admm .AND. skala_fields_only)) THEN
          IF (dft_control%do_admm_mo) THEN
             IF (qs_env%run_rtp) THEN
                CALL rtp_admm_calc_rho_aux(qs_env)
@@ -672,34 +715,36 @@ CONTAINS
       ! If we do wavefunction fitting, we need the vxc_potential in the auxiliary basis set
       IF (dft_control%do_admm) THEN
          CALL get_qs_env(qs_env, admm_env=admm_env)
-         xc_section => admm_env%xc_section_aux
-         CALL get_admm_env(admm_env, rho_aux_fit=rho_struct)
+         IF (.NOT. inverse_admm) THEN
+            xc_section => admm_env%xc_section_aux
+            CALL get_admm_env(admm_env, rho_aux_fit=rho_struct)
 
-         ! here we ignore a possible vdW section in admm_env%xc_section_aux
-         CALL qs_vxc_create(ks_env=ks_env, rho_struct=rho_struct, xc_section=xc_section, &
-                            vxc_rho=v_rspace_new_aux_fit, vxc_tau=v_tau_rspace_aux_fit, exc=energy%exc_aux_fit, &
-                            just_energy=just_energy_xc)
+            ! here we ignore a possible vdW section in admm_env%xc_section_aux
+            CALL qs_vxc_create(ks_env=ks_env, rho_struct=rho_struct, xc_section=xc_section, &
+                               vxc_rho=v_rspace_new_aux_fit, vxc_tau=v_tau_rspace_aux_fit, exc=energy%exc_aux_fit, &
+                               just_energy=just_energy_xc)
 
-         IF (admm_env%do_gapw) THEN
-            !compute the potential due to atomic densities
-            CALL calculate_vxc_atom(qs_env, energy_only=just_energy_xc, exc1=energy%exc1_aux_fit, &
-                                    kind_set_external=admm_env%admm_gapw_env%admm_kind_set, &
-                                    xc_section_external=xc_section, &
-                                    rho_atom_set_external=admm_env%admm_gapw_env%local_rho_set%rho_atom_set, &
-                                    calculate_forces=calculate_forces)
+            IF (admm_env%do_gapw) THEN
+               !compute the potential due to atomic densities
+               CALL calculate_vxc_atom(qs_env, energy_only=just_energy_xc, exc1=energy%exc1_aux_fit, &
+                                       kind_set_external=admm_env%admm_gapw_env%admm_kind_set, &
+                                       xc_section_external=xc_section, &
+                                       rho_atom_set_external=admm_env%admm_gapw_env%local_rho_set%rho_atom_set, &
+                                       calculate_forces=calculate_forces)
 
-         END IF
+            END IF
 
-         NULLIFY (rho_struct)
+            NULLIFY (rho_struct)
 
-         IF (use_virial .AND. calculate_forces) THEN
-            vscale = 1.0_dp
-            !Note: ADMMS and ADMMP stress tensor only for closed-shell calculations
-            IF (admm_env%do_admms) vscale = admm_env%gsi(1)**(2.0_dp/3.0_dp)
-            IF (admm_env%do_admmp) vscale = admm_env%gsi(1)**2
-            virial%pv_exc = virial%pv_exc - vscale*virial%pv_xc
-            virial%pv_virial = virial%pv_virial - vscale*virial%pv_xc
-            ! virial%pv_xc will be zeroed in the xc routines
+            IF (use_virial .AND. calculate_forces) THEN
+               vscale = 1.0_dp
+               !Note: ADMMS and ADMMP stress tensor only for closed-shell calculations
+               IF (admm_env%do_admms) vscale = admm_env%gsi(1)**(2.0_dp/3.0_dp)
+               IF (admm_env%do_admmp) vscale = admm_env%gsi(1)**2
+               virial%pv_exc = virial%pv_exc - vscale*virial%pv_xc
+               virial%pv_virial = virial%pv_virial - vscale*virial%pv_xc
+               ! virial%pv_xc will be zeroed in the xc routines
+            END IF
          END IF
          xc_section => admm_env%xc_section_primary
       ELSE
@@ -707,6 +752,10 @@ CONTAINS
          ! build ks matrix with an xc section potentially different from the one defined in input
          IF (PRESENT(ext_xc_section)) xc_section => ext_xc_section
       END IF
+
+      ! PAW core terms and smooth exchange use the same effective HF section.
+      hfx_sections => section_vals_get_subs_vals(xc_section, "HF")
+      CALL section_vals_get(hfx_sections, explicit=do_hfx)
 
       IF (dft_control%use_model_backend .AND. .NOT. xc_section_uses_native_skala_grid(xc_section) .AND. &
           use_virial .AND. calculate_forces) THEN
@@ -858,7 +907,8 @@ CONTAINS
                                         edisp=edisp, dispersion_env=qs_env%dispersion_env, &
                                         just_energy=just_energy_xc, qs_env_external=qs_env, &
                                         native_gapw_composite_override=native_gapw_composite_reference, &
-                                        native_skala_defer_to_atom_composite=.TRUE.)
+                                        native_skala_defer_to_atom_composite=.TRUE., &
+                                        upf_weight_potential=inverse_weight_potential)
                   ELSE
                      CALL qs_vxc_create(ks_env=ks_env, rho_struct=rho_struct, xc_section=xc_section, &
                                         vxc_rho=v_rspace_new, vxc_tau=v_tau_rspace, exc=energy%exc, &
@@ -866,7 +916,8 @@ CONTAINS
                                         just_energy=just_energy_xc, &
                                         native_skala_atom_force=native_skala_atom_force, &
                                         qs_env_external=qs_env, &
-                                        native_gapw_composite_override=native_gapw_composite_reference)
+                                        native_gapw_composite_override=native_gapw_composite_reference, &
+                                        upf_weight_potential=inverse_weight_potential)
                   END IF
                   IF (native_gapw_composite_reference .AND. .NOT. native_gapw_composite_direct_ao .AND. &
                       ASSOCIATED(v_rspace_new) .AND. ASSOCIATED(v_tau_rspace)) THEN
@@ -946,7 +997,8 @@ CONTAINS
                                      native_gapw_composite_override=native_gapw_composite_reference, &
                                      native_skala_defer_to_atom_composite= &
                                      (native_gapw_atom_composite_reference .OR. &
-                                      native_direct_valence_atom_composite))
+                                      native_direct_valence_atom_composite), &
+                                     upf_weight_potential=inverse_weight_potential)
                   IF (native_gapw_composite_reference .AND. .NOT. native_gapw_composite_direct_ao .AND. &
                       ASSOCIATED(v_rspace_new) .AND. ASSOCIATED(v_tau_rspace)) THEN
                      CALL integrate_gapw_composite_vxc_gspace( &
@@ -1024,7 +1076,7 @@ CONTAINS
             CALL qs_vxc_create(ks_env=ks_env, rho_struct=rho_struct, xc_section=xc_section, &
                                vxc_rho=v_rspace_new, vxc_tau=v_tau_rspace, exc=energy%exc, &
                                edisp=edisp, dispersion_env=qs_env%dispersion_env, &
-                               just_energy=just_energy_xc)
+                               just_energy=just_energy_xc, upf_weight_potential=inverse_weight_potential)
             IF (edisp /= 0.0_dp) energy%dispersion = edisp
             IF (qs_env%requires_matrix_vxc .AND. ASSOCIATED(v_rspace_new)) THEN
                CALL compute_matrix_vxc(qs_env=qs_env, v_rspace=v_rspace_new, matrix_vxc=matrix_vxc)
@@ -1038,6 +1090,17 @@ CONTAINS
             END IF
          END IF
       END IF
+
+      IF (do_hfx .AND. .NOT. inverse_admm) THEN
+         CALL get_qs_env(qs_env, x_data=exchange)
+         CPASSERT(ASSOCIATED(exchange))
+         CALL qs_upf_inverse_scf_paw_evaluate(ks_env, xc_section, paw_energies, exchange=exchange)
+      ELSE
+         CALL qs_upf_inverse_scf_paw_evaluate(ks_env, xc_section, paw_energies)
+      END IF
+      energy%paw_hartree = paw_energies(1)
+      energy%paw_xc = paw_energies(2)
+      energy%paw_core = paw_energies(3)
 
       IF (gapw .AND. dft_control%qs_control%cdft) THEN
          ALLOCATE (cdft_gapw_values(SIZE(cdft_control%group)))
@@ -1119,11 +1182,6 @@ CONTAINS
          CALL harris_set_potentials(harris_env, v_hartree_rspace, v_rspace_new)
       END IF
 
-      CALL qs_upf_inverse_scf_paw_evaluate(ks_env, xc_section, paw_energies)
-      energy%paw_hartree = paw_energies(1)
-      energy%paw_xc = paw_energies(2)
-      energy%paw_core = paw_energies(3)
-
       NULLIFY (rho_struct)
       IF (use_virial .AND. calculate_forces) THEN
          virial%pv_exc = virial%pv_exc - virial%pv_xc
@@ -1131,12 +1189,6 @@ CONTAINS
       END IF
 
       ! *** Add Hartree-Fock contribution if required ***
-      hfx_sections => section_vals_get_subs_vals(xc_section, "HF")
-      CALL section_vals_get(hfx_sections, explicit=do_hfx)
-      IF (do_hfx .AND. qs_upf_inverse_scf_active(ks_env)) THEN
-         CPABORT("Inverse USPP exact exchange is not implemented")
-      END IF
-
       ace_active = .FALSE.
       ace_rebuild_frequency = 1
 
@@ -1148,8 +1200,20 @@ CONTAINS
          END IF
       END IF
 
-      IF (do_hfx) THEN
-         IF (do_kpoints) THEN
+      IF (do_hfx .AND. qs_upf_inverse_scf_active(ks_env)) THEN
+         CALL check_inverse_exchange(qs_env)
+      END IF
+
+      ! Descriptor probes invalidate energy and operators. Exchange does not
+      ! contribute to their density fields and is rebuilt by the next energy call.
+      IF (do_hfx .AND. .NOT. skala_fields_only) THEN
+         IF (inverse_admm) THEN
+            CALL upf_admm_exchange(qs_env, calculate_forces, use_virial, just_energy, auxiliary_energies, auxiliary_operator)
+            energy%ex = auxiliary_energies(1) + auxiliary_energies(2)
+            energy%exc_aux_fit = auxiliary_energies(3)
+            energy%exc1_aux_fit = auxiliary_energies(4)
+            ! A Bloch UPF state can use a single AO image and still require k-point exchange.
+         ELSE IF (dokp .OR. (do_kpoints .AND. qs_upf_inverse_scf_active(ks_env))) THEN
             IF (ace_active) THEN
                CPABORT("ACE-HFX for k-points is not implemented yet")
             ELSE
@@ -1181,8 +1245,11 @@ CONTAINS
           .NOT. native_gapw_atom_composite_reference .AND. &
           .NOT. native_direct_valence_atom_composite) THEN
          IF (qs_upf_inverse_scf_active(ks_env)) THEN
-            CALL qs_upf_inverse_core_force(qs_env, v_rspace_new)
-            IF (ASSOCIATED(v_tau_rspace)) CALL qs_upf_inverse_core_force(qs_env, v_tau_rspace, kinetic=.TRUE.)
+            IF (ASSOCIATED(v_tau_rspace)) THEN
+               CALL qs_upf_inverse_core_force(qs_env, v_rspace_new, v_tau_rspace)
+            ELSE
+               CALL qs_upf_inverse_core_force(qs_env, v_rspace_new)
+            END IF
          ELSE
             DO ispin = 1, nspins
                CALL integrate_rho_nlcc(v_rspace_new(ispin), qs_env)
@@ -1190,10 +1257,9 @@ CONTAINS
             END DO
          END IF
       END IF
-
       IF (calculate_forces .AND. .NOT. qs_upf_inverse_scf_active(ks_env)) THEN
-         IF (ASSOCIATED(v_tau_rspace)) CALL qs_upf_inverse_core_force(qs_env, v_tau_rspace, kinetic=.TRUE.)
-         IF (ASSOCIATED(v_tau_rspace_aux_fit)) CALL qs_upf_inverse_core_force(qs_env, v_tau_rspace_aux_fit, kinetic=.TRUE.)
+         IF (ASSOCIATED(v_tau_rspace)) CALL qs_upf_nc_core_force(qs_env, v_tau_rspace)
+         IF (ASSOCIATED(v_tau_rspace_aux_fit)) CALL qs_upf_nc_core_force(qs_env, v_tau_rspace_aux_fit)
       END IF
 
       ! calculate KG correction
@@ -1245,7 +1311,7 @@ CONTAINS
             END IF
          END IF
 
-         IF (.NOT. do_hfx) THEN
+         IF (.NOT. do_hfx .OR. inverse_admm) THEN
             ! Initialize the Kohn-Sham matrix with the core Hamiltonian matrix
             ! (sets ks sparsity equal to matrix_h sparsity)
             DO ispin = 1, nspins
@@ -1293,6 +1359,14 @@ CONTAINS
             END DO
          END IF
 
+         IF (ASSOCIATED(inverse_weight_potential)) THEN
+            ! Inverse GAPW bypasses the native atom consumers, but retains the moving XC grid weights.
+            NULLIFY (rho1)
+            CALL accint_weight_force(qs_env, rho, rho1, 0, xc_section, weight_potential=inverse_weight_potential)
+            CALL auxbas_pw_pool%give_back_pw(inverse_weight_potential)
+            DEALLOCATE (inverse_weight_potential)
+         END IF
+
          IF (gapw .OR. gapw_xc) THEN
             IF (calculate_forces) THEN
                IF (gapw_xc) THEN
@@ -1320,7 +1394,7 @@ CONTAINS
                   CALL accint_weight_force(qs_env, rho_struct, rho1, 0, xc_section)
                END IF
                !
-               IF (dft_control%do_admm) THEN
+               IF (dft_control%do_admm .AND. .NOT. inverse_admm) THEN
                   CALL get_qs_env(qs_env, admm_env=admm_env)
                   xc_section => admm_env%xc_section_aux
                   CALL get_admm_env(admm_env, rho_aux_fit=rho_struct)
@@ -1449,11 +1523,18 @@ CONTAINS
       IF (gapw .OR. gapw_xc) THEN
          ! Single atom contributions in the KS matrix ***
          CALL update_ks_atom(qs_env, ks_matrix, rho_ao, calculate_forces)
-         IF (dft_control%do_admm) THEN
+         IF (dft_control%do_admm .AND. .NOT. inverse_admm) THEN
             !Single atom contribution to the AUX matrices
             !Note: also update ks_aux_fit matrix in case of rtp
             CALL admm_update_ks_atom(qs_env, calculate_forces)
          END IF
+      END IF
+
+      IF (inverse_admm .AND. do_hfx .AND. .NOT. just_energy) THEN
+         DO ispin = 1, nspins
+            CALL qs_upf_inverse_scf_integrate_background(ks_env, auxiliary_operator(:, :, :, ispin), &
+                                                         ks_matrix(ispin, 1)%matrix, ispin, additive=.TRUE.)
+         END DO
       END IF
 
       !Calculation of Mulliken restraint, if requested
@@ -1480,13 +1561,13 @@ CONTAINS
       END DO
 
       !** merge the auxiliary KS matrix and the primary one
-      IF (dft_control%do_admm_mo) THEN
+      IF (dft_control%do_admm_mo .AND. .NOT. inverse_admm) THEN
          IF (qs_env%run_rtp) THEN
             CALL rtp_admm_merge_ks_matrix(qs_env)
          ELSE
             CALL admm_mo_merge_ks_matrix(qs_env)
          END IF
-      ELSE IF (dft_control%do_admm_dm) THEN
+      ELSE IF (dft_control%do_admm_dm .AND. .NOT. inverse_admm) THEN
          CALL admm_dm_merge_ks_matrix(qs_env)
       END IF
 
@@ -1505,8 +1586,8 @@ CONTAINS
       END IF
 
       ! ADMM overlap forces
-      IF (calculate_forces .AND. dft_control%do_admm) THEN
-         IF (do_kpoints) THEN
+      IF (calculate_forces .AND. dft_control%do_admm .AND. .NOT. inverse_admm) THEN
+         IF (dokp) THEN
             CALL calc_admm_ovlp_forces_kp(qs_env)
          ELSE
             CALL calc_admm_ovlp_forces(qs_env)
@@ -1700,7 +1781,7 @@ CONTAINS
          END IF
       END DO
 
-      IF (dft_control%do_admm_mo) THEN
+      IF (dft_control%do_admm_mo .AND. .NOT. qs_upf_inverse_scf_active(qs_env%ks_env)) THEN
          CALL calc_admm_mo_derivatives(qs_env, mo_derivs)
       END IF
 
@@ -2004,5 +2085,139 @@ CONTAINS
       END IF
 
    END SUBROUTINE qs_ks_allocate_basics
+
+! **************************************************************************************************
+!> \brief Evaluate the complete original-UPF auxiliary exchange in the native SCF calculation.
+!>        Its transferred AO operator replaces the separate auxiliary XC integration and KS merge.
+!>        Globally reduced complete gradients enter native accumulators on the global source rank.
+!>        The exchange virial includes the signed auxiliary XC and projection/normalization terms.
+!> \param qs_env ...
+!> \param calculate_forces ...
+!> \param use_virial ...
+!> \param just_energy Energy-only evaluation retains an active inner functional, otherwise original exchange.
+!> \param components ...
+!> \param operators ...
+! **************************************************************************************************
+   SUBROUTINE upf_admm_exchange(qs_env, calculate_forces, use_virial, just_energy, components, operators)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      LOGICAL, INTENT(IN)                                :: calculate_forces, use_virial, just_energy
+      REAL(dp), INTENT(OUT)                              :: components(4)
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operators(:, :, :, :)
+
+      INTEGER                                            :: atom, contribution, natom
+      INTEGER, ALLOCATABLE                               :: atom_of_kind(:), kind_of(:)
+      LOGICAL                                            :: geometry_changed
+      REAL(dp)                                           :: strain(3, 3)
+      REAL(dp), ALLOCATABLE                              :: gradient(:, :)
+      TYPE(admm_type), POINTER                           :: admm
+      TYPE(atomic_kind_type), POINTER                    :: kinds(:)
+      TYPE(hfx_type), POINTER                            :: exchange(:, :)
+      TYPE(mp_para_env_type), POINTER                    :: para
+      TYPE(qs_force_type), POINTER                       :: force(:)
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+      TYPE(virial_type), POINTER                         :: virial
+
+      CALL get_qs_env(qs_env, admm_env=admm, x_data=exchange, natom=natom, ks_env=ks_env, &
+                      s_mstruct_changed=geometry_changed, atomic_kind_set=kinds, &
+                      para_env=para, force=force, virial=virial)
+      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      CPASSERT(ASSOCIATED(inverse))
+      IF (ALLOCATED(inverse%exchange_k)) inverse%exchange_k = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (calculate_forces) THEN
+         CPASSERT(ASSOCIATED(force))
+         ALLOCATE (gradient(3, natom))
+         IF (use_virial) THEN
+            CALL qs_upf_inverse_aux_evaluate(qs_env, admm%xc_section_aux, exchange, geometry_changed, components, operators, &
+                                             atom_gradient=gradient, strain_gradient=strain)
+         ELSE
+            CALL qs_upf_inverse_aux_evaluate(qs_env, admm%xc_section_aux, exchange, geometry_changed, components, operators, &
+                                             atom_gradient=gradient)
+         END IF
+         CALL get_atomic_kind_set(kinds, atom_of_kind=atom_of_kind, kind_of=kind_of)
+         IF (para%is_source()) THEN
+            DO atom = 1, natom
+               force(kind_of(atom))%fock_4c(:, atom_of_kind(atom)) = &
+                  force(kind_of(atom))%fock_4c(:, atom_of_kind(atom)) + gradient(:, atom)
+            END DO
+         END IF
+         IF (use_virial) THEN
+            virial%pv_fock_4c = 0.0_dp
+            IF (para%is_source()) virial%pv_fock_4c = strain
+            virial%pv_exx = virial%pv_exx - virial%pv_fock_4c
+            virial%pv_virial = virial%pv_virial - virial%pv_fock_4c
+            virial%pv_calculate = .FALSE.
+         END IF
+         DO contribution = 1, SIZE(exchange, 1)
+            IF (exchange(contribution, 1)%use_ace) THEN
+               exchange(contribution, 1)%ace%geometry_step = exchange(contribution, 1)%ace%geometry_step + 1
+            END IF
+         END DO
+      ELSE
+         CALL qs_upf_inverse_aux_evaluate(qs_env, admm%xc_section_aux, exchange, geometry_changed, components, operators, &
+                                          just_energy=just_energy)
+      END IF
+   END SUBROUTINE upf_admm_exchange
+
+! **************************************************************************************************
+!> \brief Require the native RI contraction of the complete original inverse transition charges.
+!>        Unsupported exchange variants must not use ordinary Gaussian products alone.
+!> \param qs_env Native inverse fields and exchange contributions.
+! **************************************************************************************************
+   SUBROUTINE check_inverse_exchange(qs_env)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+
+      CHARACTER(LEN=7)                                   :: selected_basis
+      INTEGER                                            :: contribution
+      LOGICAL                                            :: selected
+      TYPE(dft_control_type), POINTER                    :: control
+      TYPE(hfx_type), POINTER                            :: exchange(:, :)
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+
+      CALL get_qs_env(qs_env, ks_env=ks_env, dft_control=control, x_data=exchange)
+      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      CPASSERT(ASSOCIATED(inverse))
+      selected_basis = 'ORB'
+      IF (control%do_admm) THEN
+         selected_basis = 'AUX_FIT'
+         selected = qs_upf_inverse_basis_select(qs_env, selected_basis, inverse)
+         CPASSERT(selected)
+      END IF
+      ! RI uses all physical star contributions in either basis. Its image-density
+      ! transpose and final star reduction retain each mesh weight exactly once.
+      IF (ASSOCIATED(inverse%bloch%kpoints)) THEN
+         CPASSERT(SIZE(inverse%bloch%frames) > 0)
+      END IF
+      CPASSERT(ASSOCIATED(exchange))
+      DO contribution = 1, SIZE(exchange, 1)
+         IF (control%do_admm) THEN
+            IF (exchange(contribution, 1)%general_parameter%fraction == 0.0_dp) CYCLE
+         END IF
+         IF (.NOT. exchange(contribution, 1)%do_hfx_ri) THEN
+            CPABORT("Inverse UPF exchange requires RI transition integrals")
+         END IF
+         CPASSERT(ASSOCIATED(exchange(contribution, 1)%ri_data))
+         ASSOCIATE (ri => exchange(contribution, 1)%ri_data)
+            IF (ri%input_flavor /= ri_pmat .OR. ri%orb_basis_type /= selected_basis) THEN
+               CPABORT("Inverse UPF exchange requires RI-RHO in the selected basis")
+            END IF
+            IF (.NOT. ASSOCIATED(inverse%bloch%kpoints)) THEN
+               IF (ANY(inverse%frame%ao%periodicity /= 0) .AND. &
+                   ri%ri_metric%potential_type /= do_potential_short .AND. &
+                   ri%ri_metric%potential_type /= do_potential_truncated .AND. ri%ri_metric%potential_type /= do_potential_id) THEN
+                  CPABORT("Periodic Gamma UPF fitting requires erfc, truncated Coulomb or identity")
+               END IF
+            END IF
+            ! Augmented transition integrals use the same fitting interaction as the
+            ! native Gaussian integrals. The native contraction selects the exchange kernel.
+            SELECT CASE (ri%ri_metric%potential_type)
+            CASE (do_potential_coulomb, do_potential_long, do_potential_short, do_potential_truncated, do_potential_id)
+            CASE DEFAULT
+               CPABORT("Inverse UPF fitting interaction is not implemented yet")
+            END SELECT
+         END ASSOCIATE
+      END DO
+   END SUBROUTINE check_inverse_exchange
 
 END MODULE qs_ks_methods

@@ -78,6 +78,8 @@ MODULE kpoint_methods
                                               k_grid_to_cell_work_type,&
                                               lattice_fft_shape,&
                                               regular_kpoint_grid
+   USE kpoint_mo_symmetry_methods,      ONLY: kpoint_cell_gauge_action,&
+                                              kpoint_same_periodic
    USE kpoint_transform,                ONLY: ensure_work_matrix => rskp_work_matrix,&
                                               k_grid_to_cell_contract,&
                                               k_grid_to_cell_phase_prepare,&
@@ -163,6 +165,8 @@ MODULE kpoint_methods
              kpoint_initialize_mo_set
    PUBLIC :: kpoint_init_cell_index, kpoint_set_mo_occupation
    PUBLIC :: kpoint_star_create, kpoint_star_density, kpoint_star_operator
+   PUBLIC :: kpoint_star_orbitals, kpoint_star_matrix, kpoint_star_operator_defect
+   PUBLIC :: kp_transform_plan_create, kp_transform_plan_type
    PUBLIC :: kpoint_smearing_edge_status
    PUBLIC :: kpoint_density_matrices, kpoint_density_transform, calibrate_symmetry_phases
    PUBLIC :: kpoint_ot_energy_weighted_density
@@ -183,11 +187,14 @@ CONTAINS
 !> \param kpoint Borrowed initialized native k-point metadata.
 !> \param ao_sizes AO block sizes for all atoms, including empty blocks.
 !> \param map Owned contribution indices and borrowed native symmetry data.
+!> \param for_aux_fit ...
+!> \param original_atom_positions ...
 ! **************************************************************************************************
-   SUBROUTINE kpoint_star_create(kpoint, ao_sizes, map)
+   SUBROUTINE kpoint_star_create(kpoint, ao_sizes, map, for_aux_fit, original_atom_positions)
       TYPE(kpoint_type), POINTER                         :: kpoint
       INTEGER, INTENT(IN)                                :: ao_sizes(:)
       TYPE(kpoint_star_type), INTENT(OUT)                :: map
+      LOGICAL, INTENT(IN), OPTIONAL                      :: for_aux_fit, original_atom_positions
 
       INTEGER                                            :: a, ik, is, link, n, ncontrib, nlink
       INTEGER, ALLOCATABLE                               :: counts(:)
@@ -207,6 +214,8 @@ CONTAINS
       CPASSERT(n > 0 .AND. SUM(ao_sizes) > 0)
       CPASSERT(ALL(ao_sizes >= 0))
       map%kpoints => kpoint
+      IF (PRESENT(for_aux_fit)) map%for_aux_fit = for_aux_fit
+      IF (PRESENT(original_atom_positions)) map%original_atom_positions = original_atom_positions
       ALLOCATE (map%first(n), map%last(n), counts(n))
       link = 0
       DO a = 1, n
@@ -238,9 +247,15 @@ CONTAINS
             map%relative_weights(link) = 1.0_dp/REAL(ncontrib, dp)
             map%weights(link) = kpoint%wkp(ik)*map%relative_weights(link)
             IF (.NOT. sym%apply_symmetry) CYCLE
-            CPASSERT(ASSOCIATED(kpoint%atype) .AND. ASSOCIATED(kpoint%kind_rotmat))
+            CPASSERT(ASSOCIATED(kpoint%atype))
+            IF (map%for_aux_fit) THEN
+               CPASSERT(ASSOCIATED(kpoint%kind_rotmat_aux))
+            ELSE
+               CPASSERT(ASSOCIATED(kpoint%kind_rotmat))
+            END IF
             CPASSERT(SIZE(kpoint%atype) == n)
-            CALL kp_symmetry_op_init(op, kpoint, sym, is, original_atom_positions=.TRUE.)
+            CALL kp_symmetry_op_init(op, kpoint, sym, is, for_aux_fit=map%for_aux_fit, &
+                                     original_atom_positions=map%original_atom_positions)
             CPASSERT(SIZE(op%atom_map) == n)
             CPASSERT(ALL(op%atom_map >= 1 .AND. op%atom_map <= n))
             CPASSERT(ALL(ao_sizes(op%atom_map) == ao_sizes))
@@ -264,20 +279,27 @@ CONTAINS
 !> \param map Native contribution map.
 !> \param density Replicated AO matrices indexed by irreducible representative.
 !> \param expanded New matrices indexed by explicit contribution, without mesh weights.
+!> \param right_map Optional independent column basis on the same physical contribution map.
 ! **************************************************************************************************
-   SUBROUTINE kpoint_star_density(map, density, expanded)
+   SUBROUTINE kpoint_star_density(map, density, expanded, right_map)
       TYPE(kpoint_star_type), INTENT(IN)                 :: map
       COMPLEX(dp), INTENT(IN)                            :: density(:, :, :)
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: expanded(:, :, :)
+      TYPE(kpoint_star_type), INTENT(IN), OPTIONAL       :: right_map
 
-      INTEGER                                            :: link, n
+      INTEGER                                            :: link, n, nr
 
       CPASSERT(ASSOCIATED(map%kpoints))
       n = SUM(map%last - map%first + 1)
-      CPASSERT(ALL(SHAPE(density) == [n, n, map%kpoints%nkp]))
-      ALLOCATE (expanded(n, n, SIZE(map%weights)))
+      nr = n
+      IF (PRESENT(right_map)) THEN
+         CALL check_star_pair(map, right_map)
+         nr = SUM(right_map%last - right_map%first + 1)
+      END IF
+      CPASSERT(ALL(SHAPE(density) == [n, nr, map%kpoints%nkp]))
+      ALLOCATE (expanded(n, nr, SIZE(map%weights)))
       DO link = 1, SIZE(map%weights)
-         CALL kpoint_star_matrix(map, link, density(:, :, map%representative(link)), expanded(:, :, link), .FALSE.)
+         CALL kpoint_star_matrix(map, link, density(:, :, map%representative(link)), expanded(:, :, link), .FALSE., right_map)
       END DO
    END SUBROUTINE kpoint_star_density
 
@@ -288,30 +310,146 @@ CONTAINS
 !> \param map Native contribution map.
 !> \param operators Unweighted operators indexed by explicit contribution.
 !> \param reduced New unweighted operators indexed by irreducible representative.
+!> \param representative Optional single representative. The output then has one third-index slice.
+!> \param right_map Optional independent column basis for a rectangular operator.
 ! **************************************************************************************************
-   SUBROUTINE kpoint_star_operator(map, operators, reduced)
+   SUBROUTINE kpoint_star_operator(map, operators, reduced, representative, right_map)
       TYPE(kpoint_star_type), INTENT(IN)                 :: map
       COMPLEX(dp), INTENT(IN)                            :: operators(:, :, :)
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: reduced(:, :, :)
+      INTEGER, INTENT(IN), OPTIONAL                      :: representative
+      TYPE(kpoint_star_type), INTENT(IN), OPTIONAL       :: right_map
 
       COMPLEX(dp), ALLOCATABLE                           :: matrix(:, :)
-      INTEGER                                            :: ik, link, n
+      INTEGER                                            :: ik, link, n, nk, nr
 
       CPASSERT(ASSOCIATED(map%kpoints))
       n = SUM(map%last - map%first + 1)
-      CPASSERT(ALL(SHAPE(operators) == [n, n, SIZE(map%weights)]))
-      IF (ALL(map%operation == 0)) THEN
-         ALLOCATE (reduced, SOURCE=operators)
-         RETURN
+      nr = n
+      IF (PRESENT(right_map)) THEN
+         CALL check_star_pair(map, right_map)
+         nr = SUM(right_map%last - right_map%first + 1)
       END IF
-      ALLOCATE (reduced(n, n, map%kpoints%nkp), matrix(n, n))
+      CPASSERT(ALL(SHAPE(operators) == [n, nr, SIZE(map%weights)]))
+      nk = map%kpoints%nkp
+      IF (PRESENT(representative)) THEN
+         CPASSERT(representative >= 1 .AND. representative <= nk)
+         nk = 1
+      END IF
+      ALLOCATE (reduced(n, nr, nk), matrix(n, nr))
       reduced = z_zero
       DO link = 1, SIZE(map%weights)
          ik = map%representative(link)
-         CALL kpoint_star_matrix(map, link, operators(:, :, link), matrix, .TRUE.)
+         IF (PRESENT(representative)) THEN
+            IF (ik /= representative) CYCLE
+            ik = 1
+         END IF
+         CALL kpoint_star_matrix(map, link, operators(:, :, link), matrix, .TRUE., right_map)
          reduced(:, :, ik) = reduced(:, :, ik) + map%relative_weights(link)*matrix
       END DO
    END SUBROUTINE kpoint_star_operator
+
+! **************************************************************************************************
+!> \brief Covariance defect before reducing physical k-point operators.
+!>        Compare each pulled-back operator with its unweighted representative average.
+!>        This uses the real-Hermitian trace adjoint, including nonorthogonal AO rotations
+!>        and time reversal. Zero mesh weights do not remove a representative from this check.
+!> \param map Native contribution map.
+!> \param operators Complete unweighted operators indexed by physical contribution.
+!> \param defect Maximum absolute matrix-entry difference in the representative AO gauge.
+!> \param scale Maximum absolute entry of the pulled-back operators.
+!> \param little_group Also check every operation fixing a representative on a reduced mesh.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_operator_defect(map, operators, defect, scale, little_group)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+      COMPLEX(dp), INTENT(IN)                            :: operators(:, :, :)
+      REAL(dp), INTENT(OUT)                              :: defect, scale
+      LOGICAL, INTENT(IN), OPTIONAL                      :: little_group
+
+      COMPLEX(dp), ALLOCATABLE                           :: action(:, :), matrix(:, :), &
+                                                            reduced(:, :, :)
+      INTEGER                                            :: link, op, representative, status
+      LOGICAL                                            :: antiunitary
+      REAL(dp)                                           :: rotation(3, 3)
+      TYPE(kpoint_sym_type), POINTER                     :: sym
+
+      CALL kpoint_star_operator(map, operators, reduced)
+      ALLOCATE (matrix(SIZE(operators, 1), SIZE(operators, 2)))
+      defect = 0.0_dp
+      scale = 0.0_dp
+      DO link = 1, SIZE(map%weights)
+         representative = map%representative(link)
+         CALL kpoint_star_matrix(map, link, operators(:, :, link), matrix, .TRUE.)
+         defect = MAX(defect, MAXVAL(ABS(matrix - reduced(:, :, representative))))
+         scale = MAX(scale, MAXVAL(ABS(matrix)))
+      END DO
+      IF (.NOT. PRESENT(little_group)) RETURN
+      IF (.NOT. little_group .OR. map%kpoints%full_grid) RETURN
+      ALLOCATE (action, MOLD=matrix)
+      DO representative = 1, map%kpoints%nkp
+         sym => map%kpoints%kp_sym(representative)%kpoint_sym
+         IF (.NOT. ASSOCIATED(sym)) CYCLE
+         IF (.NOT. ASSOCIATED(sym%rotp)) CYCLE
+         DO op = 1, sym%nwred
+            IF (.NOT. kpoint_same_periodic(sym%xkp(:, op), map%kpoints%xkp(:, representative))) CYCLE
+            CALL kpoint_cell_gauge_action(map%kpoints, representative, op, map%kpoints%xkp(:, representative), &
+                                          action, rotation, antiunitary, status, for_aux_fit=map%for_aux_fit, &
+                                          original_atom_positions=map%original_atom_positions)
+            CPASSERT(status == 0)
+            matrix(:, :) = MATMUL(CONJG(TRANSPOSE(action)), MATMUL(reduced(:, :, representative), action))
+            IF (antiunitary) matrix = CONJG(matrix)
+            defect = MAX(defect, MAXVAL(ABS(matrix - reduced(:, :, representative))))
+            scale = MAX(scale, MAXVAL(ABS(matrix)))
+         END DO
+      END DO
+   END SUBROUTINE kpoint_star_operator_defect
+
+! **************************************************************************************************
+!> \brief Expand native orbital factors with the same atom/AO map as the density.
+!> \param map Native contribution map.
+!> \param coefficients AO orbital factors indexed by irreducible representative.
+!> \param expanded New orbital factors indexed by explicit contribution.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_orbitals(map, coefficients, expanded)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+      COMPLEX(dp), INTENT(IN)                            :: coefficients(:, :, :)
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: expanded(:, :, :)
+
+      COMPLEX(dp), ALLOCATABLE                           :: block(:, :)
+      INTEGER                                            :: a, ik, is, link, n, shift(3), target_atom
+      REAL(dp)                                           :: phase(2, 2)
+      REAL(dp), POINTER                                  :: rotation(:, :)
+      TYPE(kp_symmetry_op_type)                          :: op
+      TYPE(kpoint_sym_type), POINTER                     :: sym
+
+      CPASSERT(ASSOCIATED(map%kpoints))
+      n = SUM(map%last - map%first + 1)
+      CPASSERT(SIZE(coefficients, 1) == n .AND. SIZE(coefficients, 3) == map%kpoints%nkp)
+      ALLOCATE (expanded(n, SIZE(coefficients, 2), SIZE(map%weights)))
+      DO link = 1, SIZE(map%weights)
+         ik = map%representative(link)
+         is = map%operation(link)
+         IF (is == 0) THEN
+            expanded(:, :, link) = coefficients(:, :, ik)
+            CYCLE
+         END IF
+         sym => map%kpoints%kp_sym(ik)%kpoint_sym
+         CALL kp_symmetry_op_init(op, map%kpoints, sym, is, for_aux_fit=map%for_aux_fit, &
+                                  original_atom_positions=map%original_atom_positions)
+         DO a = 1, SIZE(map%first)
+            IF (map%last(a) < map%first(a)) CYCLE
+            target_atom = op%atom_map(a)
+            rotation => op%kind_rot(op%atom_kind(a))%rmat
+            ALLOCATE (block, SOURCE=MATMUL(rotation, coefficients(map%first(a):map%last(a), :, ik)))
+            shift = op%cell_shift(:, a)
+            CALL kp_symmetry_phase_factors(shift, op%xkp, op%time_reversal, .FALSE., phase)
+            expanded(map%first(target_atom):map%last(target_atom), :, link) = &
+               CMPLX(phase(1, 1)*REAL(block, dp) + phase(1, 2)*AIMAG(block), &
+                     phase(2, 1)*REAL(block, dp) + phase(2, 2)*AIMAG(block), dp)
+            DEALLOCATE (block)
+         END DO
+      END DO
+   END SUBROUTINE kpoint_star_orbitals
 
 ! **************************************************************************************************
 !> \brief Apply one native AO symmetry map or its real-Hermitian trace adjoint.
@@ -321,36 +459,49 @@ CONTAINS
 !> \param matrix Input AO matrix.
 !> \param transformed New AO matrix.
 !> \param adjoint Apply the transpose of the real-linear map, including time reversal.
+!> \param right_map Optional independent column basis with its own native AO rotations.
 ! **************************************************************************************************
-   SUBROUTINE kpoint_star_matrix(map, link, matrix, transformed, adjoint)
-      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+   SUBROUTINE kpoint_star_matrix(map, link, matrix, transformed, adjoint, right_map)
+      TYPE(kpoint_star_type), INTENT(IN), TARGET         :: map
       INTEGER, INTENT(IN)                                :: link
       COMPLEX(dp), INTENT(IN)                            :: matrix(:, :)
       COMPLEX(dp), INTENT(OUT)                           :: transformed(:, :)
       LOGICAL, INTENT(IN)                                :: adjoint
+      TYPE(kpoint_star_type), INTENT(IN), OPTIONAL, &
+         TARGET                                          :: right_map
 
       INTEGER                                            :: a, b, ia, ib, ik, is, na, nb, shift(3)
       REAL(dp)                                           :: phase(2, 2)
       REAL(dp), ALLOCATABLE                              :: cpart(:, :), cwork(:, :), rpart(:, :), &
                                                             rwork(:, :), work(:, :)
       REAL(dp), POINTER                                  :: left(:, :), right(:, :)
-      TYPE(kp_symmetry_op_type)                          :: op
+      TYPE(kp_symmetry_op_type)                          :: op, right_op
+      TYPE(kpoint_star_type), POINTER                    :: columns
       TYPE(kpoint_sym_type), POINTER                     :: sym
 
       ik = map%representative(link)
       is = map%operation(link)
+      columns => map
+      IF (PRESENT(right_map)) columns => right_map
       IF (is == 0) THEN
          transformed = matrix
          RETURN
       END IF
       sym => map%kpoints%kp_sym(ik)%kpoint_sym
-      CALL kp_symmetry_op_init(op, map%kpoints, sym, is, original_atom_positions=.TRUE.)
+      CALL kp_symmetry_op_init(op, map%kpoints, sym, is, for_aux_fit=map%for_aux_fit, &
+                               original_atom_positions=map%original_atom_positions)
+      right_op = op
+      IF ((columns%for_aux_fit .NEQV. map%for_aux_fit) .OR. &
+          (columns%original_atom_positions .NEQV. map%original_atom_positions)) THEN
+         CALL kp_symmetry_op_init(right_op, columns%kpoints, sym, is, for_aux_fit=columns%for_aux_fit, &
+                                  original_atom_positions=columns%original_atom_positions)
+      END IF
       transformed = z_zero
-      DO b = 1, SIZE(map%first)
-         nb = map%last(b) - map%first(b) + 1
+      DO b = 1, SIZE(columns%first)
+         nb = columns%last(b) - columns%first(b) + 1
          IF (nb == 0) CYCLE
-         ib = op%atom_map(b)
-         right => op%kind_rot(op%atom_kind(b))%rmat
+         ib = right_op%atom_map(b)
+         right => right_op%kind_rot(right_op%atom_kind(b))%rmat
          DO a = 1, SIZE(map%first)
             na = map%last(a) - map%first(a) + 1
             IF (na == 0) CYCLE
@@ -360,26 +511,46 @@ CONTAINS
             CALL ensure_work_matrix(cpart, na, nb)
             rpart = 0.0_dp
             cpart = 0.0_dp
-            shift = op%cell_shift(:, a) - op%cell_shift(:, b)
+            shift = op%cell_shift(:, a) - right_op%cell_shift(:, b)
             IF (adjoint) THEN
-               CALL kp_symmetry_rotate_block(REAL(matrix(map%first(ia):map%last(ia), map%first(ib):map%last(ib)), dp), &
+               CALL kp_symmetry_rotate_block(REAL(matrix(map%first(ia):map%last(ia), columns%first(ib):columns%last(ib)), dp), &
                                              TRANSPOSE(left), TRANSPOSE(right), .FALSE., 1.0_dp, rpart, work)
-               CALL kp_symmetry_rotate_block(AIMAG(matrix(map%first(ia):map%last(ia), map%first(ib):map%last(ib))), &
+               CALL kp_symmetry_rotate_block(AIMAG(matrix(map%first(ia):map%last(ia), columns%first(ib):columns%last(ib))), &
                                              TRANSPOSE(left), TRANSPOSE(right), .FALSE., 1.0_dp, cpart, work)
                CALL kp_symmetry_phase_factors(shift, op%xkp, op%time_reversal, .FALSE., phase)
-               transformed(map%first(a):map%last(a), map%first(b):map%last(b)) = &
+               transformed(map%first(a):map%last(a), columns%first(b):columns%last(b)) = &
                   CMPLX(phase(1, 1)*rpart + phase(2, 1)*cpart, phase(1, 2)*rpart + phase(2, 2)*cpart, dp)
             ELSE
-               CALL kp_symmetry_phase_block(REAL(matrix(map%first(a):map%last(a), map%first(b):map%last(b)), dp), &
+               CALL kp_symmetry_phase_block(REAL(matrix(map%first(a):map%last(a), columns%first(b):columns%last(b)), dp), &
                                             shift, op%xkp, op%time_reversal, rwork, cwork, &
-                                            AIMAG(matrix(map%first(a):map%last(a), map%first(b):map%last(b))))
+                                            AIMAG(matrix(map%first(a):map%last(a), columns%first(b):columns%last(b))))
                CALL kp_symmetry_rotate_block(rwork, left, right, .FALSE., 1.0_dp, rpart, work)
                CALL kp_symmetry_rotate_block(cwork, left, right, .FALSE., 1.0_dp, cpart, work)
-               transformed(map%first(ia):map%last(ia), map%first(ib):map%last(ib)) = CMPLX(rpart, cpart, dp)
+               transformed(map%first(ia):map%last(ia), columns%first(ib):columns%last(ib)) = CMPLX(rpart, cpart, dp)
             END IF
          END DO
       END DO
    END SUBROUTINE kpoint_star_matrix
+
+! **************************************************************************************************
+!> \brief Match the physical mesh and operations before combining distinct AO bases.
+!> \param rows Native row basis contribution map.
+!> \param columns Native column basis contribution map.
+! **************************************************************************************************
+   SUBROUTINE check_star_pair(rows, columns)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: rows, columns
+
+      CPASSERT(ASSOCIATED(rows%kpoints))
+      CPASSERT(ASSOCIATED(columns%kpoints))
+      CPASSERT(ASSOCIATED(rows%kpoints, columns%kpoints))
+      CPASSERT(SIZE(rows%first) == SIZE(columns%first))
+      CPASSERT(SIZE(rows%weights) == SIZE(columns%weights))
+      CPASSERT(ALL(rows%representative == columns%representative))
+      CPASSERT(ALL(rows%operation == columns%operation))
+      CPASSERT(ALL(rows%vectors == columns%vectors))
+      CPASSERT(ALL(rows%weights == columns%weights))
+      CPASSERT(ALL(rows%relative_weights == columns%relative_weights))
+   END SUBROUTINE check_star_pair
 
 ! **************************************************************************************************
 !> \brief Index full-grid links by irreducible k-point without rescanning the complete mesh.
@@ -486,7 +657,7 @@ CONTAINS
       CPASSERT(ALLOCATED(srot_cache) .AND. ALLOCATED(frot_cache) .AND. ALLOCATED(krot_cache))
       kpsym%nwght = NINT(crys_sym%wkpoint(ik))
       ns = kpsym%nwght
-      IF (ns <= 1) RETURN
+      IF (ns < 1) RETURN
 
       ! Count mappings not already recorded by kpoint_gen.
       DO ilink = link_start(ik), link_start(ik + 1) - 1
@@ -505,7 +676,8 @@ CONTAINS
          END DO
       END DO
 
-      kpsym%apply_symmetry = .TRUE.
+      ! Fixed-point operations remain available without adding a mesh contribution.
+      kpsym%apply_symmetry = kpsym%nwght > 1
       ALLOCATE (kpsym%rot(3, 3, ns), kpsym%xkp(3, ns), kpsym%rotp(ns))
       ALLOCATE (kpsym%f0(natom, ns), kpsym%fcell(3, natom, ns), kpsym%fcell_gauge(3, natom, ns))
       ALLOCATE (kpsym%phase_mode(ns))
@@ -664,7 +836,8 @@ CONTAINS
                          use_spglib_reduction= &
                          kpoint%symmetry_reduction_method == use_spglib_kpoint_symmetry, &
                          use_spglib_backend=kpoint%symmetry_backend == use_spglib_kpoint_backend, &
-                         integration_grids=kpoint%integration_grids, &
+                         cartesian_half_turns=kpoint%cartesian_half_turns, integration_grids=kpoint%integration_grids, &
+                         proper_rotations_only=kpoint%proper_rotations_only, &
                          angular_rotations=kpoint%angular_rotations)
          IF (crys_sym%inversion_only) kpoint%inversion_symmetry_only = .TRUE.
          kpoint%nkp = crys_sym%nkpoint
@@ -775,7 +948,8 @@ CONTAINS
                                     use_spglib_reduction= &
                                     kpoint%symmetry_reduction_method == use_spglib_kpoint_symmetry, &
                                     use_spglib_backend=kpoint%symmetry_backend == use_spglib_kpoint_backend, &
-                                    integration_grids=kpoint%integration_grids, &
+                                    cartesian_half_turns=kpoint%cartesian_half_turns, integration_grids=kpoint%integration_grids, &
+                                    proper_rotations_only=kpoint%proper_rotations_only, &
                                     angular_rotations=kpoint%angular_rotations)
             IF (crys_sym%inversion_only) kpoint%inversion_symmetry_only = .TRUE.
             IF (ASSOCIATED(kpoint%xkp)) THEN
@@ -1234,25 +1408,30 @@ CONTAINS
 !> \param sab_nl    Defining neighbour list
 !> \param para_env  Parallel environment
 !> \param nimages   [output]
+!> \param additional_nl ...
 ! **************************************************************************************************
-   SUBROUTINE kpoint_init_cell_index(kpoint, sab_nl, para_env, nimages)
+   SUBROUTINE kpoint_init_cell_index(kpoint, sab_nl, para_env, nimages, additional_nl)
 
       TYPE(kpoint_type), POINTER                         :: kpoint
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_nl
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, INTENT(OUT)                               :: nimages
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         OPTIONAL, POINTER                               :: additional_nl
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'kpoint_init_cell_index'
 
-      INTEGER                                            :: handle, i1, i2, i3, ic, icount, it, &
-                                                            ncount
+      INTEGER                                            :: handle, i1, i2, i3, ic, icount, ilist, &
+                                                            it, ncount
       INTEGER, DIMENSION(3)                              :: cell, itm
       INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell, list
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index, cti
       LOGICAL                                            :: new
       TYPE(neighbor_list_iterator_p_type), &
          DIMENSION(:), POINTER                           :: nl_iterator
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: mapping_nl
 
       NULLIFY (cell_to_index, index_to_cell)
 
@@ -1264,28 +1443,36 @@ CONTAINS
       list = 0
       icount = 1
 
-      CALL neighbor_list_iterator_create(nl_iterator, sab_nl)
-      DO WHILE (neighbor_list_iterate(nl_iterator) == 0)
-         CALL get_iterator_info(nl_iterator, cell=cell)
-
-         new = .TRUE.
-         DO ic = 1, icount
-            IF (cell(1) == list(1, ic) .AND. cell(2) == list(2, ic) .AND. &
-                cell(3) == list(3, ic)) THEN
-               new = .FALSE.
-               EXIT
-            END IF
-         END DO
-         IF (new) THEN
-            icount = icount + 1
-            IF (icount > SIZE(list, 2)) THEN
-               CALL reallocate(list, 1, 3, 1, 2*SIZE(list, 2))
-            END IF
-            list(1:3, icount) = cell(1:3)
+      DO ilist = 1, 2
+         mapping_nl => sab_nl
+         IF (ilist == 2) THEN
+            IF (.NOT. PRESENT(additional_nl)) CYCLE
+            IF (.NOT. ASSOCIATED(additional_nl)) CYCLE
+            mapping_nl => additional_nl
          END IF
+         CALL neighbor_list_iterator_create(nl_iterator, mapping_nl)
+         DO WHILE (neighbor_list_iterate(nl_iterator) == 0)
+            CALL get_iterator_info(nl_iterator, cell=cell)
 
+            new = .TRUE.
+            DO ic = 1, icount
+               IF (cell(1) == list(1, ic) .AND. cell(2) == list(2, ic) .AND. &
+                   cell(3) == list(3, ic)) THEN
+                  new = .FALSE.
+                  EXIT
+               END IF
+            END DO
+            IF (new) THEN
+               icount = icount + 1
+               IF (icount > SIZE(list, 2)) THEN
+                  CALL reallocate(list, 1, 3, 1, 2*SIZE(list, 2))
+               END IF
+               list(1:3, icount) = cell(1:3)
+            END IF
+
+         END DO
+         CALL neighbor_list_iterator_release(nl_iterator)
       END DO
-      CALL neighbor_list_iterator_release(nl_iterator)
 
       itm(1) = MAXVAL(ABS(list(1, 1:icount)))
       itm(2) = MAXVAL(ABS(list(2, 1:icount)))

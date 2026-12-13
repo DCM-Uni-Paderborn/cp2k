@@ -604,12 +604,13 @@ CONTAINS
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="AO_EXPORT_TYPE", &
                           description="How AO information is provided for interpreting MO coefficients. "// &
-                          "GTO_BASIS writes basis set exponents/coefficients (compact, post-processing reconstructs S(k)). "// &
-                          "OVERLAP_MATRIX writes S(k) directly (larger file, ready to use).", &
+                          "GTO_BASIS writes Gaussian exponents and contraction coefficients. "// &
+                          "OVERLAP_MATRIX writes the orbital normalization metric for each k-point. "// &
+                          "Use OVERLAP_MATRIX to include the augmentation metric for ultrasoft and PAW potentials.", &
                           default_i_val=mokp_ao_gto_basis, &
                           enum_c_vals=s2a("GTO_BASIS", "OVERLAP_MATRIX"), &
                           enum_desc=s2a("Write GTO basis set definition (MOLDEN denormalization convention)", &
-                                        "Write explicit overlap matrices S(k) for all k-points"), &
+                                        "Write the explicit orbital normalization metric for each k-point"), &
                           enum_i_vals=[mokp_ao_gto_basis, mokp_ao_overlap_matrix])
       CALL section_add_keyword(print_key, keyword)
       CALL keyword_release(keyword)
@@ -2536,6 +2537,14 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
+      CALL keyword_create(keyword, __LOCATION__, name="SAMPLE_IN_SCF", &
+                          description="For original USPP or PAW, include missing band points with zero "// &
+                          "integration weight in a single-point semilocal diagonalization calculation. "// &
+                          "Use Gamma or an unreduced SCF mesh. The restart mesh includes the additional points.", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
       NULLIFY (subsection)
       CALL create_kpoint_set_section(subsection)
       CALL section_add_subsection(section, subsection)
@@ -2690,16 +2699,18 @@ CONTAINS
                           "density accurately. This avoids potential artefacts originating from the hard density. "// &
                           "If the TOTAL_DENSITY keyword is used the hard density will be computed more accurately "// &
                           "but may introduce non-physical features. The SOFT_DENSITY keyword will lead to only the "// &
-                          "soft density being printed. In GPW these options have no effect and the cube file will "// &
-                          "only contain the valence electron density. In all-electron GAPW, hard+soft contains "// &
+                          "soft density being printed. With original UPF data, TOTAL_DENSITY includes USPP "// &
+                          "augmentation and reconstructs PAW valence and frozen-core density in GPW, GAPW_XC, and GAPW. "// &
+                          "The exported PAW atom charges then include the frozen-core electrons. "// &
+                          "For other GPW calculations the cube contains the valence electron density. "// &
+                          "In all-electron GAPW, hard+soft contains "// &
                           "all electrons. The soft part is not a valence-only density and need not integrate "// &
                           "to the chemical valence electron count. Use CHARGEMOL for a Gaussian-orbital export "// &
                           "that avoids representing core peaks on a regular grid.", &
                           usage="DENSITY_INCLUDE TOTAL_HARD_APPROX", &
                           enum_c_vals=s2a("TOTAL_HARD_APPROX", "TOTAL_DENSITY", "SOFT_DENSITY"), &
                           enum_desc=s2a("Print (hard+soft) density where the hard components shape is approximated", &
-                                        "Print (hard+soft) density. Only has an effect "// &
-                                        "if PAW atoms are present. NOTE: The total "// &
+                                        "Print the complete electronic density. The total "// &
                                         "in real space might exhibit unphysical features "// &
                                         "like spikes due to the finite and thus "// &
                                         "truncated g vector", &

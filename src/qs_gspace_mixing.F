@@ -16,7 +16,8 @@ MODULE qs_gspace_mixing
    USE kinds,                           ONLY: dp
    USE mathconstants,                   ONLY: z_one,&
                                               z_zero
-   USE mathlib,                         ONLY: invert_matrix
+   USE mathlib,                         ONLY: get_pseudo_inverse_svd,&
+                                              invert_matrix
    USE message_passing,                 ONLY: mp_para_env_type
    USE pw_methods,                      ONLY: pw_integrate_function,&
                                               pw_transfer
@@ -32,10 +33,13 @@ MODULE qs_gspace_mixing
                                               pulay_mixing_nr
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
    USE qs_mixing_utils,                 ONLY: mixing_density
    USE qs_rho_atom_types,               ONLY: rho_atom_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -78,17 +82,19 @@ CONTAINS
       COMPLEX(KIND=dp)                                   :: tmp
       INTEGER                                            :: handle, iatom, ig, ispin, natom, ng, &
                                                             nspin
-      LOGICAL                                            :: gapw
+      LOGICAL                                            :: complete_upf_density, gapw
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_r
       TYPE(cp_1d_z_p_type), ALLOCATABLE                  :: density(:)
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(rho_atom_type), DIMENSION(:), POINTER         :: rho_atom
 
       CALL timeset(routineN, handle)
 
-      CALL get_qs_env(qs_env, dft_control=dft_control)
+      CALL get_qs_env(qs_env, dft_control=dft_control, ks_env=ks_env)
       IF (.NOT. (dft_control%qs_control%dftb .OR. dft_control%qs_control%xtb .OR. &
                  dft_control%qs_control%semi_empirical)) THEN
 
@@ -194,9 +200,15 @@ CONTAINS
             CALL timestop(handle)
             RETURN
          END IF
+         complete_upf_density = .FALSE.
+         IF (gapw .AND. ASSOCIATED(ks_env)) THEN
+            CALL get_ks_env(ks_env, upf_inverse=inverse)
+            IF (ASSOCIATED(inverse)) complete_upf_density = ASSOCIATED(inverse%coulomb)
+         END IF
          DO ispin = 1, nspin
             CALL pw_transfer(rho_g(ispin), rho_r(ispin))
-            tot_rho_r(ispin) = pw_integrate_function(rho_r(ispin), isign=-1)
+            ! The complete UPF charge already includes the atomic contributions.
+            IF (.NOT. complete_upf_density) tot_rho_r(ispin) = pw_integrate_function(rho_r(ispin), isign=-1)
          END DO
       END IF
 
@@ -969,11 +981,12 @@ CONTAINS
       COMPLEX(dp)                                        :: cc_mix
       COMPLEX(dp), ALLOCATABLE, DIMENSION(:, :)          :: res_rho
       INTEGER                                            :: handle, i, iatom, ib, ig, ispin, j, jb, &
-                                                            kb, n1, n2, natom, nb, nbuffer, ng, &
-                                                            nspin
+                                                            n1, n2, natom, nb, nbuffer, ng, nspin
       LOGICAL                                            :: can_update, gapw, only_kerker
-      REAL(dp) :: alpha_eff, broy_w0, broy_wmax, broy_wmin, broy_wref, dcpc_h_res, dcpc_s_res, &
-         delta_norm, f_mix, inv_err, res_norm, valh, vals
+      REAL(dp)                                           :: alpha_eff, broy_w0, broy_wmax, &
+                                                            broy_wmin, broy_wref, dcpc_h_res, &
+                                                            dcpc_s_res, delta_norm, f_mix, &
+                                                            res_norm, valh, vals
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: c, c_spin, g
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: a, a_spin, b
       REAL(dp), DIMENSION(2)                             :: norms
@@ -1168,16 +1181,13 @@ CONTAINS
             END DO
             CALL para_env%sum(a)
             CALL para_env%sum(c)
+            ! Absorb the dynamic weights into the solution after summing over spins.
             DO jb = 1, nb
-               c(jb) = mixing_store%weight(jb, 1)*c(jb)
-               DO kb = 1, nb
-                  a(kb, jb) = mixing_store%weight(kb, 1)*mixing_store%weight(jb, 1)*a(kb, jb)
-               END DO
-               a(jb, jb) = broy_w0*broy_w0 + a(jb, jb)
+               a(jb, jb) = a(jb, jb) + (broy_w0/mixing_store%weight(jb, 1))**2
             END DO
-            CALL invert_matrix(a, b, inv_err)
-
-            CALL dgemv('T', nb, nb, 1.0_dp, B, nb, C, 1, 0.0_dp, G, 1)
+            ! Dependent secants can remain after equilibration.
+            CALL get_pseudo_inverse_svd(a, b, 1.e-12_dp)
+            g(:) = MATMUL(b, c)
          ELSE
             DO ispin = 1, nspin
 !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) PRIVATE(ig) SHARED(ng, ib, ispin, mixing_store)
@@ -1198,7 +1208,7 @@ CONTAINS
             DO ig = 1, ng
                cc_mix = z_zero
                DO jb = 1, nb
-                  cc_mix = cc_mix - mixing_store%weight(jb, 1)*G(jb)*mixing_store%drho_buffer(jb, ispin)%cc(ig)
+                  cc_mix = cc_mix - g(jb)*mixing_store%drho_buffer(jb, ispin)%cc(ig)
                END DO
                f_mix = alpha_eff*kerker_eff(ig)
 
@@ -1220,9 +1230,9 @@ CONTAINS
                               valh = 0.0_dp
                               vals = 0.0_dp
                               DO jb = 1, nb
-                                 valh = valh - mixing_store%weight(jb, 1)*G(jb)* &
+                                 valh = valh - g(jb)* &
                                         mixing_store%dcpc_h_in(jb, iatom, ispin)%r_coef(j, i)
-                                 vals = vals - mixing_store%weight(jb, 1)*G(jb)* &
+                                 vals = vals - g(jb)* &
                                         mixing_store%dcpc_s_in(jb, iatom, ispin)%r_coef(j, i)
                               END DO
                               IF (res_norm > 1.E-14_dp) THEN

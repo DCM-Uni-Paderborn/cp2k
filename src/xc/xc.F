@@ -48,6 +48,8 @@ MODULE xc
       pw_pool_type
    USE pw_types, ONLY: &
       pw_c1d_gs_type, pw_r3d_rs_type
+   USE skala_density_constraints, ONLY: skala_density_constraints_type, &
+                                       skala_density_samples_active, skala_density_samples_put, skala_fft_domain
    USE xc_derivative_desc, ONLY: &
       deriv_rho, deriv_rhoa, deriv_rhob, &
       deriv_norm_drhoa, deriv_norm_drhob, deriv_norm_drho, deriv_tau_a, deriv_tau_b, deriv_tau, &
@@ -61,8 +63,10 @@ MODULE xc
    USE xc_derivative_types, ONLY: xc_derivative_get, &
                                   xc_derivative_type
    USE xc_derivatives, ONLY: xc_functionals_eval, &
-                             xc_functionals_get_needs
+                             xc_functionals_get_needs, xc_functionals_select_floor_limits, &
+                             xc_functionals_collect_floor_jumps
    USE skala_model_selection, ONLY: xc_section_uses_gauxc
+   USE xc_input_constants, ONLY: xc_rho_no_smooth
 #if defined(__LIBXC)
    USE xc_libxc, ONLY: libxc_set_backend
 #endif
@@ -155,7 +159,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE xc_rho_set_and_dset_create(rho_set, deriv_set, deriv_order, &
                                          rho_r, rho_g, tau, xc_section, pw_pool, &
-                                         weights, calc_potential)
+                                         weights, calc_potential, density_constraints)
 
       TYPE(xc_rho_set_type)                              :: rho_set
       TYPE(xc_derivative_set_type)                       :: deriv_set
@@ -166,12 +170,16 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: xc_section
       TYPE(pw_pool_type), POINTER                        :: pw_pool
       TYPE(pw_r3d_rs_type), POINTER                      :: weights
-      LOGICAL, INTENT(IN)                                :: calc_potential
+      LOGICAL, INTENT(in)                                :: calc_potential
+      TYPE(skala_density_constraints_type), OPTIONAL, &
+         POINTER                                         :: density_constraints
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'xc_rho_set_and_dset_create'
 
       INTEGER                                            :: handle, nspins
+      INTEGER, ALLOCATABLE                               :: floor_rows(:)
       LOGICAL                                            :: lsd
+      REAL(dp), POINTER                                  :: jump_weights(:, :, :)
       TYPE(cp_sll_xc_deriv_type), POINTER                :: pos
       TYPE(section_vals_type), POINTER                   :: xc_fun_sections
       TYPE(xc_derivative_type), POINTER                  :: deriv_att
@@ -207,12 +215,29 @@ CONTAINS
                              section_get_ival(xc_section, "XC_GRID%XC_SMOOTH_RHO"), &
                              pw_pool)
 
+      IF (PRESENT(density_constraints)) THEN
+         IF (ASSOCIATED(density_constraints)) THEN
+            CALL record_fft_descriptors(density_constraints, rho_set, nspins)
+            CALL xc_functionals_select_floor_limits(xc_fun_sections, density_constraints, rho_set, nspins, &
+                                                    skala_fft_domain, selected_rows=floor_rows)
+         END IF
+      END IF
+
       ! Calculate values of the functional on the grid
       CALL xc_functionals_eval(xc_fun_sections, &
                                lsd=lsd, &
                                rho_set=rho_set, &
                                deriv_set=deriv_set, &
                                deriv_order=deriv_order)
+
+      IF (PRESENT(density_constraints)) THEN
+         IF (ASSOCIATED(density_constraints) .AND. ALLOCATED(floor_rows) .AND. deriv_order == 1) THEN
+            NULLIFY (jump_weights)
+            IF (ASSOCIATED(weights)) jump_weights => weights%array
+            CALL xc_functionals_collect_floor_jumps(xc_fun_sections, density_constraints, rho_set, deriv_set, &
+                                                    floor_rows, skala_fft_domain, rho_r(1)%pw_grid%dvol, jump_weights)
+         END IF
+      END IF
 
       ! apply weights
       IF (ASSOCIATED(weights)) THEN
@@ -227,6 +252,64 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE xc_rho_set_and_dset_create
+
+! **************************************************************************************************
+!> \brief Record the actual smoothed XC inputs before functional projections and cutoffs.
+!>        Core contributions have already been added by the caller. Sampling is opt-in.
+!>        An unused kinetic input is absent, rather than replaced with a physical zero.
+!> \param state Native descriptor samples owned by the KS environment.
+!> \param rho_set Fields requested by the active functional.
+!> \param ns One RKS or two UKS density columns.
+! **************************************************************************************************
+   SUBROUTINE record_fft_descriptors(state, rho_set, ns)
+      TYPE(skala_density_constraints_type), INTENT(INOUT) :: state
+      TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
+      INTEGER, INTENT(IN)                                :: ns
+
+      INTEGER                                            :: bounds(2, 3), i, j, k, np, row
+      INTEGER, ALLOCATABLE                               :: points(:, :)
+      LOGICAL                                            :: has_kinetic
+      REAL(dp), ALLOCATABLE                              :: density(:, :), kinetic(:, :)
+
+      IF (.NOT. skala_density_samples_active(state)) RETURN
+      CPASSERT(ns == 1 .OR. ns == 2)
+      IF (ns == 1) THEN
+         IF (.NOT. ASSOCIATED(rho_set%rho)) RETURN
+         has_kinetic = ASSOCIATED(rho_set%tau)
+      ELSE
+         CPASSERT(ASSOCIATED(rho_set%rhoa) .EQV. ASSOCIATED(rho_set%rhob))
+         IF (.NOT. ASSOCIATED(rho_set%rhoa)) RETURN
+         CPASSERT(ASSOCIATED(rho_set%tau_a) .EQV. ASSOCIATED(rho_set%tau_b))
+         has_kinetic = ASSOCIATED(rho_set%tau_a)
+      END IF
+      bounds = rho_set%local_bounds
+      np = PRODUCT(MAX(0, bounds(2, :) - bounds(1, :) + 1))
+      ALLOCATE (points(3, np), density(np, ns))
+      IF (has_kinetic) ALLOCATE (kinetic(np, ns))
+      row = 0
+      DO k = bounds(1, 3), bounds(2, 3)
+         DO j = bounds(1, 2), bounds(2, 2)
+            DO i = bounds(1, 1), bounds(2, 1)
+               row = row + 1
+               points(:, row) = [i, j, k]
+               IF (ns == 1) THEN
+                  density(row, 1) = 0.5_dp*rho_set%rho(i, j, k)
+                  IF (has_kinetic) kinetic(row, 1) = 0.5_dp*rho_set%tau(i, j, k)
+               ELSE
+                  density(row, :) = [rho_set%rhoa(i, j, k), rho_set%rhob(i, j, k)]
+                  IF (has_kinetic) kinetic(row, :) = [rho_set%tau_a(i, j, k), rho_set%tau_b(i, j, k)]
+               END IF
+            END DO
+         END DO
+      END DO
+      IF (has_kinetic) THEN
+         CALL skala_density_samples_put(state, skala_fft_domain, points, density, kinetic)
+      ELSE
+         CALL skala_density_samples_put(state, skala_fft_domain, points, density)
+      END IF
+   END SUBROUTINE record_fft_descriptors
+
+
 
 ! **************************************************************************************************
 !> \brief smooths the cutoff on rho with a function smoothderiv_rho that is 0
@@ -463,6 +546,8 @@ CONTAINS
 !> \param compute_virial ...
 !> \param virial_xc ...
 !> \param exc_r the value of the xc functional in the real space
+!> \param project_density_potential Apply the spherical density-space transpose to the potential.
+!>        Keep false when the supplied density varies in the full real-space grid.
 !> \par History
 !>      JGH (13-Jun-2002): adaptation to new functionals
 !>      Fawzi (11.2002): drho_g(1:3)->drho_g
@@ -477,7 +562,7 @@ CONTAINS
 !>      energy should be kept consistent with xc_exc_calc
 ! **************************************************************************************************
    SUBROUTINE xc_vxc_pw_create(vxc_rho, vxc_tau, exc, rho_r, rho_g, tau, xc_section, weights, &
-                               pw_pool, compute_virial, virial_xc, exc_r)
+                               pw_pool, compute_virial, virial_xc, exc_r, density_constraints, project_density_potential)
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: vxc_rho, vxc_tau
       REAL(KIND=dp), INTENT(OUT)                         :: exc
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
@@ -489,6 +574,9 @@ CONTAINS
       LOGICAL                                            :: compute_virial
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT)        :: virial_xc
       TYPE(pw_r3d_rs_type), INTENT(INOUT), OPTIONAL      :: exc_r
+      LOGICAL, INTENT(IN), OPTIONAL                      :: project_density_potential
+      TYPE(skala_density_constraints_type), OPTIONAL, &
+         POINTER                                         :: density_constraints
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'xc_vxc_pw_create'
       INTEGER, DIMENSION(2), PARAMETER :: &
@@ -498,8 +586,9 @@ CONTAINS
                                                             npoints, nspins, xc_deriv_method_id, &
                                                             xc_rho_smooth_id
       INTEGER, DIMENSION(2, 3)                           :: bo
-      LOGICAL :: dealloc_pw_to_deriv, dealloc_pw_to_deriv_rho, has_derivs, has_gradient, &
-         has_laplace, has_rho, has_tau, lsd, use_virial
+      LOGICAL                                            :: project_density, dealloc_pw_to_deriv, has_laplace, &
+                                                            has_tau, lsd, use_virial, has_gradient, &
+                                                            has_derivs, has_rho, dealloc_pw_to_deriv_rho
       REAL(KIND=dp)                                      :: density_smooth_cut_range, drho_cutoff, &
                                                             rho_cutoff
       REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: deriv_data, norm_drho, norm_drho_spin, &
@@ -515,6 +604,8 @@ CONTAINS
       CALL timeset(routineN, handle)
       NULLIFY (norm_drho_spin, norm_drho)
 
+      project_density = .TRUE.
+      IF (PRESENT(project_density_potential)) project_density = project_density_potential
       pw_grid => rho_r(1)%pw_grid
 
       CPASSERT(ASSOCIATED(xc_section))
@@ -538,7 +629,7 @@ CONTAINS
                                       deriv_order=1, rho_r=rho_r, rho_g=rho_g, tau=tau, &
                                       xc_section=xc_section, &
                                       pw_pool=pw_pool, weights=weights, &
-                                      calc_potential=.TRUE.)
+                                      calc_potential=.TRUE., density_constraints=density_constraints)
 
       CALL section_vals_val_get(xc_section, "XC_GRID%XC_DERIV", &
                                 i_val=xc_deriv_method_id)
@@ -608,7 +699,7 @@ CONTAINS
 
       IF ((has_gradient .AND. xc_requires_tmp_g(xc_deriv_method_id)) .OR. pw_grid%spherical) THEN
          CALL pw_pool%create_pw(vxc_g)
-         IF (.NOT. pw_grid%spherical) THEN
+         IF (has_gradient .AND. xc_requires_tmp_g(xc_deriv_method_id)) THEN
             CALL pw_pool%create_pw(tmp_g)
          END IF
       END IF
@@ -706,8 +797,17 @@ CONTAINS
 
             CALL xc_dset_recover_pw(deriv_set, [deriv_id], pw_to_deriv(1), pw_grid)
 
-            IF (use_virial) CALL virial_laplace(rho_r(ispin), pw_pool, virial_xc, &
-                                                pw_to_deriv(1)%array)
+            IF (use_virial) THEN
+               IF (xc_rho_smooth_id == xc_rho_no_smooth) THEN
+                  CALL virial_laplace(rho_r(ispin), pw_pool, virial_xc, pw_to_deriv(1)%array)
+               ELSE
+                  ! The lattice derivative acts on the same filtered density as the forward Laplacian.
+                  CALL pw_pool%create_pw(virial_pw)
+                  CALL xc_pw_smooth(rho_r(ispin), virial_pw, xc_rho_smooth_id)
+                  CALL virial_laplace(virial_pw, pw_pool, virial_xc, pw_to_deriv(1)%array)
+                  CALL pw_pool%give_back_pw(virial_pw)
+               END IF
+            END IF
 
             CALL xc_pw_laplace(pw_to_deriv(1), pw_pool, xc_deriv_method_id)
 
@@ -716,7 +816,8 @@ CONTAINS
             CALL pw_pool%give_back_pw(pw_to_deriv(1))
          END IF
 
-         IF (pw_grid%spherical) THEN
+         IF (pw_grid%spherical .AND. project_density) THEN
+            ! Apply the transpose of the projected-density map only for that input convention.
             ! filter vxc
             CALL pw_transfer(vxc_rho(ispin), vxc_g)
             CALL pw_transfer(vxc_g, vxc_rho(ispin))
@@ -793,7 +894,7 @@ CONTAINS
 !> \note
 !>      has to be kept consistent with xc_vxc_pw_create
 ! **************************************************************************************************
-   FUNCTION xc_exc_calc(rho_r, rho_g, tau, xc_section, weights, pw_pool) &
+   FUNCTION xc_exc_calc(rho_r, rho_g, tau, xc_section, weights, pw_pool, density_constraints) &
       RESULT(exc)
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
@@ -801,7 +902,9 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: xc_section
       TYPE(pw_r3d_rs_type), POINTER                      :: weights
       TYPE(pw_pool_type), POINTER                        :: pw_pool
-      REAL(KIND=dp)                                      :: exc
+      REAL(kind=dp)                                      :: exc
+      TYPE(skala_density_constraints_type), OPTIONAL, &
+         POINTER                                         :: density_constraints
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'xc_exc_calc'
 
@@ -822,7 +925,7 @@ CONTAINS
                                       deriv_set=deriv_set, deriv_order=0, &
                                       rho_r=rho_r, rho_g=rho_g, tau=tau, xc_section=xc_section, &
                                       pw_pool=pw_pool, weights=weights, &
-                                      calc_potential=.FALSE.)
+                                      calc_potential=.FALSE., density_constraints=density_constraints)
       deriv => xc_dset_get_derivative(deriv_set, [INTEGER::])
 
       IF (ASSOCIATED(deriv)) THEN
@@ -1809,7 +1912,7 @@ CONTAINS
 
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(dr1dr,gradient_cut,norm_drho,v_drho,deriv_data)
          v_drho(:, :, :) = v_drho(:, :, :) + &
-                           deriv_data(:, :, :)*dr1dr(:, :, :)/MAX(gradient_cut, norm_drho(:, :, :))**2
+                           deriv_data(:, :, :)*dr1dr(:, :, :)/gradient_norm_divisor(norm_drho(:, :, :), gradient_cut)**2
 !$OMP END PARALLEL WORKSHARE
       END IF
 
@@ -1861,7 +1964,7 @@ CONTAINS
          DO k = bo(1, 3), bo(2, 3)
             DO j = bo(1, 2), bo(2, 2)
                DO i = bo(1, 1), bo(2, 1)
-                  de = weight*deriv_data1(i, j, k)/MAX(gradient_cut, norm_drho(i, j, k))**2
+                  de = weight*deriv_data1(i, j, k)/gradient_norm_divisor(norm_drho(i, j, k), gradient_cut)**2
                   v_drho(i, j, k) = v_drho(i, j, k) - de*rho1(i, j, k)
                END DO
             END DO
@@ -1976,7 +2079,7 @@ CONTAINS
             DO j = bo(1, 2), bo(2, 2)
                DO i = bo(1, 1), bo(2, 1)
                   ! We introduce a factor of two because we will average between both numerical derivatives
-                  de = 0.5_dp*weight*deriv_data1(i, j, k)/MAX(gradient_cut, norm_drhoa(i, j, k))**2
+                  de = 0.5_dp*weight*deriv_data1(i, j, k)/gradient_norm_divisor(norm_drhoa(i, j, k), gradient_cut)**2
                   v_drhoa(i, j, k) = v_drhoa(i, j, k) - de*drb1drb(i, j, k)
                   v_drhob(i, j, k) = v_drhob(i, j, k) - de*dra1dra(i, j, k)
                END DO
@@ -2079,7 +2182,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE xc_calc_2nd_deriv_analytical(v_xc, v_xc_tau, deriv_set, rho_set, rho1_set, &
                                            pw_pool, xc_section, gapw, vxg, tddfpt_fac, &
-                                           compute_virial, virial_xc, spinflip)
+                                           compute_virial, virial_xc, spinflip, vlaplacian)
 
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: v_xc, v_xc_tau
       TYPE(xc_derivative_set_type)                       :: deriv_set
@@ -2093,7 +2196,8 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: compute_virial
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(INOUT), &
          OPTIONAL                                        :: virial_xc
-      LOGICAL, INTENT(IN), OPTIONAL                      :: spinflip
+      LOGICAL, INTENT(in), OPTIONAL                      :: spinflip
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: vlaplacian(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'xc_calc_2nd_deriv_analytical'
 
@@ -2194,8 +2298,11 @@ CONTAINS
          END DO
       END IF
 
-      IF (laplace_f .AND. my_gapw) THEN
-         CPABORT("Laplace-dependent functional not implemented with GAPW!")
+      IF (PRESENT(vlaplacian)) THEN
+         CPASSERT(my_gapw)
+         vlaplacian = 0.0_dp
+      ELSE IF (laplace_f .AND. my_gapw) THEN
+         CPABORT("Atomic XC response requires a density-Laplacian covector")
       END IF
 
       IF (my_compute_virial .AND. (gradient_f .OR. laplace_f)) CALL allocate_pw(virial_pw, pw_pool, bo)
@@ -2216,6 +2323,11 @@ CONTAINS
          IF (gradient_f) THEN
             CALL xc_rho_set_get(rho_set, drhoa=drhoa, drhob=drhob, &
                                 norm_drho=norm_drho, norm_drhoa=norm_drhoa, norm_drhob=norm_drhob)
+            IF (.NOT. do_spinflip) THEN
+               CALL zero_gradient_second_limit(deriv_set, norm_drho, deriv_norm_drho, gradient_cut)
+               CALL zero_gradient_second_limit(deriv_set, norm_drhoa, deriv_norm_drhoa, gradient_cut)
+               CALL zero_gradient_second_limit(deriv_set, norm_drhob, deriv_norm_drhob, gradient_cut)
+            END IF
             IF (do_spinflip) THEN
                CALL xc_rho_set_get(rho1_set, drhoa=drho1a)
                CALL calc_drho_from_a(drho1, drho1a)
@@ -2236,11 +2348,6 @@ CONTAINS
             ELSE
                CALL prepare_dr1dr(drb1drb, drhob, drho1b)
                CALL prepare_dr1dr_ab(dr1dr, drhoa, drhob, drho1a, drho1b, fac)
-            END IF
-            IF (.NOT. do_spinflip) THEN
-               CALL multiply_by_max_norm_cut_over_norm(dra1dra, norm_drhoa, gradient_cut)
-               CALL multiply_by_max_norm_cut_over_norm(drb1drb, norm_drhob, gradient_cut)
-               CALL multiply_by_max_norm_cut_over_norm(dr1dr, norm_drho, gradient_cut)
             END IF
 
             ALLOCATE (v_drhoa(nspins), v_drhob(nspins))
@@ -2483,9 +2590,9 @@ CONTAINS
 
          IF (gradient_f) THEN
             CALL xc_rho_set_get(rho_set, drho=drho, norm_drho=norm_drho)
+            CALL zero_gradient_second_limit(deriv_set, norm_drho, deriv_norm_drho, gradient_cut)
             CALL xc_rho_set_get(rho1_set, drho=drho1)
             CALL prepare_dr1dr(dr1dr, drho, drho1)
-            CALL multiply_by_max_norm_cut_over_norm(dr1dr, norm_drho, gradient_cut)
          END IF
 
          IF (laplace_f) THEN
@@ -2552,8 +2659,13 @@ CONTAINS
 
       IF (laplace_f) THEN
          DO ispin = 1, nspins
-            CALL xc_pw_laplace(v_laplace(ispin), pw_pool, xc_deriv_method_id)
-            CALL pw_axpy(v_laplace(ispin), v_xc(ispin))
+            IF (my_gapw) THEN
+               ! An atom-centered caller contracts this covector with its orbital-product Laplacians.
+               vlaplacian(:, :, ispin) = v_laplace(ispin)%array(:, :, 1)
+            ELSE
+               CALL xc_pw_laplace(v_laplace(ispin), pw_pool, xc_deriv_method_id)
+               CALL pw_axpy(v_laplace(ispin), v_xc(ispin))
+            END IF
          END DO
       END IF
 
@@ -2591,6 +2703,56 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE xc_calc_2nd_deriv_analytical
+
+! **************************************************************************************************
+!> \brief Restore the isotropic second response at an exactly vanishing density gradient.
+!>        For a smooth rotationally invariant energy, e'(r)/r tends to e''(0). The ordinary norm
+!>        normalization does not recover that limit at r=0. Its diagonal still carries e''(0)
+!>        divided by the square of the gradient cutoff. Recover that limit without changing the
+!>        scalar functional or nonzero-gradient fields. This is idempotent for a reused kernel.
+!>        Use the actual gradient norm, since Libxc can evaluate its norm derivatives at an
+!>        internal positive lower bound even when the original Cartesian gradient is zero.
+!> \param deriv_set Weighted, norm-normalized functional derivatives.
+!> \param norm Original norm of the corresponding total or spin gradient.
+!> \param label Derivative descriptor for that norm.
+!> \param cutoff Original zero-gradient normalization scale.
+! **************************************************************************************************
+   SUBROUTINE zero_gradient_second_limit(deriv_set, norm, label, cutoff)
+      TYPE(xc_derivative_set_type), INTENT(INOUT) :: deriv_set
+      REAL(dp), POINTER, INTENT(IN) :: norm(:, :, :)
+      INTEGER, INTENT(IN) :: label
+      REAL(dp), INTENT(IN) :: cutoff
+
+      TYPE(xc_derivative_type), POINTER :: first, second
+
+      IF (.NOT. ASSOCIATED(norm)) RETURN
+      first => xc_dset_get_derivative(deriv_set, [label])
+      second => xc_dset_get_derivative(deriv_set, [label, label])
+      IF (.NOT. ASSOCIATED(first) .OR. .NOT. ASSOCIATED(second)) RETURN
+      WHERE (norm == 0.0_dp)
+         first%deriv_data = gradient_norm_divisor(0.0_dp, cutoff)**2*second%deriv_data
+      END WHERE
+   END SUBROUTINE zero_gradient_second_limit
+
+! **************************************************************************************************
+!> \brief Normalize a positive gradient at its actual norm, retaining a finite divisor at zero.
+!>        Replacing a small positive norm by the cutoff changes the potential without changing
+!>        the scalar energy. The cutoff only sets the intermediate zero-norm scale, which cancels
+!>        from the finite rotational second-response limit.
+!> \param norm Original density-gradient norm.
+!> \param zero_scale Original gradient cutoff, used only at zero norm.
+!> \return Actual positive norm, or a finite zero-norm divisor.
+! **************************************************************************************************
+   ELEMENTAL FUNCTION gradient_norm_divisor(norm, zero_scale) RESULT(divisor)
+      REAL(dp), INTENT(IN) :: norm, zero_scale
+      REAL(dp) :: divisor
+
+      divisor = norm
+      IF (norm <= 0.0_dp) THEN
+         divisor = zero_scale
+         IF (zero_scale <= 0.0_dp) divisor = 1.0_dp
+      END IF
+   END FUNCTION gradient_norm_divisor
 
 ! **************************************************************************************************
 !> \brief Calculates the third functional derivative of the exchange-correlation functional, E_xc.
@@ -3452,7 +3614,8 @@ CONTAINS
 
 !$OMP             PARALLEL WORKSHARE DEFAULT(NONE) SHARED(dra1dra,gradient_cut,norm_drhoa,v_drhoa,deriv_data)
                      v_drhoa(1)%array(:, :, :) = v_drhoa(1)%array(:, :, :) + &
-                                                 deriv_data(:, :, :)*dra1dra(:, :, :)/MAX(gradient_cut, norm_drhoa(:, :, :))**2
+                                                 deriv_data(:, :, :)*dra1dra(:, :, :)/ &
+                                                 gradient_norm_divisor(norm_drhoa(:, :, :), gradient_cut)**2
 !$OMP             END PARALLEL WORKSHARE
                   END IF
                   !   Beta contribution
@@ -3466,7 +3629,8 @@ CONTAINS
 
 !$OMP             PARALLEL WORKSHARE DEFAULT(NONE) SHARED(drb1drb,gradient_cut,norm_drhob,v_drhob,deriv_data)
                      v_drhob(2)%array(:, :, :) = v_drhob(2)%array(:, :, :) - &
-                                                 deriv_data(:, :, :)*drb1drb(:, :, :)/MAX(gradient_cut, norm_drhob(:, :, :))**2
+                                                 deriv_data(:, :, :)*drb1drb(:, :, :)/ &
+                                                 gradient_norm_divisor(norm_drhob(:, :, :), gradient_cut)**2
 !$OMP             END PARALLEL WORKSHARE
                   END IF
                END IF ! If ALDA0
@@ -4130,19 +4294,20 @@ CONTAINS
                IF (ASSOCIATED(norm_drho)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,norm_drho,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(norm_drho(:, :, :), drho_cutoff)
+                                                  gradient_norm_divisor(norm_drho(:, :, :), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
                ELSE IF (ASSOCIATED(drho(1)%array)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,drho,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(SQRT(drho(1)%array(:, :, :)**2 + &
+                                                  gradient_norm_divisor(SQRT(drho(1)%array(:, :, :)**2 + &
                                                            drho(2)%array(:, :, :)**2 + &
                                                            drho(3)%array(:, :, :)**2), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
                ELSE IF (ASSOCIATED(drhoa(1)%array) .AND. ASSOCIATED(drhob(1)%array)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,drhoa,drhob,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(SQRT((drhoa(1)%array(:, :, :) + drhob(1)%array(:, :, :))**2 + &
+                                                  gradient_norm_divisor( &
+                                                  SQRT((drhoa(1)%array(:, :, :) + drhob(1)%array(:, :, :))**2 + &
                                                            (drhoa(2)%array(:, :, :) + drhob(2)%array(:, :, :))**2 + &
                                                            (drhoa(3)%array(:, :, :) + drhob(3)%array(:, :, :))**2), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
@@ -4153,12 +4318,12 @@ CONTAINS
                IF (ASSOCIATED(norm_drhoa)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,norm_drhoa,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(norm_drhoa(:, :, :), drho_cutoff)
+                                                  gradient_norm_divisor(norm_drhoa(:, :, :), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
                ELSE IF (ASSOCIATED(drhoa(1)%array)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,drhoa,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(SQRT(drhoa(1)%array(:, :, :)**2 + &
+                                                  gradient_norm_divisor(SQRT(drhoa(1)%array(:, :, :)**2 + &
                                                            drhoa(2)%array(:, :, :)**2 + &
                                                            drhoa(3)%array(:, :, :)**2), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
@@ -4169,12 +4334,12 @@ CONTAINS
                IF (ASSOCIATED(norm_drhob)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,norm_drhob,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(norm_drhob(:, :, :), drho_cutoff)
+                                                  gradient_norm_divisor(norm_drhob(:, :, :), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
                ELSE IF (ASSOCIATED(drhob(1)%array)) THEN
 !$OMP PARALLEL WORKSHARE DEFAULT(NONE) SHARED(deriv_att,drhob,drho_cutoff)
                   deriv_att%deriv_data(:, :, :) = deriv_att%deriv_data(:, :, :)/ &
-                                                  MAX(SQRT(drhob(1)%array(:, :, :)**2 + &
+                                                  gradient_norm_divisor(SQRT(drhob(1)%array(:, :, :)**2 + &
                                                            drhob(2)%array(:, :, :)**2 + &
                                                            drhob(3)%array(:, :, :)**2), drho_cutoff)
 !$OMP END PARALLEL WORKSHARE
@@ -4335,41 +4500,6 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE prepare_dr1dr_ab
-
-! **************************************************************************************************
-!> \brief multiplies f by MAX(|∇ρ|, gradient_cut)/|∇ρ|; necessary in XC functionals where it is divided by |∇ρ|: this is
-!>        numerically unstable for small |∇ρ|, therefore potential and kernel divide by MAX(|∇ρ|, gradient_cut). Only
-!>        the change of the gradient norm, δ|∇ρ| = ∇ρ·∇ρ¹/|∇ρ|, needs the true |∇ρ| in the kernel (see note)
-!> \param f on entry ∇ρ·∇ρ¹ on the grid (ρ¹: density change), on exit ∇ρ·∇ρ¹ MAX(|∇ρ|, gradient_cut)/|∇ρ|
-!> \param norm_drho |∇ρ| on the grid
-!> \param gradient_cut lower bound for |∇ρ| in the divisions of XC potential and kernel (GRADIENT_CUTOFF)
-!> \note  The gradient part of the SCF potential is -∇·w with w = (∂e/∂|∇ρ|)/MAX(|∇ρ|, gradient_cut) ∇ρ; the kernel is
-!>        the derivative of w along ρ¹. In it, all second derivatives of e with respect to |∇ρ| (∂²e/∂|∇ρ|²,
-!>        ∂²e/∂ρ∂|∇ρ|, ...) are multiplied by δ|∇ρ|, the derivative of |∇ρ| along ρ¹. The kernel code computes δ|∇ρ| as
-!>        f/MAX(|∇ρ|, gradient_cut) (divide_by_norm_drho); with f from this routine it is ∇ρ·∇ρ¹/|∇ρ|, as required.
-!>        f is changed only where 0 < |∇ρ| < gradient_cut. |∇ρ| can be zero, which would be a division by zero; this
-!>        case is therefore treated separately: there ∇ρ = 0, so f = ∇ρ·∇ρ¹ is already zero and is left unchanged.
-! **************************************************************************************************
-   SUBROUTINE multiply_by_max_norm_cut_over_norm(f, norm_drho, gradient_cut)
-      REAL(KIND=dp), DIMENSION(:, :, :), INTENT(INOUT)   :: f
-      REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: norm_drho
-      REAL(KIND=dp), INTENT(IN)                          :: gradient_cut
-
-      INTEGER                                            :: i, j, k
-
-!$OMP PARALLEL DO DEFAULT(NONE) PRIVATE(i,j,k) SHARED(f,norm_drho,gradient_cut) COLLAPSE(3)
-      DO k = 1, SIZE(f, 3)
-         DO j = 1, SIZE(f, 2)
-            DO i = 1, SIZE(f, 1)
-               IF (norm_drho(i, j, k) > 0.0_dp .AND. norm_drho(i, j, k) < gradient_cut) THEN
-                  f(i, j, k) = f(i, j, k)*gradient_cut/norm_drho(i, j, k)
-               END IF
-            END DO
-         END DO
-      END DO
-!$OMP END PARALLEL DO
-
-   END SUBROUTINE multiply_by_max_norm_cut_over_norm
 
 ! **************************************************************************************************
 !> \brief checks for gradients

@@ -15,10 +15,12 @@
 #include <c10/cuda/CUDAAllocatorConfig.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAStream.h>
+#include <c10/util/env.h>
 #endif
 #include <c10/core/DeviceGuard.h>
 #include <torch/csrc/api/include/torch/cuda.h>
 #include <torch/csrc/autograd/autograd.h>
+#include <torch/csrc/jit/passes/dead_code_elimination.h>
 #include <torch/csrc/jit/passes/freeze_module.h>
 #include <torch/csrc/jit/passes/inliner.h>
 #include <torch/csrc/jit/passes/subgraph_rewrite.h>
@@ -30,6 +32,11 @@
 #if defined(__OPENBLAS)
 #include <cblas.h>
 #endif
+
+#include "base/cp_assert.h"
+
+#include <algorithm>
+#include <cmath>
 
 #include <cfenv>
 #include <climits>
@@ -117,6 +124,30 @@ public:
 private:
   std::fenv_t env_;
   bool active_;
+};
+
+// Keep native density derivatives independent of CUDA execution-plan warmup.
+class TorchDifferentialGuard {
+public:
+  explicit TorchDifferentialGuard(bool active)
+      : active_(active), optimize_(torch::jit::getGraphExecutorOptimize()),
+        deterministic_(at::globalContext().deterministicAlgorithms()),
+        warn_only_(at::globalContext().deterministicAlgorithmsWarnOnly()) {
+    if (active_) {
+      torch::jit::setGraphExecutorOptimize(false);
+      at::globalContext().setDeterministicAlgorithms(true, false);
+    }
+  }
+  ~TorchDifferentialGuard() {
+    if (active_) {
+      at::globalContext().setDeterministicAlgorithms(deterministic_,
+                                                     warn_only_);
+      torch::jit::setGraphExecutorOptimize(optimize_);
+    }
+  }
+
+private:
+  bool active_, optimize_, deterministic_, warn_only_;
 };
 
 /*******************************************************************************
@@ -220,9 +251,13 @@ static bool pending_grad_copy(const torch_c_tensor_t *tensor) {
   return pending_grad_tensors.count(tensor) != 0;
 }
 
-static void enable_expandable_cuda_segments_if_unconfigured() {
+static void initialize_cuda_settings_if_unconfigured() {
 #if defined(__LIBTORCH_CUDA)
   static const bool initialized = []() {
+    const char *workspace = std::getenv("CUBLAS_WORKSPACE_CONFIG");
+    if (workspace == nullptr || workspace[0] == '\0') {
+      c10::utils::set_env("CUBLAS_WORKSPACE_CONFIG", ":4096:8");
+    }
     const char *legacy_config = std::getenv("PYTORCH_CUDA_ALLOC_CONF");
     const char *config = std::getenv("PYTORCH_ALLOC_CONF");
     if ((legacy_config == nullptr || legacy_config[0] == '\0') &&
@@ -302,7 +337,7 @@ static torch::Device get_device() {
   if (!use_cuda_if_available.load() || !cuda_device_available(device_count)) {
     return torch::kCPU;
   }
-  enable_expandable_cuda_segments_if_unconfigured();
+  initialize_cuda_settings_if_unconfigured();
   const int chosen_device = offload_get_chosen_device();
   const int device = (chosen_device >= 0) ? chosen_device : 0;
   torch_c_check(device < device_count,
@@ -542,6 +577,280 @@ static void promote_model_float32(torch::jit::Module &model) {
   }
   for (auto child : model.children()) {
     promote_model_float32(child);
+  }
+}
+
+// Follow unchanged feature samples through layouts, not through feature
+// transforms. The boolean mask permits the protocol's ragged padding without
+// accepting density masks.
+class TorchFeatureLayout {
+public:
+  TorchFeatureLayout(torch::jit::Value *dictionary, const std::string &feature)
+      : dictionary_(dictionary), feature_(feature) {}
+
+  bool raw(torch::jit::Value *value) {
+    const auto found = raw_.find(value);
+    if (found != raw_.end()) {
+      return found->second;
+    }
+    raw_[value] = false;
+    auto *node = value->node();
+    const std::string kind = node->kind().toQualString();
+    bool result = false;
+    if (kind == "aten::__getitem__" && node->input(0) == dictionary_) {
+      const auto key = torch::jit::toIValue(node->input(1));
+      result = key && key->isString() && key->toStringRef() == feature_;
+    } else if (is_layout(kind) && floating_cast(node)) {
+      result = raw(node->input(0));
+    } else if (kind == "aten::mul") {
+      result = (raw(node->input(0)) && mask(node->input(1))) ||
+               (raw(node->input(1)) && mask(node->input(0)));
+    }
+    raw_[value] = result;
+    return result;
+  }
+
+private:
+  static bool is_layout(const std::string &kind) {
+    static const std::unordered_set<std::string> kinds = {
+        "aten::view",         "aten::reshape", "aten::permute",
+        "aten::transpose",    "aten::numpy_T", "aten::t",
+        "aten::contiguous",   "aten::clone",   "aten::detach",
+        "aten::slice",        "aten::select",  "aten::index",
+        "aten::index_select", "aten::gather",  "aten::unsqueeze",
+        "aten::squeeze",      "aten::flatten", "aten::expand",
+        "aten::broadcast_to", "aten::to"};
+    return kinds.count(kind) != 0;
+  }
+
+  static bool floating_cast(torch::jit::Node *node) {
+    const auto *schema = node->maybeSchema();
+    if (schema == nullptr) {
+      return true;
+    }
+    const auto &arguments = schema->arguments();
+    for (size_t i = 0; i < arguments.size() && i < node->inputs().size(); ++i) {
+      if (arguments[i].name() == "dtype") {
+        const auto dtype = torch::jit::toIValue(node->input(i));
+        // Native features are double. Narrowing or integer conversion changes
+        // their values.
+        if (!dtype ||
+            (!dtype->isNone() &&
+             (!dtype->isInt() ||
+              dtype->toInt() != static_cast<int64_t>(torch::kFloat64)))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  static bool is_comparison(const std::string &kind) {
+    return kind == "aten::lt" || kind == "aten::le" || kind == "aten::gt" ||
+           kind == "aten::ge" || kind == "aten::eq" || kind == "aten::ne";
+  }
+
+  bool shape(torch::jit::Value *value) {
+    const auto found = shape_.find(value);
+    if (found != shape_.end()) {
+      return found->second;
+    }
+    shape_[value] = false;
+    auto *node = value->node();
+    const std::string kind = node->kind().toQualString();
+    bool result = kind == "prim::Constant" || kind == "aten::size";
+    if (kind == "aten::__getitem__" && node->input(0) == dictionary_) {
+      const auto key = torch::jit::toIValue(node->input(1));
+      result = key && key->isString() &&
+               (key->toStringRef() == "atomic_grid_sizes" ||
+                key->toStringRef() == "atomic_grid_size_bound_shape");
+    } else if (kind == "aten::__getitem__" &&
+               node->input(0)->type()->kind() == c10::TypeKind::ListType) {
+      result = shape(node->input(0)) && shape(node->input(1));
+    } else if (is_layout(kind) || is_comparison(kind) ||
+               kind == "prim::ListConstruct" || kind == "prim::NumToTensor" ||
+               kind == "aten::Int" || kind == "aten::ScalarImplicit" ||
+               kind == "aten::add" || kind == "aten::sub" ||
+               kind == "aten::mul" || kind == "aten::arange" ||
+               kind == "aten::cumsum") {
+      result = std::all_of(
+          node->inputs().begin(), node->inputs().end(),
+          [this](torch::jit::Value *input) { return shape(input); });
+    }
+    shape_[value] = result;
+    return result;
+  }
+
+  bool mask(torch::jit::Value *value) {
+    auto *node = value->node();
+    const std::string kind = node->kind().toQualString();
+    if (is_comparison(kind)) {
+      return shape(value);
+    }
+    return is_layout(kind) && mask(node->input(0));
+  }
+
+  torch::jit::Value *dictionary_;
+  std::string feature_;
+  std::unordered_map<torch::jit::Value *, bool> raw_, shape_;
+};
+
+class PhysicalGradientSquares {
+public:
+  PhysicalGradientSquares(std::shared_ptr<torch::jit::Graph> graph,
+                          torch::jit::Value *dictionary)
+      : graph_(std::move(graph)), gradient_(dictionary, "grad") {}
+
+  int normalize() {
+    std::vector<torch::jit::Node *> nodes;
+    collect(graph_->block(), nodes);
+    for (auto *node : nodes) {
+      auto replacement = absolute(node->input(0), node);
+      if (replacement.second) {
+        node->output()->replaceAllUsesWith(replacement.first);
+        node->destroy();
+      }
+    }
+    torch::jit::EliminateDeadCode(graph_);
+    graph_->lint();
+    return removed_;
+  }
+
+private:
+  static void collect(torch::jit::Block *block,
+                      std::vector<torch::jit::Node *> &nodes) {
+    for (auto *node : block->nodes()) {
+      if (node->kind() == torch::jit::aten::abs) {
+        nodes.push_back(node);
+      }
+      for (auto *nested : node->blocks()) {
+        collect(nested, nodes);
+      }
+    }
+  }
+
+  static bool real_dtype(torch::jit::Node *node) {
+    const auto *schema = node->maybeSchema();
+    if (schema == nullptr) {
+      return false;
+    }
+    const auto &arguments = schema->arguments();
+    for (size_t i = 0; i < arguments.size() && i < node->inputs().size(); ++i) {
+      if (arguments[i].name() != "dtype") {
+        continue;
+      }
+      const auto dtype = torch::jit::toIValue(node->input(i));
+      if (!dtype ||
+          (!dtype->isNone() &&
+           (!dtype->isInt() ||
+            dtype->toInt() != static_cast<int64_t>(torch::kFloat64)))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool layout(torch::jit::Node *node) {
+    static const std::unordered_set<std::string> kinds = {
+        "aten::transpose", "aten::permute", "aten::contiguous",
+        "aten::unsqueeze", "aten::squeeze", "aten::view",
+        "aten::reshape",   "aten::clone",   "aten::to"};
+    return kinds.count(node->kind().toQualString()) && real_dtype(node);
+  }
+
+  bool real_gradient(torch::jit::Value *value) {
+    if (gradient_.raw(value)) {
+      return true;
+    }
+    auto *node = value->node();
+    return (layout(node) || node->kind() == torch::jit::aten::sum) &&
+           real_dtype(node) && real_gradient(node->input(0));
+  }
+
+  bool nonnegative(torch::jit::Value *value) {
+    auto *node = value->node();
+    if (layout(node) || node->kind() == torch::jit::aten::sum) {
+      return real_dtype(node) && nonnegative(node->input(0));
+    }
+    if (node->kind() == torch::jit::aten::pow && node->inputs().size() == 2) {
+      const auto exponent = torch::jit::toIValue(node->input(1));
+      return exponent &&
+             ((exponent->isInt() && exponent->toInt() == 2) ||
+              (exponent->isDouble() && exponent->toDouble() == 2.0)) &&
+             real_gradient(node->input(0));
+    }
+    return false;
+  }
+
+  std::pair<torch::jit::Value *, bool> absolute(torch::jit::Value *value,
+                                                torch::jit::Node *before) {
+    if (nonnegative(value)) {
+      ++removed_;
+      return {value, true};
+    }
+    auto *node = value->node();
+    if (layout(node)) {
+      const auto child = absolute(node->input(0), before);
+      if (child.second) {
+        auto *clone = graph_->createClone(node, [&](torch::jit::Value *input) {
+          return input == node->input(0) ? child.first : input;
+        });
+        clone->insertBefore(before);
+        return {clone->output(), true};
+      }
+    } else if (node->kind() == torch::jit::aten::cat &&
+               node->input(0)->node()->kind() ==
+                   torch::jit::prim::ListConstruct) {
+      bool changed = false;
+      std::vector<torch::jit::Value *> values;
+      for (auto *input : node->input(0)->node()->inputs()) {
+        const auto child = absolute(input, before);
+        values.push_back(child.first);
+        changed |= child.second;
+      }
+      if (changed) {
+        auto *list = graph_->create(torch::jit::prim::ListConstruct, values);
+        list->output()->setType(node->input(0)->type());
+        list->insertBefore(before);
+        auto *clone = graph_->createClone(node, [&](torch::jit::Value *input) {
+          return input == node->input(0) ? list->output() : input;
+        });
+        clone->insertBefore(before);
+        return {clone->output(), true};
+      }
+    }
+    auto *node_abs = graph_->create(torch::jit::aten::abs, {value});
+    node_abs->output()->setType(value->type());
+    node_abs->insertBefore(before);
+    return {node_abs->output(), false};
+  }
+
+  std::shared_ptr<torch::jit::Graph> graph_;
+  TorchFeatureLayout gradient_;
+  int removed_ = 0;
+};
+
+static void feature_clamps(torch::jit::Block *block, TorchFeatureLayout &layout,
+                           std::vector<double> &values) {
+  for (auto *node : block->nodes()) {
+    const std::string kind = node->kind().toQualString();
+    if ((kind == "aten::clamp" || kind == "aten::clamp_min" ||
+         kind == "aten::clamp_max") &&
+        layout.raw(node->input(0))) {
+      for (size_t i = 1; i < node->inputs().size(); ++i) {
+        const auto value = torch::jit::toIValue(node->input(i));
+        if (value && (value->isDouble() || value->isInt())) {
+          const double bound =
+              value->isDouble() ? value->toDouble() : value->toInt();
+          if (std::isfinite(bound)) {
+            values.push_back(bound);
+          }
+        }
+      }
+    }
+    for (auto *nested : node->blocks()) {
+      feature_clamps(nested, layout, values);
+    }
   }
 }
 
@@ -1698,6 +2007,94 @@ void torch_c_tensor_hessian_vector(const torch_c_tensor_t *tensor,
   }
 }
 
+void torch_c_tensor_hessian_product3(
+    const torch_c_tensor_t *tensor, const torch_c_tensor_t *const fields[3],
+    const torch_c_tensor_t *const directions[3],
+    torch_c_tensor_t *response[3]) {
+  TORCH_C_TRY
+  TorchFloatingPointMaskGuard fpe_guard;
+  c10::OptionalDeviceGuard guard;
+  get_device_with_guard(guard);
+  TorchDifferentialGuard differential_guard(tensor->is_cuda());
+  TORCH_CHECK(tensor->numel() == 1);
+  std::vector<torch::Tensor> variables, tangents;
+  for (int i = 0; i < 3; ++i) {
+    TORCH_CHECK(fields[i] != nullptr && directions[i] != nullptr);
+    TORCH_CHECK(response[i] == nullptr && fields[i]->requires_grad());
+    TORCH_CHECK(fields[i]->sizes() == directions[i]->sizes());
+    variables.push_back(*fields[i]);
+    tangents.push_back(
+        directions[i]->to(fields[i]->device(), fields[i]->scalar_type()));
+  }
+  std::vector<torch::Tensor> products(3);
+  if (tensor->requires_grad()) {
+    const auto gradients =
+        torch::autograd::grad({*tensor}, variables, {}, true, true, true);
+    auto contraction = torch::zeros({}, tensor->options());
+    for (int i = 0; i < 3; ++i) {
+      if (gradients[i].defined() && gradients[i].requires_grad()) {
+        contraction = contraction + (gradients[i] * tangents[i]).sum();
+      }
+    }
+    if (contraction.requires_grad()) {
+      products = torch::autograd::grad({contraction}, variables, {}, true,
+                                       false, true);
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    const auto product =
+        products[i].defined() ? products[i] : torch::zeros_like(variables[i]);
+    response[i] =
+        new torch_c_tensor_t(product.detach().cpu().contiguous().clone());
+  }
+  TORCH_C_CATCH("torch_c_tensor_hessian_product3")
+}
+
+void torch_c_dict_clone_detached(const torch_c_dict_t *dict,
+                                 const char *exclude,
+                                 torch_c_dict_t **dict_out) {
+  TORCH_C_TRY
+  TORCH_CHECK(*dict_out == NULL);
+  auto *clone = new c10::Dict<std::string, torch::Tensor>();
+  const std::string excluded_key(exclude);
+  for (const auto &entry : *dict) {
+    if (entry.key() != excluded_key) {
+      clone->insert(entry.key(), entry.value().detach());
+    }
+  }
+  *dict_out = clone;
+  TORCH_C_CATCH("torch_c_dict_clone_detached")
+}
+int torch_c_model_feature_clamps(torch_c_model_t *model,
+                                 const char *method_name, const char *feature,
+                                 const int capacity, double values[]) {
+  TORCH_C_TRY
+  TORCH_CHECK(capacity >= 0);
+  const auto method = model->module.find_method(method_name);
+  if (!method) {
+    return 0;
+  }
+  const auto graph = method->graph()->copy();
+  torch::jit::Inline(*graph);
+  if (graph->inputs().size() != 2 ||
+      graph->inputs()[1]->type()->kind() != c10::TypeKind::DictType) {
+    return 0;
+  }
+  TorchFeatureLayout layout(graph->inputs()[1], feature);
+  std::vector<double> bounds;
+  feature_clamps(graph->block(), layout, bounds);
+  std::sort(bounds.begin(), bounds.end());
+  bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+  TORCH_CHECK(bounds.size() <= INT_MAX);
+  const int count = static_cast<int>(bounds.size());
+  if (capacity != 0) {
+    TORCH_CHECK(capacity >= count);
+    std::copy(bounds.begin(), bounds.end(), values);
+  }
+  return count;
+  TORCH_C_CATCH("torch_c_model_feature_clamps")
+}
+
 /*******************************************************************************
  * \brief Disables gradients for inference-only model parameters.
  ******************************************************************************/
@@ -1755,8 +2152,10 @@ void torch_c_model_forward_mol_tensor(torch_c_model_t *model,
                                       torch_c_tensor_t **output) {
   TORCH_C_TRY
 
+  TorchFloatingPointMaskGuard fpe_guard;
   c10::OptionalDeviceGuard guard;
   const auto device = get_device_with_guard(guard);
+  TorchDifferentialGuard differential_guard(device.is_cuda());
   // Avoid repeated TorchScript profiling of the frozen Skala model on CUDA.
   std::optional<torch::jit::GraphOptimizerEnabledGuard> graph_optimization;
   if (device.is_cuda()) {
@@ -2070,6 +2469,24 @@ void torch_c_model_freeze_preserving_method(torch_c_model_t *model,
   model->primary_method_name = method_name;
   model->has_primary_method = true;
   TORCH_C_CATCH("torch_c_model_freeze_preserving_method")
+}
+
+// Caller contract: the dictionary's physical Cartesian gradient is real FP64.
+// This does not change model parameters, signed rho/tau features or its values.
+int torch_c_model_normalize_gradient_squares(torch_c_model_t *model,
+                                             const char *method_name) {
+  const auto method = model->module.find_method(method_name);
+  if (!method) {
+    return 0;
+  }
+  const auto graph = method->graph();
+  torch::jit::Inline(*graph);
+  if (graph->inputs().size() != 2 ||
+      graph->inputs()[1]->type()->kind() != c10::TypeKind::DictType) {
+    return 0;
+  }
+  PhysicalGradientSquares normalization(graph, graph->inputs()[1]);
+  return normalization.normalize();
 }
 
 /*******************************************************************************

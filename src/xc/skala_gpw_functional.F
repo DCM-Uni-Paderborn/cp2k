@@ -32,6 +32,12 @@ MODULE skala_gpw_functional
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r3d_rs_type
    USE qs_grid_atom,                    ONLY: grid_atom_type
+   USE skala_density_constraints,       ONLY: &
+        skala_atom_domain, skala_background_domain, skala_density_constraints_count, &
+        skala_density_constraints_get, skala_density_constraints_matches, &
+        skala_density_constraints_type, skala_density_descriptor, skala_density_jumps_active, &
+        skala_density_jumps_put, skala_density_samples_active, skala_density_samples_only, &
+        skala_density_samples_put, skala_fft_domain, skala_kinetic_descriptor
    USE skala_env_types,                 ONLY: route_exchange_plan_type,&
                                               skala_env_live_count
    USE skala_feature_keys,              ONLY: &
@@ -51,8 +57,11 @@ MODULE skala_gpw_functional
    USE skala_model_selection,           ONLY: &
         describe_skala_backend, get_gauxc_section, get_skala_native_section, &
         require_skala_model_key, resolve_skala_execution_target, resolve_skala_model_path, &
-        skala_backend_descriptor_type, skala_backend_none, xc_section_uses_skala_model
-   USE skala_torch_api,                 ONLY: skala_torch_model_get_exc,&
+        skala_backend_descriptor_type, skala_backend_none, xc_section_uses_native_skala_grid, &
+        xc_section_uses_skala_model
+   USE skala_torch_api,                 ONLY: skala_torch_model_density_floors,&
+                                              skala_torch_model_descriptor_limits,&
+                                              skala_torch_model_get_exc,&
                                               skala_torch_model_get_exc_device,&
                                               skala_torch_model_get_exc_segments,&
                                               skala_torch_model_load,&
@@ -65,17 +74,14 @@ MODULE skala_gpw_functional
         torch_tensor_accumulate, torch_tensor_backward_scalar, torch_tensor_clone, &
         torch_tensor_data_ptr, torch_tensor_from_array, torch_tensor_grad, &
         torch_tensor_grad_batch, torch_tensor_grad_batch3, torch_tensor_grad_batch3_deferred, &
-        torch_tensor_grad_batch_deferred, torch_tensor_hessian_vector, torch_tensor_item_double, &
-        torch_tensor_narrow, torch_tensor_release, torch_tensor_set_requires_grad, &
-        torch_tensor_to_device_leaf, torch_tensor_type, torch_use_cuda
-   USE xc_input_constants,              ONLY: skala_gapw_atom_composite_grid,&
-                                              skala_gapw_common_grid,&
-                                              skala_gapw_cp2k_default,&
-                                              skala_gapw_direct_valence,&
-                                              skala_gapw_paw_one_center,&
-                                              skala_gapw_paw_one_center_split,&
-                                              skala_gpw_atom_partition_hard,&
-                                              skala_gpw_atom_partition_smooth
+        torch_tensor_grad_batch_deferred, torch_tensor_hessian_product3, &
+        torch_tensor_hessian_vector, torch_tensor_item_double, torch_tensor_narrow, &
+        torch_tensor_release, torch_tensor_set_requires_grad, torch_tensor_to_device_leaf, &
+        torch_tensor_type, torch_use_cuda
+   USE xc_input_constants,              ONLY: &
+        skala_gapw_atom_composite_grid, skala_gapw_common_grid, skala_gapw_cp2k_default, &
+        skala_gapw_direct_valence, skala_gapw_paw_one_center, skala_gapw_paw_one_center_split, &
+        skala_gpw_atom_partition_hard, skala_gpw_atom_partition_smooth, xc_rho_no_smooth
    USE xc_rho_cflags_types,             ONLY: xc_rho_cflags_type
    USE xc_rho_set_types,                ONLY: xc_rho_set_create,&
                                               xc_rho_set_get,&
@@ -83,6 +89,7 @@ MODULE skala_gpw_functional
                                               xc_rho_set_type,&
                                               xc_rho_set_update
    USE xc_util,                         ONLY: xc_pw_divergence,&
+                                              xc_pw_smooth,&
                                               xc_requires_tmp_g
 #include "../base/base_uses.f90"
 
@@ -101,6 +108,7 @@ MODULE skala_gpw_functional
                                            skala_gapw_density_partition_hard_only = 2, &
                                            skala_gapw_density_partition_soft_only = 3, &
                                            skala_gapw_density_partition_none = 4
+   PUBLIC :: native_skala_spin_floors, xc_section_uses_native_skala_evaluator
    PUBLIC :: build_vxc_from_feature_grads, ensure_native_skala_grid_scope, &
              skala_gapw_atom_composite_energy, skala_gapw_atom_vxc_of_r_pair, &
              native_skala_gapw_atom_composite_requested, &
@@ -388,10 +396,16 @@ CONTAINS
 !> \param just_energy ...
 !> \param atom_force ...
 !> \param skala_state ...
+!> \param density_constraints ...
+!> \param rho_direction ...
+!> \param tau_direction ...
+!> \param vxc_rho_response ...
+!> \param vxc_tau_response ...
 ! **************************************************************************************************
    SUBROUTINE skala_gpw_eval(vxc_rho, vxc_tau, exc, rho_r, rho_g, tau, xc_section, &
                              weights, pw_pool, particle_set, cell, compute_virial, virial_xc, &
-                             just_energy, atom_force, skala_state)
+                             just_energy, atom_force, skala_state, density_constraints, &
+                             rho_direction, tau_direction, vxc_rho_response, vxc_tau_response)
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: vxc_rho, vxc_tau
       REAL(KIND=dp), INTENT(OUT)                         :: exc
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
@@ -408,6 +422,11 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), INTENT(OUT), &
          OPTIONAL                                        :: atom_force
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      TYPE(skala_density_constraints_type), OPTIONAL, &
+         POINTER                                         :: density_constraints
+      TYPE(pw_r3d_rs_type), OPTIONAL, POINTER            :: rho_direction(:), tau_direction(:), &
+                                                            vxc_rho_response(:), &
+                                                            vxc_tau_response(:)
 
       INTEGER :: i, ipt, ispin, iw, j, k, native_grid_atom_chunk_max_rows, &
          native_grid_atom_partition, native_grid_atom_subchunks, nspins, phase_handle, &
@@ -417,7 +436,7 @@ CONTAINS
       INTEGER, DIMENSION(2, 3)                           :: bo
       LOGICAL :: has_atom_chunk_work, lsd, my_just_energy, native_grid_atom_chunks, &
          native_grid_diagnostics, needs_atom_force, use_atom_subchunks, use_chunk_static_grad, &
-         use_full_static_grad
+         use_density_constraints, use_full_static_grad
       REAL(KIND=dp)                                      :: density_contraction, tau_contraction
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:), TARGET   :: atomic_grid_weight_grad_g, &
                                                             grid_weight_grad_g
@@ -494,6 +513,22 @@ CONTAINS
       CALL xc_rho_set_update(rho_set, rho_r, rho_g, tau, needs, &
                              xc_deriv_method_id, xc_rho_smooth_id, pw_pool)
 
+      use_density_constraints = .FALSE.
+      IF (PRESENT(density_constraints)) THEN
+         IF (ASSOCIATED(density_constraints)) THEN
+            CALL record_fft_descriptors(density_constraints, rho_set, rho_r)
+            IF (skala_density_samples_only(density_constraints)) THEN
+               CPASSERT(my_just_energy)
+               CPASSERT(.NOT. compute_virial)
+               CPASSERT(.NOT. needs_atom_force)
+               exc = 0.0_dp
+               CALL xc_rho_set_release(rho_set, pw_pool=pw_pool)
+               RETURN
+            END IF
+            use_density_constraints = density_constraints_match_geometry(density_constraints, rho_r, particle_set, cell)
+            IF (use_density_constraints) native_grid_atom_chunks = .FALSE.
+         END IF
+      END IF
       CALL section_vals_val_get(native_section, "DIAGNOSTICS", l_val=native_grid_diagnostics)
       features => skala_state%features
       CALL skala_gpw_feature_build(features, rho_set, rho_r, particle_set, cell, &
@@ -564,6 +599,10 @@ CONTAINS
                CALL fetch_local_feature_grads(features, density_grad, grad_grad, kin_grad)
             END IF
             CALL timestop(phase_handle)
+         END IF
+         IF (use_density_constraints) THEN
+            CALL apply_descriptor_constraints(density_constraints, features, rho_r, density_grad, kin_grad, &
+                                              selected_cuda_device < 0, skala_state)
          END IF
          IF (use_chunk_static_grad) THEN
             CALL timeset("skala_gpw_coord_grad_fetch", phase_handle)
@@ -743,7 +782,7 @@ CONTAINS
          END IF
          CALL build_vxc_from_feature_grads(vxc_rho, vxc_tau, rho_r, pw_pool, &
                                            density_grad, grad_grad, kin_grad, &
-                                           xc_deriv_method_id)
+                                           xc_deriv_method_id, xc_smooth_id=xc_rho_smooth_id)
          CALL timestop(phase_handle)
 
          CALL timeset("skala_gpw_grad_release", phase_handle)
@@ -762,6 +801,13 @@ CONTAINS
       CALL timeset("skala_gpw_cleanup", phase_handle)
       IF (.NOT. use_atom_subchunks .AND. has_atom_chunk_work) CALL torch_tensor_release(exc_tensor)
       CALL skala_gpw_feature_release(features, keep_host_arrays=.TRUE.)
+      IF (PRESENT(rho_direction)) THEN
+         CPASSERT(PRESENT(tau_direction))
+         CPASSERT(PRESENT(vxc_rho_response))
+         CPASSERT(PRESENT(vxc_tau_response))
+         CALL skala_gpw_fxc(rho_set, rho_direction, tau_direction, xc_section, weights, pw_pool, &
+                            particle_set, cell, vxc_rho_response, vxc_tau_response, skala_state)
+      END IF
       CALL xc_rho_set_release(rho_set, pw_pool=pw_pool)
       CALL timestop(phase_handle)
 
@@ -1412,6 +1458,15 @@ CONTAINS
 !> \param atom_coord_grad_out ...
 !> \param static_geometry_valid ...
 !> \param skala_state ...
+!> \param density_constraints ...
+!> \param constraint_domain ...
+!> \param atomic_ids ...
+!> \param density_direction ...
+!> \param grad_direction ...
+!> \param kin_direction ...
+!> \param density_response_out ...
+!> \param grad_response_out ...
+!> \param kin_response_out ...
 ! **************************************************************************************************
    SUBROUTINE skala_gapw_atom_composite_energy(xc_section, group, density, grad, kin, &
                                                grid_coords, grid_weights, atomic_grid_weights, &
@@ -1419,7 +1474,10 @@ CONTAINS
                                                density_grad_out, grad_grad_out, kin_grad_out, &
                                                grid_coord_grad_out, grid_weight_grad_out, &
                                                atomic_grid_weight_grad_out, atom_coord_grad_out, &
-                                               static_geometry_valid, skala_state)
+                                               static_geometry_valid, skala_state, &
+                                               density_constraints, constraint_domain, atomic_ids, &
+                                               density_direction, grad_direction, kin_direction, &
+                                               density_response_out, grad_response_out, kin_response_out)
       TYPE(section_vals_type), POINTER                   :: xc_section
       CLASS(mp_comm_type), INTENT(IN)                    :: group
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
@@ -1448,16 +1506,37 @@ CONTAINS
          INTENT(OUT), OPTIONAL                           :: atom_coord_grad_out
       LOGICAL, INTENT(IN), OPTIONAL                      :: static_geometry_valid
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      TYPE(skala_density_constraints_type), OPTIONAL, &
+         POINTER                                         :: density_constraints
+      INTEGER, INTENT(IN), OPTIONAL                      :: constraint_domain, atomic_ids(:)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: density_direction(:, :), &
+                                                            grad_direction(:, :, :), &
+                                                            kin_direction(:, :)
+      REAL(dp), ALLOCATABLE, INTENT(OUT), OPTIONAL       :: density_response_out(:, :), &
+                                                            grad_response_out(:, :, :), &
+                                                            kin_response_out(:, :)
 
       CHARACTER(LEN=default_path_length)                 :: model_path
-      INTEGER :: atom_begin, atom_count, chunk_max_rows, chunk_row_count, chunk_row_start, ichunk, &
-         local_natom, local_nrow, max_grid_size, nchunks, phase_handle, selected_cuda_device
+      INTEGER :: atom_begin, atom_count, chunk_max_rows, chunk_row_count, chunk_row_start, &
+         component, constraint, first_spin, ichunk, last_spin, local_natom, local_nrow, &
+         max_grid_size, nchunks, phase_handle, selected_cuda_device
       INTEGER(KIND=int_8)                                :: upload_offset, upload_total
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:, :)  :: atomic_grid_size_bound_shape
+      INTEGER, ALLOCATABLE                               :: selected_descriptors(:), &
+                                                            selected_rows(:), selected_spins(:)
       INTEGER, DIMENSION(:), POINTER                     :: chunk_atom_begin, chunk_atom_count, &
                                                             chunk_row_begin, chunk_row_counts
-      LOGICAL :: active_rank, native_grid_atom_chunks, native_grid_use_cuda, &
-         need_coordinate_derivatives, need_derivatives, upload_static
+      LOGICAL :: active_rank, capture_jumps, native_grid_atom_chunks, native_grid_use_cuda, &
+         need_coordinate_derivatives, need_derivatives, need_response, upload_static, &
+         use_constraints
+      LOGICAL, ALLOCATABLE                               :: selected_applied(:)
+      REAL(dp), ALLOCATABLE :: density_direction_buffer(:, :), grad_direction_buffer(:, :, :), &
+         jump_values(:), kin_direction_buffer(:, :), selected_jumps(:, :), selected_limits(:, :), &
+         selected_targets(:), selected_weights(:)
+      REAL(dp), POINTER                                  :: density_response(:, :), &
+                                                            grad_response(:, :, :), &
+                                                            kin_response(:, :)
+      REAL(KIND=dp)                                      :: probes(2), tolerances(2)
       REAL(KIND=dp), DIMENSION(:), POINTER               :: atomic_grid_weight_grad, grid_weight_grad
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: atom_coord_grad, density_grad, &
                                                             grid_coord_grad, kin_grad
@@ -1466,7 +1545,8 @@ CONTAINS
       TYPE(torch_tensor_type) :: atomic_coords_chunk_t, atomic_grid_size_bound_shape_t, &
          atomic_grid_sizes_chunk_t, atomic_grid_sizes_t, atomic_grid_weights_chunk_t, &
          density_chunk_t, density_grad_t, exc_tensor, exc_total_t, grad_chunk_t, grad_grad_t, &
-         grid_coords_chunk_t, grid_weights_chunk_t, kin_chunk_t, kin_grad_t
+         grid_coords_chunk_t, grid_weights_chunk_t, kin_chunk_t, kin_grad_t, &
+         response_directions(3), response_fields(3), response_tensors(3)
       TYPE(torch_tensor_type), DIMENSION(4)              :: grad_batch_t
       TYPE(torch_tensor_type), POINTER                   :: atomic_coords_t, atomic_grid_weights_t, &
                                                             density_t, grad_t, grid_coords_t, &
@@ -1489,6 +1569,23 @@ CONTAINS
       need_derivatives = PRESENT(density_grad_out)
       CPASSERT(PRESENT(grad_grad_out) .EQV. need_derivatives)
       CPASSERT(PRESENT(kin_grad_out) .EQV. need_derivatives)
+      need_response = PRESENT(density_response_out)
+      CPASSERT(PRESENT(grad_response_out) .EQV. need_response)
+      CPASSERT(PRESENT(kin_response_out) .EQV. need_response)
+      CPASSERT(PRESENT(density_direction) .EQV. need_response)
+      CPASSERT(PRESENT(grad_direction) .EQV. need_response)
+      CPASSERT(PRESENT(kin_direction) .EQV. need_response)
+      IF (need_response) THEN
+         CPASSERT(need_derivatives)
+         CPASSERT(ALL(SHAPE(density_direction) == SHAPE(density)))
+         CPASSERT(ALL(SHAPE(grad_direction) == SHAPE(grad)))
+         CPASSERT(ALL(SHAPE(kin_direction) == SHAPE(kin)))
+         ALLOCATE (density_response_out(SIZE(density, 1), 2), &
+                   grad_response_out(SIZE(density, 1), 3, 2), kin_response_out(SIZE(density, 1), 2))
+         density_response_out = 0.0_dp
+         grad_response_out = 0.0_dp
+         kin_response_out = 0.0_dp
+      END IF
       need_coordinate_derivatives = PRESENT(grid_coord_grad_out)
       CPASSERT(PRESENT(grid_weight_grad_out) .EQV. need_coordinate_derivatives)
       CPASSERT(PRESENT(atomic_grid_weight_grad_out) .EQV. need_coordinate_derivatives)
@@ -1499,6 +1596,30 @@ CONTAINS
       local_natom = SIZE(atomic_grid_sizes)
       active_rank = local_natom > 0
       CPASSERT(active_rank .EQV. (local_nrow > 0))
+      use_constraints = .FALSE.
+      capture_jumps = .FALSE.
+      IF (PRESENT(density_constraints) .AND. need_derivatives) THEN
+         IF (ASSOCIATED(density_constraints)) THEN
+            CPASSERT(PRESENT(constraint_domain) .AND. PRESENT(atomic_ids))
+            use_constraints = skala_density_constraints_count(density_constraints, constraint_domain) > 0
+            IF (use_constraints) THEN
+               CALL prepare_atom_constraints(density_constraints, constraint_domain, atomic_ids, &
+                                             atomic_grid_sizes, group, selected_rows, selected_spins, &
+                                             selected_descriptors, selected_weights, selected_targets, probes, tolerances)
+               ALLOCATE (selected_limits(SIZE(selected_rows), 2), selected_applied(SIZE(selected_rows)))
+               selected_limits = 0.0_dp
+               selected_applied = .FALSE.
+               capture_jumps = skala_density_jumps_active(density_constraints) .AND. &
+                               (constraint_domain == skala_atom_domain .OR. &
+                                constraint_domain == skala_background_domain)
+               IF (capture_jumps) THEN
+                  ALLOCATE (selected_jumps(SIZE(selected_rows), 2), jump_values(SIZE(selected_rows)))
+                  selected_jumps = 0.0_dp
+                  jump_values = 0.0_dp
+               END IF
+            END IF
+         END IF
+      END IF
 
       CALL get_skala_model_path(xc_section, model_path, skala_state=skala_state)
       native_grid_use_cuda = skala_execution_use_cuda(xc_section, skala_state=skala_state)
@@ -1512,7 +1633,8 @@ CONTAINS
       exc = 0.0_dp
       IF (active_rank) THEN
          CALL timeset("skala_atom_tensor_setup", phase_handle)
-         CALL ensure_model_loaded(model_path, selected_cuda_device, xc_section, skala_state=skala_state)
+         CALL ensure_model_loaded(model_path, selected_cuda_device, xc_section, higher_derivatives=need_response, &
+                                  skala_state=skala_state)
          CALL ensure_atom_chunk_layout(atomic_grid_sizes, chunk_max_rows, skala_state=skala_state)
          chunk_atom_begin => skala_state%chunk_layout%atom_begin
          chunk_atom_count => skala_state%chunk_layout%atom_count
@@ -1651,10 +1773,53 @@ CONTAINS
                                                   exc_tensor)
             CALL torch_tensor_accumulate(exc_total_t, exc_tensor)
             CALL timestop(phase_handle)
+            IF (need_response) THEN
+               ! The three primitive fields enter the same nonlocal energy graph.
+               ! Differentiate them jointly before the ordinary backward releases it.
+               ! Keep contiguous buffers alive while Torch borrows their storage.
+               ALLOCATE (density_direction_buffer, &
+                         SOURCE=density_direction(chunk_row_start:chunk_row_start + chunk_row_count - 1, :))
+               ALLOCATE (grad_direction_buffer, &
+                         SOURCE=grad_direction(chunk_row_start:chunk_row_start + chunk_row_count - 1, :, :))
+               ALLOCATE (kin_direction_buffer, &
+                         SOURCE=kin_direction(chunk_row_start:chunk_row_start + chunk_row_count - 1, :))
+               CALL torch_tensor_from_array(response_directions(1), density_direction_buffer)
+               CALL torch_tensor_from_array(response_directions(2), grad_direction_buffer)
+               CALL torch_tensor_from_array(response_directions(3), kin_direction_buffer)
+               response_fields = [density_chunk_t, grad_chunk_t, kin_chunk_t]
+               CALL torch_tensor_hessian_product3(exc_tensor, response_fields, response_directions, response_tensors)
+               NULLIFY (density_response, grad_response, kin_response)
+               CALL torch_tensor_data_ptr(response_tensors(1), density_response)
+               CALL torch_tensor_data_ptr(response_tensors(2), grad_response)
+               CALL torch_tensor_data_ptr(response_tensors(3), kin_response)
+               density_response_out(chunk_row_start:chunk_row_start + chunk_row_count - 1, :) = density_response
+               grad_response_out(chunk_row_start:chunk_row_start + chunk_row_count - 1, :, :) = grad_response
+               kin_response_out(chunk_row_start:chunk_row_start + chunk_row_count - 1, :) = kin_response
+               DO component = 1, 3
+                  CALL torch_tensor_release(response_tensors(component))
+                  CALL torch_tensor_release(response_directions(component))
+               END DO
+               DEALLOCATE (density_direction_buffer, grad_direction_buffer, kin_direction_buffer)
+            END IF
             IF (need_derivatives) THEN
                CALL timeset("skala_atom_torch_backward", phase_handle)
                CALL torch_tensor_backward_scalar(exc_tensor)
                CALL timestop(phase_handle)
+            END IF
+            IF (use_constraints) THEN
+               IF (capture_jumps) THEN
+               CALL atom_descriptor_limits(skala_state, inputs, density(chunk_row_start:chunk_row_start + chunk_row_count - 1, :), &
+                                              kin(chunk_row_start:chunk_row_start + chunk_row_count - 1, :), &
+                                              chunk_row_start, selected_rows, selected_spins, selected_descriptors, &
+                                              selected_weights, selected_targets, probes, tolerances, &
+                                              selected_limits, selected_applied, selected_jumps)
+               ELSE
+               CALL atom_descriptor_limits(skala_state, inputs, density(chunk_row_start:chunk_row_start + chunk_row_count - 1, :), &
+                                              kin(chunk_row_start:chunk_row_start + chunk_row_count - 1, :), &
+                                              chunk_row_start, selected_rows, selected_spins, selected_descriptors, &
+                                              selected_weights, selected_targets, probes, tolerances, &
+                                              selected_limits, selected_applied)
+               END IF
             END IF
 
             CALL torch_tensor_release(exc_tensor)
@@ -1731,6 +1896,30 @@ CONTAINS
             CALL torch_tensor_release(density_grad_t)
             CALL torch_tensor_release(grad_grad_t)
             CALL torch_tensor_release(kin_grad_t)
+         END IF
+         IF (use_constraints) THEN
+            DO constraint = 1, SIZE(selected_rows)
+               IF (.NOT. selected_applied(constraint)) CYCLE
+               first_spin = MAX(1, selected_spins(constraint))
+               last_spin = selected_spins(constraint)
+               IF (last_spin == 0) last_spin = 2
+               IF (capture_jumps) THEN
+                  jump_values(constraint) = SUM(selected_jumps(constraint, first_spin:last_spin))
+               END IF
+               IF (selected_descriptors(constraint) == skala_density_descriptor) THEN
+                  density_grad_out(selected_rows(constraint), first_spin:last_spin) = &
+                     selected_limits(constraint, first_spin:last_spin)
+               ELSE
+                  kin_grad_out(selected_rows(constraint), first_spin:last_spin) = &
+                     selected_limits(constraint, first_spin:last_spin)
+               END IF
+            END DO
+            IF (capture_jumps) THEN
+               ! Torch covectors already contain the quadrature weights. The interpolated
+               ! background is subtracted from the full GAPW energy and operator.
+               IF (constraint_domain == skala_background_domain) jump_values = -jump_values
+               CALL skala_density_jumps_put(density_constraints, constraint_domain, jump_values, selected_applied)
+            END IF
          END IF
       END IF
 
@@ -3146,7 +3335,8 @@ CONTAINS
                                            density_grad, grad_grad, kin_grad)
       CALL build_vxc_from_feature_grads(fxc_rho, fxc_tau, rho1_r, pw_pool, &
                                         density_grad, grad_grad, kin_grad, &
-                                        section_get_ival(xc_section, "XC_GRID%XC_DERIV"))
+                                        section_get_ival(xc_section, "XC_GRID%XC_DERIV"), &
+                                        xc_smooth_id=section_get_ival(xc_section, "XC_GRID%XC_SMOOTH_RHO"))
 
       IF (reference%chunk_feature_count > 0) THEN
          DEALLOCATE (sub_atom_begin, sub_atom_count, sub_row_begin, sub_row_count)
@@ -3858,20 +4048,24 @@ CONTAINS
 !> \param grad_grad ...
 !> \param kin_grad ...
 !> \param xc_deriv_method_id ...
+!> \param global_grid_layout Use full-grid indices instead of local FFT storage.
+!> \param xc_smooth_id Density filter used in the forward feature map.
 ! **************************************************************************************************
    SUBROUTINE build_vxc_from_feature_grads(vxc_rho, vxc_tau, rho_r, pw_pool, &
                                            density_grad, grad_grad, kin_grad, &
-                                           xc_deriv_method_id)
+                                           xc_deriv_method_id, global_grid_layout, xc_smooth_id)
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: vxc_rho, vxc_tau, rho_r
       TYPE(pw_pool_type), POINTER                        :: pw_pool
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: density_grad
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: grad_grad
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: kin_grad
       INTEGER, INTENT(IN)                                :: xc_deriv_method_id
+      LOGICAL, INTENT(IN), OPTIONAL                      :: global_grid_layout
+      INTEGER, INTENT(IN), OPTIONAL                      :: xc_smooth_id
 
-      INTEGER                                            :: i, ipt, ispin, j, k, nspins
+      INTEGER                                            :: i, ipt, ispin, j, k, nspins, smooth_id
       INTEGER, DIMENSION(2, 3)                           :: bo
-      LOGICAL                                            :: valid_spin_shape
+      LOGICAL                                            :: my_global_grid_layout, valid_spin_shape
       REAL(KIND=dp)                                      :: dvol_inv
       TYPE(pw_c1d_gs_type)                               :: tmp_g, vxc_g
       TYPE(pw_r3d_rs_type), DIMENSION(3)                 :: grad_pw
@@ -3879,6 +4073,13 @@ CONTAINS
       nspins = SIZE(rho_r)
       bo = rho_r(1)%pw_grid%bounds_local
       dvol_inv = 1.0_dp/rho_r(1)%pw_grid%dvol
+      smooth_id = xc_rho_no_smooth
+      IF (PRESENT(xc_smooth_id)) smooth_id = xc_smooth_id
+      my_global_grid_layout = .FALSE.
+      IF (PRESENT(global_grid_layout)) my_global_grid_layout = global_grid_layout
+      IF (my_global_grid_layout) THEN
+         CPASSERT(SIZE(density_grad, 1) == PRODUCT(rho_r(1)%pw_grid%npts))
+      END IF
       CPASSERT(SIZE(kin_grad, 2) == SIZE(density_grad, 2))
       CPASSERT(SIZE(grad_grad, 3) == SIZE(density_grad, 2))
       CPASSERT(SIZE(grad_grad, 2) == 3)
@@ -3909,7 +4110,15 @@ CONTAINS
          DO k = bo(1, 3), bo(2, 3)
             DO j = bo(1, 2), bo(2, 2)
                DO i = bo(1, 1), bo(2, 1)
-                  ipt = ipt + 1
+                  IF (my_global_grid_layout) THEN
+                     ipt = 1 + i - rho_r(1)%pw_grid%bounds(1, 1) + &
+                           rho_r(1)%pw_grid%npts(1)*( &
+                           j - rho_r(1)%pw_grid%bounds(1, 2) + &
+                           rho_r(1)%pw_grid%npts(2)*( &
+                           k - rho_r(1)%pw_grid%bounds(1, 3)))
+                  ELSE
+                     ipt = ipt + 1
+                  END IF
                   IF (nspins == 1) THEN
                      IF (SIZE(density_grad, 2) == 1) THEN
                         vxc_rho(1)%array(i, j, k) = 0.5_dp*dvol_inv*density_grad(ipt, 1)
@@ -3944,6 +4153,11 @@ CONTAINS
             CALL pw_scale(grad_pw(i), -1.0_dp)
          END DO
          CALL xc_pw_divergence(xc_deriv_method_id, grad_pw, tmp_g, vxc_g, vxc_rho(ispin))
+         IF (smooth_id /= xc_rho_no_smooth) THEN
+            ! The native density filter is symmetric. Reuse the now idle gradient buffer.
+            CALL xc_pw_smooth(vxc_rho(ispin), grad_pw(1), smooth_id)
+            vxc_rho(ispin)%array(:, :, :) = grad_pw(1)%array
+         END IF
 
          DO i = 1, 3
             CALL pw_pool%give_back_pw(grad_pw(i))
@@ -4329,5 +4543,459 @@ CONTAINS
       st%execution_target = skala_execution_target_type()
       CALL skala_gpw_features_release_cache(st)
    END SUBROUTINE skala_gpw_release_caches
+
+! **************************************************************************************************
+!> \brief Return true when SKALA must be evaluated by the CP2K-native grid machinery.
+!> \param xc_section ...
+!> \return ...
+! **************************************************************************************************
+   FUNCTION xc_section_uses_native_skala_evaluator(xc_section) RESULT(uses_native_evaluator)
+      TYPE(section_vals_type), INTENT(IN), POINTER       :: xc_section
+      LOGICAL                                            :: uses_native_evaluator
+
+      uses_native_evaluator = xc_section_uses_native_skala_grid(xc_section)
+
+   END FUNCTION xc_section_uses_native_skala_evaluator
+
+! **************************************************************************************************
+!> \brief Share the current model's spin-density clamp bounds, including ranks with no atom rows.
+!> \param xc_section Current functional settings. A native evaluation must already have loaded the model.
+!> \param group Communicator of the native density samples.
+!> \param skala_state Per-environment model and descriptor cache.
+!> \return Physical density bounds. Empty for functionals using another evaluator.
+! **************************************************************************************************
+   FUNCTION native_skala_spin_floors(xc_section, group, skala_state) RESULT(floors)
+      TYPE(section_vals_type), INTENT(IN), POINTER       :: xc_section
+      TYPE(mp_comm_type), INTENT(IN)                     :: group
+      TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      REAL(dp), ALLOCATABLE                              :: floors(:)
+
+      CHARACTER(LEN=default_path_length)                 :: model_path
+      INTEGER                                            :: count, owner
+      LOGICAL                                            :: fp64
+      REAL(dp), ALLOCATABLE                              :: local_floors(:)
+      TYPE(section_vals_type), POINTER                   :: gauxc_section
+
+      IF (.NOT. xc_section_uses_native_skala_evaluator(xc_section)) THEN
+         ALLOCATE (floors(0))
+         RETURN
+      END IF
+      CALL get_skala_model_path(xc_section, model_path, skala_state)
+      gauxc_section => get_skala_native_section(xc_section)
+      fp64 = .TRUE.
+      IF (ASSOCIATED(gauxc_section)) CALL section_vals_val_get(gauxc_section, "MODEL_FP64", l_val=fp64)
+      owner = HUGE(owner)
+      IF (skala_state%model_loaded) THEN
+         IF (TRIM(skala_state%model_path) == TRIM(model_path) .AND. (skala_state%model_fp64 .EQV. fp64)) THEN
+            owner = group%mepos
+         END IF
+      END IF
+      CALL group%min(owner)
+      CPASSERT(owner < group%num_pe)
+      count = 0
+      IF (group%mepos == owner) THEN
+         ALLOCATE (local_floors, SOURCE=skala_torch_model_density_floors(skala_state%model))
+         count = SIZE(local_floors)
+      END IF
+      CALL group%max(count)
+      ALLOCATE (floors(count), SOURCE=0.0_dp)
+      IF (group%mepos == owner) floors(:) = local_floors
+      IF (count > 0) CALL group%sum(floors)
+   END FUNCTION native_skala_spin_floors
+
+! **************************************************************************************************
+!> \brief Record the same local spin inputs packed by skala_gpw_feature_build.
+!>        The XC rho set already includes the caller's core and density processing.
+!>        Samples precede atom duplication, routing and nonlinear model features.
+!> \param state ...
+!> \param rho_set ...
+!> \param rho_r ...
+! **************************************************************************************************
+   SUBROUTINE record_fft_descriptors(state, rho_set, rho_r)
+      TYPE(skala_density_constraints_type), &
+         INTENT(INOUT)                                   :: state
+      TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
+      TYPE(pw_r3d_rs_type), POINTER                      :: rho_r(:)
+
+      INTEGER                                            :: bo(2, 3), i, j, k, np, ns, row
+      INTEGER, ALLOCATABLE                               :: points(:, :)
+      REAL(dp), ALLOCATABLE                              :: density(:, :), kinetic(:, :)
+      REAL(dp), POINTER                                  :: rho(:, :, :), rhoa(:, :, :), &
+                                                            rhob(:, :, :), tau(:, :, :), &
+                                                            tau_a(:, :, :), tau_b(:, :, :)
+
+      IF (.NOT. skala_density_samples_active(state)) RETURN
+      ns = SIZE(rho_r)
+      bo = rho_r(1)%pw_grid%bounds_local
+      np = PRODUCT(MAX(0, bo(2, :) - bo(1, :) + 1))
+      ALLOCATE (points(3, np), density(np, ns), kinetic(np, ns))
+      IF (ns == 1) THEN
+         CALL xc_rho_set_get(rho_set, rho=rho, tau=tau)
+      ELSE
+         CPASSERT(ns == 2)
+         CALL xc_rho_set_get(rho_set, rhoa=rhoa, rhob=rhob, tau_a=tau_a, tau_b=tau_b)
+      END IF
+      row = 0
+      DO k = bo(1, 3), bo(2, 3)
+         DO j = bo(1, 2), bo(2, 2)
+            DO i = bo(1, 1), bo(2, 1)
+               row = row + 1
+               points(:, row) = [i, j, k]
+               IF (ns == 1) THEN
+                  density(row, 1) = 0.5_dp*rho(i, j, k)
+                  kinetic(row, 1) = 0.5_dp*tau(i, j, k)
+               ELSE
+                  density(row, :) = [rhoa(i, j, k), rhob(i, j, k)]
+                  kinetic(row, :) = [tau_a(i, j, k), tau_b(i, j, k)]
+               END IF
+            END DO
+         END DO
+      END DO
+      CALL skala_density_samples_put(state, skala_fft_domain, points, density, kinetic)
+   END SUBROUTINE record_fft_descriptors
+
+! **************************************************************************************************
+!> \brief Check the geometry associated with a selected density subgradient.
+!> \param state ...
+!> \param rho_r ...
+!> \param particle_set ...
+!> \param cell ...
+!> \return ...
+! **************************************************************************************************
+   FUNCTION density_constraints_match_geometry(state, rho_r, particle_set, cell) RESULT(matches)
+      TYPE(skala_density_constraints_type), INTENT(IN)   :: state
+      TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
+      TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
+      TYPE(cell_type), POINTER                           :: cell
+      LOGICAL                                            :: matches
+
+      INTEGER                                            :: i
+      REAL(dp), ALLOCATABLE                              :: positions(:, :)
+
+      matches = .FALSE.
+      IF (skala_density_constraints_count(state, skala_fft_domain) == 0) RETURN
+      ALLOCATE (positions(3, SIZE(particle_set)))
+      DO i = 1, SIZE(particle_set)
+         positions(:, i) = particle_set(i)%r
+      END DO
+      matches = skala_density_constraints_matches(state, SIZE(rho_r), rho_r(1)%pw_grid%npts, &
+                                                  rho_r(1)%pw_grid%bounds, cell%hmat, positions)
+   END FUNCTION density_constraints_match_geometry
+
+! **************************************************************************************************
+!> \brief Apply selected subgradients at registered physical density and kinetic-density targets.
+!>        Every duplicated atomic feature row at an RKS point uses the same weight.
+!>        All other covectors and the original energy remain unchanged.
+!> \param state ...
+!> \param features ...
+!> \param rho_r ...
+!> \param density_grad ...
+!> \param kin_grad ...
+!> \param distribute_limits Split evaluations of replicated CPU model inputs across the Fourier group.
+!> \param skala_state Per-environment model and descriptor cache.
+! **************************************************************************************************
+   SUBROUTINE apply_descriptor_constraints(state, features, rho_r, density_grad, kin_grad, distribute_limits, skala_state)
+      TYPE(skala_density_constraints_type), &
+         INTENT(INOUT)                                   :: state
+      TYPE(skala_gpw_feature_type), INTENT(IN)           :: features
+      TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
+      REAL(dp), INTENT(INOUT), TARGET                    :: density_grad(:, :), kin_grad(:, :)
+      LOGICAL, INTENT(IN)                                :: distribute_limits
+      TYPE(skala_gpw_state_type), POINTER                :: skala_state
+
+      CLASS(mp_comm_type), POINTER                       :: model_group
+      INTEGER                                            :: bo(2, 3), c, descriptor, e, first_spin, &
+                                                            i, last_spin, n, nactive, nlocal, pos, &
+                                                            row, spin
+      INTEGER, ALLOCATABLE :: active(:, :), counts(:), descriptors(:), displs(:), &
+         global_entries(:), local_entries(:), local_entry_counts(:), local_rows(:), owners(:), &
+         points(:, :), spins(:)
+      LOGICAL                                            :: branches(2), capture_jumps
+      LOGICAL, ALLOCATABLE                               :: jump_owned(:)
+      REAL(dp)                                           :: probes(2), tolerances(2)
+      REAL(dp), ALLOCATABLE :: active_targets(:), constraint_error(:), jump_values(:), &
+         negative(:, :), negative_weights(:), positive(:, :), targets(:)
+      REAL(dp), POINTER                                  :: covector(:, :)
+
+      CPASSERT(.NOT. features%uses_atom_chunks)
+      NULLIFY (model_group)
+      ! The complete feature dictionary was replicated by the Fourier-grid gather.
+      IF (distribute_limits) model_group => rho_r(1)%pw_grid%para%group
+      CALL skala_density_constraints_get(state, points, spins, negative_weights, probes(1), tolerances(1), &
+                                         descriptors, probes(2), tolerances(2), domain=skala_fft_domain, targets=targets)
+      n = SIZE(spins)
+      capture_jumps = skala_density_jumps_active(state)
+      IF (capture_jumps) THEN
+         ALLOCATE (jump_values(n), jump_owned(n))
+         jump_values = 0.0_dp
+         jump_owned = .FALSE.
+      END IF
+      bo = rho_r(1)%pw_grid%bounds_local
+      ALLOCATE (local_rows(n), owners(n), local_entry_counts(n), constraint_error(n))
+      local_rows = 0
+      owners = 0
+      local_entry_counts = 0
+      constraint_error = 0.0_dp
+      DO c = 1, n
+         IF (ANY(points(:, c) < bo(1, :)) .OR. ANY(points(:, c) > bo(2, :))) CYCLE
+         owners(c) = 1
+         ! The feature index refers to a global atomic feature, not the local FFT point.
+         row = points(1, c) - bo(1, 1) + 1 + (bo(2, 1) - bo(1, 1) + 1)* &
+               (points(2, c) - bo(1, 2) + (bo(2, 2) - bo(1, 2) + 1)*(points(3, c) - bo(1, 3)))
+         CPASSERT(row >= 1 .AND. row <= features%nflat_local)
+         local_rows(c) = row
+         first_spin = spins(c)
+         last_spin = spins(c)
+         IF (spins(c) == 0) THEN
+            first_spin = 1
+            last_spin = 2
+         END IF
+         DO pos = features%local_feature_offsets(row), features%local_feature_offsets(row + 1) - 1
+            i = features%local_feature_rows(pos)
+            IF (descriptors(c) == skala_density_descriptor) THEN
+               constraint_error(c) = MAX(constraint_error(c), MAXVAL(ABS(features%density(i, first_spin:last_spin) - targets(c))))
+            ELSE
+               constraint_error(c) = MAX(constraint_error(c), MAXVAL(ABS(features%kin(i, first_spin:last_spin) - targets(c))))
+            END IF
+            local_entry_counts(c) = local_entry_counts(c) + 4*(last_spin - first_spin + 1)
+         END DO
+      END DO
+      CALL rho_r(1)%pw_grid%para%group%sum(owners)
+      CPASSERT(ALL(owners == 1))
+      CALL rho_r(1)%pw_grid%para%group%max(constraint_error)
+      ! Away from the selected target the original differentiable branch supplies the derivative.
+      IF (ALL(constraint_error > tolerances(descriptors))) RETURN
+      nlocal = SUM(local_entry_counts, MASK=constraint_error <= tolerances(descriptors))
+
+      ALLOCATE (local_entries(nlocal), counts(rho_r(1)%pw_grid%para%group%num_pe), &
+                displs(rho_r(1)%pw_grid%para%group%num_pe))
+      e = 0
+      DO c = 1, n
+         IF (constraint_error(c) > tolerances(descriptors(c))) CYCLE
+         row = local_rows(c)
+         IF (row == 0) CYCLE
+         first_spin = MAX(1, spins(c))
+         last_spin = spins(c)
+         IF (spins(c) == 0) last_spin = 2
+         DO pos = features%local_feature_offsets(row), features%local_feature_offsets(row + 1) - 1
+            DO spin = first_spin, last_spin
+               local_entries(e + 1:e + 4) = [features%local_feature_rows(pos), spin, c, descriptors(c)]
+               e = e + 4
+            END DO
+         END DO
+      END DO
+      CPASSERT(e == nlocal)
+      CALL rho_r(1)%pw_grid%para%group%allgather(nlocal, counts)
+      IF (SUM(counts) == 0) RETURN
+      displs(1) = 0
+      DO i = 2, SIZE(counts)
+         displs(i) = displs(i - 1) + counts(i - 1)
+      END DO
+      ALLOCATE (global_entries(SUM(counts)))
+      CALL rho_r(1)%pw_grid%para%group%allgatherv(local_entries, global_entries, counts, displs)
+      DO descriptor = skala_density_descriptor, skala_kinetic_descriptor
+         nactive = COUNT(global_entries(4::4) == descriptor)
+         IF (nactive == 0) CYCLE
+         ALLOCATE (active(2, nactive), active_targets(nactive))
+         e = 0
+         DO i = 1, SIZE(global_entries)/4
+            IF (global_entries(4*i) /= descriptor) CYCLE
+            e = e + 1
+            active(:, e) = global_entries(4*i - 3:4*i - 2)
+            active_targets(e) = targets(global_entries(4*i - 1))
+         END DO
+         branches = .FALSE.
+         DO i = 1, SIZE(global_entries)/4
+            IF (global_entries(4*i) /= descriptor) CYCLE
+            c = global_entries(4*i - 1)
+            branches(1) = branches(1) .OR. negative_weights(c) /= 0.0_dp
+            branches(2) = branches(2) .OR. negative_weights(c) /= 1.0_dp
+         END DO
+         IF (capture_jumps) branches = .TRUE.
+         IF (descriptor == skala_density_descriptor) THEN
+            CALL skala_torch_model_descriptor_limits(skala_state%model, features%inputs, "density", features%density, &
+                                                     active, probes(descriptor), negative, positive, branches=branches, &
+                                                     targets=active_targets, adjacent=skala_state%model_fp64, comm=model_group)
+            covector => density_grad
+         ELSE
+            CALL skala_torch_model_descriptor_limits(skala_state%model, features%inputs, "kin", features%kin, &
+                                                     active, probes(descriptor), negative, positive, branches=branches, &
+                                                     targets=active_targets, adjacent=skala_state%model_fp64, comm=model_group)
+            covector => kin_grad
+         END IF
+         DO c = 1, n
+            IF (descriptors(c) /= descriptor) CYCLE
+            IF (constraint_error(c) > tolerances(descriptor)) CYCLE
+            row = local_rows(c)
+            IF (row == 0) CYCLE
+            first_spin = MAX(1, spins(c))
+            last_spin = spins(c)
+            IF (spins(c) == 0) last_spin = 2
+            covector(row, first_spin:last_spin) = 0.0_dp
+            DO pos = features%local_feature_offsets(row), features%local_feature_offsets(row + 1) - 1
+               i = features%local_feature_rows(pos)
+               covector(row, first_spin:last_spin) = covector(row, first_spin:last_spin) + &
+                                                     negative_weights(c)*negative(i, first_spin:last_spin) + &
+                                                     (1.0_dp - negative_weights(c))*positive(i, first_spin:last_spin)
+               IF (capture_jumps) THEN
+                  jump_values(c) = jump_values(c) + &
+                                   SUM(negative(i, first_spin:last_spin) - positive(i, first_spin:last_spin))
+               END IF
+            END DO
+            IF (capture_jumps) jump_owned(c) = .TRUE.
+         END DO
+         NULLIFY (covector)
+         DEALLOCATE (active, active_targets)
+      END DO
+      IF (capture_jumps) CALL skala_density_jumps_put(state, skala_fft_domain, jump_values, jump_owned)
+   END SUBROUTINE apply_descriptor_constraints
+
+! **************************************************************************************************
+!> \brief Match selected global atomic rows to their single complete-atom owner.
+!> \param state ...
+!> \param domain ...
+!> \param atomic_ids ...
+!> \param atomic_sizes ...
+!> \param group ...
+!> \param rows Zero on ranks that do not own the selected atom.
+!> \param spins ...
+!> \param descriptors ...
+!> \param weights ...
+!> \param targets Registered physical target of each selected descriptor.
+!> \param probes ...
+!> \param tolerances ...
+! **************************************************************************************************
+   SUBROUTINE prepare_atom_constraints(state, domain, atomic_ids, atomic_sizes, group, &
+                                       rows, spins, descriptors, weights, targets, probes, tolerances)
+      TYPE(skala_density_constraints_type), INTENT(IN)   :: state
+      INTEGER, INTENT(IN)                                :: domain, atomic_ids(:)
+      INTEGER(int_8), INTENT(IN)                         :: atomic_sizes(:)
+      CLASS(mp_comm_type), INTENT(IN)                    :: group
+      INTEGER, ALLOCATABLE, INTENT(OUT)                  :: rows(:), spins(:), descriptors(:)
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: weights(:), targets(:)
+      REAL(dp), INTENT(OUT)                              :: probes(2), tolerances(2)
+
+      INTEGER                                            :: atom, c, offset
+      INTEGER, ALLOCATABLE                               :: owners(:), points(:, :)
+
+      CPASSERT(SIZE(atomic_ids) == SIZE(atomic_sizes))
+      CALL skala_density_constraints_get(state, points, spins, weights, probes(1), tolerances(1), &
+                                         descriptors, probes(2), tolerances(2), domain=domain, targets=targets)
+      ALLOCATE (rows(SIZE(spins)), owners(SIZE(spins)))
+      rows = 0
+      owners = 0
+      offset = 0
+      DO atom = 1, SIZE(atomic_ids)
+         DO c = 1, SIZE(spins)
+            IF (points(1, c) /= atomic_ids(atom)) CYCLE
+            CPASSERT(points(2, c) <= atomic_sizes(atom))
+            rows(c) = offset + points(2, c)
+            owners(c) = owners(c) + 1
+         END DO
+         offset = offset + INT(atomic_sizes(atom))
+      END DO
+      CALL group%sum(owners)
+      CPASSERT(ALL(owners == 1))
+   END SUBROUTINE prepare_atom_constraints
+
+! **************************************************************************************************
+!> \brief Obtain selected density and tau limits from the unchanged complete atomic model inputs.
+!>        The original energy and all other covectors remain unchanged. Away from the physical
+!>        target, the original smooth derivative is retained. A paired spin constraint probes both spins.
+!> \param skala_state ...
+!> \param inputs ...
+!> \param density ...
+!> \param kinetic ...
+!> \param first_row ...
+!> \param rows ...
+!> \param spins ...
+!> \param descriptors ...
+!> \param weights ...
+!> \param targets Registered physical target of each selected descriptor.
+!> \param probes ...
+!> \param tolerances ...
+!> \param limits ...
+!> \param applied ...
+!> \param jumps Optional already weighted negative-minus-positive primitive covectors.
+! **************************************************************************************************
+   SUBROUTINE atom_descriptor_limits(skala_state, inputs, density, kinetic, first_row, rows, spins, descriptors, &
+                                     weights, targets, probes, tolerances, limits, applied, jumps)
+      TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      TYPE(torch_dict_type), INTENT(IN)                  :: inputs
+      REAL(dp), INTENT(IN)                               :: density(:, :), kinetic(:, :)
+      INTEGER, INTENT(IN)                                :: first_row, rows(:), spins(:), &
+                                                            descriptors(:)
+      REAL(dp), INTENT(IN)                               :: weights(:), targets(:), probes(2), &
+                                                            tolerances(2)
+      REAL(dp), INTENT(INOUT)                            :: limits(:, :)
+      LOGICAL, INTENT(INOUT)                             :: applied(:)
+      REAL(dp), INTENT(INOUT), OPTIONAL                  :: jumps(:, :)
+
+      INTEGER                                            :: c, descriptor, first_spin, last_spin, n, &
+                                                            row, spin
+      INTEGER, ALLOCATABLE                               :: active(:, :)
+      LOGICAL                                            :: branches(2)
+      LOGICAL, ALLOCATABLE                               :: selected(:)
+      REAL(dp)                                           :: error
+      REAL(dp), ALLOCATABLE                              :: active_targets(:), negative(:, :), &
+                                                            positive(:, :)
+
+      CPASSERT(SIZE(targets) == SIZE(rows))
+      ALLOCATE (selected(SIZE(rows)))
+      DO descriptor = skala_density_descriptor, skala_kinetic_descriptor
+         selected = .FALSE.
+         n = 0
+         DO c = 1, SIZE(rows)
+            IF (descriptors(c) /= descriptor .OR. rows(c) == 0) CYCLE
+            row = rows(c) - first_row + 1
+            IF (row < 1 .OR. row > SIZE(density, 1)) CYCLE
+            first_spin = MAX(1, spins(c))
+            last_spin = spins(c)
+            IF (last_spin == 0) last_spin = 2
+            IF (descriptor == skala_density_descriptor) THEN
+               error = MAXVAL(ABS(density(row, first_spin:last_spin) - targets(c)))
+            ELSE
+               error = MAXVAL(ABS(kinetic(row, first_spin:last_spin) - targets(c)))
+            END IF
+            IF (error > tolerances(descriptor)) CYCLE
+            selected(c) = .TRUE.
+            n = n + last_spin - first_spin + 1
+         END DO
+         IF (n == 0) CYCLE
+         ALLOCATE (active(2, n), active_targets(n))
+         n = 0
+         DO c = 1, SIZE(rows)
+            IF (.NOT. selected(c)) CYCLE
+            first_spin = MAX(1, spins(c))
+            last_spin = spins(c)
+            IF (last_spin == 0) last_spin = 2
+            DO spin = first_spin, last_spin
+               n = n + 1
+               active(:, n) = [rows(c) - first_row + 1, spin]
+               active_targets(n) = targets(c)
+            END DO
+         END DO
+         ! Keep the full probe input, but evaluate only covectors used by the selected weights.
+         branches = [ANY(selected .AND. weights /= 0.0_dp), ANY(selected .AND. weights /= 1.0_dp)]
+         IF (PRESENT(jumps)) branches = .TRUE.
+         IF (descriptor == skala_density_descriptor) THEN
+            CALL skala_torch_model_descriptor_limits(skala_state%model, inputs, "density", density, &
+                                                     active, probes(descriptor), negative, positive, branches=branches, &
+                                                     targets=active_targets, adjacent=skala_state%model_fp64)
+         ELSE
+            CALL skala_torch_model_descriptor_limits(skala_state%model, inputs, "kin", kinetic, &
+                                                     active, probes(descriptor), negative, positive, branches=branches, &
+                                                     targets=active_targets, adjacent=skala_state%model_fp64)
+         END IF
+         DO c = 1, SIZE(rows)
+            IF (.NOT. selected(c)) CYCLE
+            row = rows(c) - first_row + 1
+            limits(c, :) = weights(c)*negative(row, :) + (1.0_dp - weights(c))*positive(row, :)
+            IF (PRESENT(jumps)) jumps(c, :) = negative(row, :) - positive(row, :)
+            applied(c) = .TRUE.
+         END DO
+         DEALLOCATE (active, active_targets)
+      END DO
+   END SUBROUTINE atom_descriptor_limits
 
 END MODULE skala_gpw_functional

@@ -579,9 +579,9 @@ CONTAINS
 !> \param basis_type ...
 !> \param pw_env_external ...
 !> \param task_list_external ...
-!> \param force_response Optional local atomic energy gradients.
-!> \param virial_response Optional local contribution to the virial.
-!> \param ks_env_external Native KS environment owning the grid task lists.
+!> \param force_response Optional local atomic energy gradients, returned instead of updating native rho_elec.
+!> \param virial_response Optional local grid virial, returned instead of updating the native virial owner.
+!> \param ks_env_external Native KS owner instead of qs_env, with the same task lists and grids.
 !> \par History
 !>      IAB (29-Apr-2010): Added OpenMP parallelisation to task loop
 !>                         (c) The Numerical Algorithms Group (NAG) Ltd, 2010 on behalf of the HECToR project
@@ -648,6 +648,10 @@ CONTAINS
       TYPE(virial_type), POINTER                         :: virial
 
       CALL timeset(routineN, handle)
+      CPASSERT(PRESENT(qs_env) .NEQV. PRESENT(ks_env_external))
+      IF (PRESENT(force_response) .OR. PRESENT(virial_response)) THEN
+         CPASSERT(calculate_forces)
+      END IF
 
       CPASSERT(PRESENT(qs_env) .NEQV. PRESENT(ks_env_external))
       IF (PRESENT(force_response) .OR. PRESENT(virial_response)) THEN
@@ -736,7 +740,7 @@ CONTAINS
          CPASSERT(do_kp)
       END IF
       nkind = SIZE(qs_kind_set)
-      calculate_virial = ((virial%pv_availability .AND. .NOT. virial%pv_numer) .OR. &
+      calculate_virial = ((virial%pv_availability .AND. (.NOT. virial%pv_numer)) .OR. &
                           PRESENT(virial_response)) .AND. calculate_forces
       pab_required = (PRESENT(pmat) .OR. PRESENT(pmat_kp)) .AND. calculate_forces
 
@@ -776,7 +780,7 @@ CONTAINS
 
       IF (PRESENT(force_response)) THEN
          CPASSERT(ALL(SHAPE(force_response) == [3, natoms]))
-         force_response = admm_scal_fac*forces_array
+         force_response(:, :) = admm_scal_fac*forces_array
       ELSE IF (calculate_forces) THEN
          CALL get_atomic_kind_set(atomic_kind_set, atom_of_kind=atom_of_kind, kind_of=kind_of)
 !$OMP PARALLEL DO DEFAULT(NONE)  PRIVATE(atom_a, ikind) &
@@ -791,7 +795,7 @@ CONTAINS
       END IF
 
       IF (PRESENT(virial_response)) THEN
-         virial_response = admm_scal_fac*virial_matrix
+         virial_response(:, :) = admm_scal_fac*virial_matrix
       ELSE IF (calculate_virial) THEN
          virial%pv_virial = virial%pv_virial + admm_scal_fac*virial_matrix
       END IF

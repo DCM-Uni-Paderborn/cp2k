@@ -64,6 +64,7 @@ MODULE qs_scf
                                               copy_fm_to_dbcsr_bc,&
                                               cp_dbcsr_m_by_n_from_row_template,&
                                               dbcsr_deallocate_matrix_set
+   USE cp_external_control,             ONLY: external_control
    USE cp_files,                        ONLY: close_file
    USE cp_fm_pool_types,                ONLY: cp_fm_pool_p_type
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
@@ -73,10 +74,12 @@ MODULE qs_scf
                                               cp_fm_init_random,&
                                               cp_fm_p_type,&
                                               cp_fm_release,&
+                                              cp_fm_set_all,&
                                               cp_fm_to_fm,&
                                               cp_fm_type
    USE cp_log_handling,                 ONLY: cp_add_default_logger,&
                                               cp_get_default_logger,&
+                                              cp_logger_get_default_unit_nr,&
                                               cp_logger_release,&
                                               cp_logger_type,&
                                               cp_rm_default_logger,&
@@ -92,17 +95,20 @@ MODULE qs_scf
    USE cp_result_types,                 ONLY: cp_result_type
    USE dft_plus_u,                      ONLY: plus_u_kp_apply
    USE ec_env_types,                    ONLY: energy_correction_type
+   USE hfx_ace_methods,                 ONLY: hfx_ace_requires_refresh
    USE input_constants,                 ONLY: &
-        broyden_type_1, broyden_type_1_explicit, broyden_type_1_explicit_ls, broyden_type_1_ls, &
-        broyden_type_2, broyden_type_2_explicit, broyden_type_2_explicit_ls, broyden_type_2_ls, &
-        cdft2ot, cholesky_dbcsr, diag_update_method_adiis, history_guess, ot2cdft, &
-        ot_precond_fermi_low_rank, ot_precond_full_all, ot_precond_full_all_covariant, &
-        ot_precond_full_kinetic, ot_precond_full_single, ot_precond_full_single_inverse, &
-        ot_precond_none, ot_precond_s_inverse, outer_scf_becke_constraint, &
-        outer_scf_hirshfeld_constraint, outer_scf_optimizer_broyden, &
-        outer_scf_optimizer_newton_ls, plus_u_lowdin, plus_u_tensorial, sic_eo, smear_fermi_dirac, &
-        smear_gaussian, smear_mp, smear_mv, soc_method_self_consistent, tblite_scc_mixer_tblite
-   USE input_section_types,             ONLY: section_vals_get_subs_vals,&
+        atomic_guess, broyden_type_1, broyden_type_1_explicit, broyden_type_1_explicit_ls, &
+        broyden_type_1_ls, broyden_type_2, broyden_type_2_explicit, broyden_type_2_explicit_ls, &
+        broyden_type_2_ls, cdft2ot, cholesky_dbcsr, cholesky_off, diag_update_method_adiis, &
+        history_guess, ot2cdft, ot_precond_fermi_low_rank, ot_precond_full_all, &
+        ot_precond_full_all_covariant, ot_precond_full_kinetic, ot_precond_full_single, &
+        ot_precond_full_single_inverse, ot_precond_none, ot_precond_s_inverse, &
+        outer_scf_becke_constraint, outer_scf_hirshfeld_constraint, outer_scf_optimizer_broyden, &
+        outer_scf_optimizer_newton_ls, plus_u_lowdin, plus_u_tensorial, restart_guess, sic_eo, &
+        smear_fermi_dirac, smear_gaussian, smear_mp, smear_mv, soc_method_self_consistent, &
+        tblite_scc_mixer_tblite
+   USE input_section_types,             ONLY: section_vals_get,&
+                                              section_vals_get_subs_vals,&
                                               section_vals_type
    USE kinds,                           ONLY: default_path_length,&
                                               default_string_length,&
@@ -143,8 +149,10 @@ MODULE qs_scf
    USE qs_charge_mixing,                ONLY: charge_mixing_scc_error
    USE qs_charges_types,                ONLY: qs_charges_type
    USE qs_density_matrices,             ONLY: calculate_density_matrix
-   USE qs_density_mixing_types,         ONLY: direct_mixing_nr,&
+   USE qs_density_mixing_types,         ONLY: broyden_mixing_nr,&
+                                              direct_mixing_nr,&
                                               gspace_mixing_nr,&
+                                              modified_broyden_mixing_nr,&
                                               no_mixing_nr
    USE qs_diis,                         ONLY: qs_diis_b_clear,&
                                               qs_diis_b_clear_kp,&
@@ -160,6 +168,7 @@ MODULE qs_scf
                                               qs_kind_type
    USE qs_kpoint_density_state,         ONLY: kpoint_density_state_accept,&
                                               kpoint_density_state_active,&
+                                              kpoint_density_state_capture,&
                                               kpoint_density_state_restore
    USE qs_kpoint_operators,             ONLY: kpoint_operator_context_create,&
                                               kpoint_operator_get_local,&
@@ -169,7 +178,9 @@ MODULE qs_scf
                                               qs_kpoint_set_fixed_occupations,&
                                               qs_kpoint_state_canonicalize_fixed,&
                                               qs_kpoint_state_commit,&
-                                              qs_kpoint_state_prepare_fixed_density
+                                              qs_kpoint_state_prepare_fixed_density,&
+                                              qs_kpoint_state_prepare_symmetric_guess,&
+                                              qs_kpoint_state_prepare_thermal_restart
    USE qs_ks_atom,                      ONLY: update_ks_atom
    USE qs_ks_methods,                   ONLY: evaluate_core_matrix_traces,&
                                               qs_ks_update_qs_env
@@ -246,12 +257,23 @@ MODULE qs_scf
         block_davidson_diag_method_nr, block_krylov_diag_method_nr, filter_matrix_diag_method_nr, &
         general_diag_method_nr, ot_diag_method_nr, ot_method_nr, qs_scf_env_type, &
         scf_env_release_ot_operators, smeagol_method_nr, special_diag_method_nr
-   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_core
+   USE qs_skala_scf,                    ONLY: &
+        qs_skala_scf_accept, qs_skala_scf_align_preconditioner, qs_skala_scf_balance, &
+        qs_skala_scf_classify, qs_skala_scf_create, qs_skala_scf_create_symmetric, &
+        qs_skala_scf_crossing_type, qs_skala_scf_evaluate, qs_skala_scf_fermi_target, &
+        qs_skala_scf_inspect, qs_skala_scf_release, qs_skala_scf_release_cusp, &
+        qs_skala_scf_restore_restart, qs_skala_scf_retained_symmetry, qs_skala_scf_selected, &
+        qs_skala_scf_size, qs_skala_scf_stationarity, qs_skala_scf_type, qs_skala_scf_write_restart
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_core
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE qs_vxc_atom,                     ONLY: gapw_cdft_one_center
    USE qs_wf_history_methods,           ONLY: wfi_purge_history,&
                                               wfi_update
    USE scf_control_types,               ONLY: has_fixed_ot_virtuals,&
                                               scf_control_type
+   USE skala_density_constraints,       ONLY: skala_density_constraints_count,&
+                                              skala_density_constraints_type
    USE smeagol_interface,               ONLY: run_smeagol_bulktrans,&
                                               run_smeagol_emtrans
    USE soc_total_energy,                ONLY: spinor_density_matrix_in_scf_step
@@ -269,7 +291,8 @@ MODULE qs_scf
    INTEGER, PARAMETER, PRIVATE          :: kp_ot_entry_initial = 1, &
                                            kp_ot_entry_reuse = 2, &
                                            kp_ot_entry_resized = 3, &
-                                           kp_ot_entry_refresh = 4
+                                           kp_ot_entry_refresh = 4, &
+                                           kp_ot_entry_symmetry = 5
    LOGICAL, PRIVATE                     :: reuse_precond = .FALSE.
    LOGICAL, PRIVATE                     :: used_history = .FALSE.
 
@@ -292,7 +315,8 @@ CONTAINS
       LOGICAL, INTENT(OUT), OPTIONAL                     :: has_converged
       INTEGER, INTENT(OUT), OPTIONAL                     :: total_scf_steps
 
-      INTEGER                                            :: ihistory, max_scf_tmp, tsteps
+      INTEGER                                            :: contribution, ihistory, max_scf_tmp, &
+                                                            tsteps
       LOGICAL                                            :: converged, outer_scf_loop, should_stop
       LOGICAL, SAVE                                      :: first_step_flag = .TRUE.
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: gradient_history, variable_history
@@ -347,6 +371,16 @@ CONTAINS
 
          qs_env%scf_convergence_available = .TRUE.
          qs_env%scf_converged = converged
+         IF (converged .AND. dft_control%do_admm) THEN
+            IF (qs_upf_inverse_scf_active(qs_env%ks_env) .AND. ASSOCIATED(qs_env%x_data)) THEN
+               ! End the original-UPF auxiliary full-exchange finishing phase.
+               DO contribution = 1, SIZE(qs_env%x_data, 1)
+                  IF (qs_env%x_data(contribution, 1)%use_ace) THEN
+                     qs_env%x_data(contribution, 1)%ace%convergence_rebuild = .FALSE.
+                  END IF
+               END DO
+            END IF
+         END IF
 
          ! If SCF has not converged, then we should not start MP2
          IF (ASSOCIATED(qs_env%mp2_env)) qs_env%mp2_env%hf_fail = .NOT. converged
@@ -459,13 +493,15 @@ CONTAINS
       REAL(KIND=dp), PARAMETER :: adiis_stagnation_ratio = 1.0E-2_dp
 
       CHARACTER(LEN=default_string_length)               :: description, name
-      INTEGER :: accepted_ot_kp_searches, ext_master_id, handle, handle2, i_tmp, ic, ispin, &
-         iter_count, kp_ot_entry_reason, ot_kp_subspace_refresh_count, &
-         ot_kp_subspace_refresh_iter_count, output_unit, scf_energy_message_tag, total_steps
+      INTEGER :: accepted_ot_kp_searches, ext_master_id, handle, handle2, i_tmp, ic, &
+         inverse_ot_ready, inverse_ot_steps, ispin, iter_count, kp_ot_entry_reason, &
+         ot_kp_subspace_refresh_count, ot_kp_subspace_refresh_iter_count, output_unit, &
+         scf_energy_message_tag, total_steps
       LOGICAL :: added_mos_auto_grow, adiis_pushed, adiis_restarted, adiis_stagnated, &
          adiis_validation, density_full_step, diis_step, do_kpoints, energy_only, exit_inner_loop, &
          exit_outer_loop, fixed_ot_virtuals, inner_loop_converged, &
-         internal_tblite_density_full_step, internal_tblite_mixer, just_energy, &
+         internal_tblite_density_full_step, internal_tblite_mixer, inverse_ot_continue, &
+         inverse_ot_handled, inverse_ot_stopped, just_energy, ot_energy_stagnated, &
          ot_kp_subspace_refresh, ot_kp_subspace_refresh_pending, outer_loop_converged, rotated, &
          tblite_native_mixer, u_changed
       REAL(dp), POINTER                                  :: subspace_density(:, :), &
@@ -494,6 +530,7 @@ CONTAINS
       TYPE(qs_rho_type), POINTER                         :: rho
       TYPE(rho_atom_type), POINTER                       :: rho_atom(:)
       TYPE(section_vals_type), POINTER                   :: dft_section, input, scf_section
+      TYPE(skala_density_constraints_type), POINTER      :: skala_constraints
 
 ! Weak orbital metrics can need several bounded REF rebuilds to close the canonical density tail.
 
@@ -542,6 +579,7 @@ CONTAINS
                                           dft_control%qs_control%xtb_control%tblite_scc_mixer == tblite_scc_mixer_tblite
 
       CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp)
+      CALL get_ks_env(ks_env, skala_constraints=skala_constraints)
 
       dft_section => section_vals_get_subs_vals(input, "DFT")
       scf_section => section_vals_get_subs_vals(dft_section, "SCF")
@@ -619,6 +657,7 @@ CONTAINS
 
          CALL qs_scf_set_loop_flags(scf_env, diis_step, &
                                     energy_only, just_energy, exit_inner_loop)
+         inverse_ot_continue = .FALSE.
          IF (ot_kp_subspace_refresh_pending) THEN
             scf_env%iter_count = ot_kp_subspace_refresh_iter_count
             ot_kp_subspace_refresh_pending = .FALSE.
@@ -663,7 +702,23 @@ CONTAINS
             adiis_step_delta = scf_env%step_norm
             scf_env%adiis_validated = .FALSE.
 
-            IF (scf_control%diagonalization%update_method == diag_update_method_adiis) THEN
+            inverse_ot_handled = .FALSE.
+            inverse_ot_stopped = .FALSE.
+            IF (.NOT. just_energy .AND. (scf_env%iter_count == 1 .OR. inverse_ot_continue)) THEN
+               ! Check the normalized native state before an ordinary OT update can move it.
+               CALL qs_scf_inverse_ot(qs_env, scf_env, scf_control, inverse_ot_handled, inverse_ot_steps, &
+                                      inverse_ot_stopped, output_unit, iter_count)
+               IF (inverse_ot_handled) THEN
+                  scf_env%iter_count = scf_env%iter_count + inverse_ot_steps
+                  iter_count = iter_count + inverse_ot_steps
+                  total_steps = total_steps + inverse_ot_steps
+                  CALL cp_iterate(logger%iter_info, last=.FALSE., iter_nr=iter_count)
+               END IF
+            END IF
+
+            IF (inverse_ot_handled) THEN
+               energy_only = .FALSE.
+            ELSE IF (scf_control%diagonalization%update_method == diag_update_method_adiis) THEN
                NULLIFY (subspace_density, subspace_fock)
                IF (do_kpoints) THEN
                   IF (ALLOCATED(kpoints%hubbard_q)) THEN
@@ -858,7 +913,9 @@ CONTAINS
                CALL spinor_density_matrix_in_scf_step(qs_env, scf_env)
             END IF
 
-            IF (scf_control%diagonalization%update_method == diag_update_method_adiis) THEN
+            IF (inverse_ot_handled) THEN
+               density_full_step = .TRUE.
+            ELSE IF (scf_control%diagonalization%update_method == diag_update_method_adiis) THEN
                CALL qs_scf_commit_density_candidate(scf_env, rho)
                density_full_step = .TRUE.
             ELSE
@@ -887,6 +944,52 @@ CONTAINS
                   scf_env%iter_param = dft_control%qs_control%xtb_control%tblite_mixer_damping
                END IF
             END IF
+            inverse_ot_ready = 0
+            IF (.NOT. inverse_ot_handled .AND. scf_env%method == ot_method_nr .AND. qs_upf_inverse_scf_active(ks_env)) THEN
+               ot_energy_stagnated = scf_env%iter_count > 1 .AND. &
+                                     ABS(energy%total - energy%tot_old) <= 64.0_dp*EPSILON(1.0_dp)* &
+                                     MAX(ABS(energy%total), ABS(energy%tot_old), TINY(1.0_dp))
+               IF (.NOT. just_energy) THEN
+                  IF (scf_control%smear%do_smear) THEN
+                     inverse_ot_ready = MERGE(1, 0, scf_env%iter_delta < SQRT(scf_control%eps_scf) .OR. ot_energy_stagnated)
+                  ELSE
+                     ! At real Gamma the preconditioned residual can stall above the handoff threshold.
+                     inverse_ot_ready = MERGE(1, 0, scf_env%iter_delta < &
+                                              MAX(scf_control%eps_scf, SQRT(scf_control%eps_scf)) .OR. &
+                                              (.NOT. do_kpoints .AND. ot_energy_stagnated))
+                  END IF
+               END IF
+               IF (do_kpoints) CALL para_env%min(inverse_ot_ready)
+            END IF
+            IF (inverse_ot_ready == 1) THEN
+               ! Refine with the original physical stationarity bound and remaining SCF budget.
+               CALL qs_scf_inverse_ot(qs_env, scf_env, scf_control, inverse_ot_handled, inverse_ot_steps, &
+                                      inverse_ot_stopped, output_unit, iter_count, refine_final=.TRUE.)
+               IF (inverse_ot_handled) THEN
+                  scf_env%iter_count = scf_env%iter_count + inverse_ot_steps
+                  iter_count = iter_count + inverse_ot_steps
+                  total_steps = total_steps + inverse_ot_steps
+                  CALL cp_iterate(logger%iter_info, last=.FALSE., iter_nr=iter_count)
+                  density_full_step = .TRUE.
+                  energy_only = .FALSE.
+                  just_energy = .FALSE.
+               END IF
+            END IF
+            ! Only the inverse search respects an active physical Skala threshold.
+            inverse_ot_continue = .FALSE.
+            IF (inverse_ot_handled .AND. dft_control%use_model_backend .AND. ASSOCIATED(skala_constraints)) THEN
+               inverse_ot_continue = skala_density_constraints_count(skala_constraints) > 0
+            END IF
+            ! Local convergence and energy-only decisions can differ between k-point groups.
+            ! Every rank must enter the collective refresh decision in the same SCF step.
+            IF (hfx_ace_requires_refresh(qs_env,.NOT. just_energy .AND. .NOT. should_stop .AND. &
+                                         scf_env%iter_delta < MAX(scf_control%eps_scf, SQRT(scf_control%eps_scf)))) THEN
+               ! Finish a nearly stationary frozen-operator iteration with full exchange.
+               ! Keep the original SCF tolerance, iteration limit and external-stop handling.
+               scf_env%iter_delta = MAX(scf_env%iter_delta, scf_control%eps_scf)
+               IF (output_unit > 0) WRITE (output_unit, '(T3,A)') &
+                  "ACE | A fresh exchange operator is required for SCF convergence"
+            END IF
             scf_env%step_norm = scf_env%iter_delta
 
             t2 = m_walltime()
@@ -906,8 +1009,16 @@ CONTAINS
                CALL external_comm%send(energy%total, ext_master_id, scf_energy_message_tag)
             END IF
 
-            CALL qs_scf_check_inner_exit(qs_env, scf_env, scf_control, should_stop, just_energy, &
-                                         exit_inner_loop, inner_loop_converged, output_unit, u_changed)
+            IF (inverse_ot_stopped) THEN
+               ! EXIT_SCF files are consumed by external_control. Preserve that decision.
+               should_stop = .TRUE.
+               exit_inner_loop = .TRUE.
+               inner_loop_converged = .FALSE.
+               u_changed = .FALSE.
+            ELSE
+               CALL qs_scf_check_inner_exit(qs_env, scf_env, scf_control, should_stop, just_energy, &
+                                            exit_inner_loop, inner_loop_converged, output_unit, u_changed)
+            END IF
             IF (u_changed) THEN
                CALL qs_scf_inner_finalize(scf_env, qs_env, density_full_step, 0)
                IF (scf_env%mixing_method > 1) THEN
@@ -920,6 +1031,19 @@ CONTAINS
                just_energy = .FALSE.
                CALL timestop(handle2)
                CYCLE scf_loop
+            END IF
+
+            IF (inverse_ot_handled .AND. .NOT. (exit_inner_loop .OR. inverse_ot_continue)) THEN
+               ! The inverse chart replaced the orbitals. Rebuild the ordinary OT reference,
+               ! search history and preconditioner before continuing from that accepted state.
+               DO ispin = 1, SIZE(scf_env%qs_ot_env)
+                  CALL ot_scf_destroy(scf_env%qs_ot_env(ispin))
+               END DO
+               DEALLOCATE (scf_env%qs_ot_env)
+               NULLIFY (scf_env%qs_ot_env)
+               reuse_precond = .FALSE.
+               CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_reuse)
+               energy_only = .FALSE.
             END IF
 
             ! In case we decide to exit we perform few more check to see if this one
@@ -944,7 +1068,8 @@ CONTAINS
                   END IF
                END IF
 
-               CALL qs_scf_inner_finalize(scf_env, qs_env, density_full_step, output_unit)
+               CALL qs_scf_inner_finalize(scf_env, qs_env, density_full_step, output_unit, &
+                                          density_current=inverse_ot_handled)
 
                CALL qs_scf_check_outer_exit(qs_env, scf_env, scf_control, should_stop, &
                                             outer_loop_converged, exit_outer_loop)
@@ -994,8 +1119,10 @@ CONTAINS
                END DO
             END IF
 
-            CALL qs_scf_rho_update(rho, qs_env, scf_env, ks_env, &
-                                   mix_rho=scf_env%mixing_method >= gspace_mixing_nr)
+            IF (.NOT. inverse_ot_continue) THEN
+               CALL qs_scf_rho_update(rho, qs_env, scf_env, ks_env, &
+                                      mix_rho=scf_env%mixing_method >= gspace_mixing_nr)
+            END IF
 
             CALL timestop(handle2)
 
@@ -1069,6 +1196,535 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE scf_env_do_scf
+
+! **************************************************************************************************
+!> \brief Minimize native USPP/PAW orbitals and optional Fermi occupations after initializing OT.
+!>        Count the bounded minimization against the original SCF limit. Acceptance reconstructs
+!>        matching MOs, P and energy-weighted W in the original charge metric. Physical density
+!>        and kinetic-density boundaries use the shared active constraint search.
+!>        Rebuild the Cayley chart at its accepted orbitals when a trial leaves the bounded
+!>        coordinate region or the line search stalls after making progress. All attempted
+!>        steps still consume the original SCF budget.
+!>        Retain feasible owned physical constraints across SCF initialization. Canonicalization
+!>        must also satisfy the original physical gradient bound, otherwise refine a new chart.
+!> \param qs_env Native Quickstep environment.
+!> \param scf_env Initialized OT iteration state.
+!> \param scf_control Original SCF limits and occupation settings.
+!> \param handled Whether the normalized inverse minimization was attempted.
+!> \param iterations Number of attempted minimization iterations.
+!> \param stopped Whether the minimization received an external stop request.
+!> \param output_unit Native SCF output stream for automatic virtual-space growth.
+!> \param restart_offset Current SCF iteration for restart print keys.
+!> \param refine_final Refine an ordinary OT candidate in the physical norm for fixed or thermal occupations.
+! **************************************************************************************************
+   SUBROUTINE qs_scf_inverse_ot(qs_env, scf_env, scf_control, handled, iterations, stopped, output_unit, &
+                                restart_offset, refine_final)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(qs_scf_env_type), POINTER                     :: scf_env
+      TYPE(scf_control_type), POINTER                    :: scf_control
+      LOGICAL, INTENT(OUT)                               :: handled
+      INTEGER, INTENT(OUT)                               :: iterations
+      LOGICAL, INTENT(OUT)                               :: stopped
+      INTEGER, INTENT(IN)                                :: output_unit, restart_offset
+      LOGICAL, INTENT(IN), OPTIONAL                      :: refine_final
+
+      INTEGER                                            :: i, inner_limit, n, remaining, steps
+      INTEGER, ALLOCATABLE                               :: descriptors(:), domains(:), &
+                                                            points(:, :), reached(:), &
+                                                            release_side(:), spins(:)
+      LOGICAL :: accepted, align_preconditioner, balanced, converged, do_hfx, do_kpoints, &
+         final_stage, rebase_fixed, rechart, reference_refreshed, refresh_attempted, &
+         refresh_pending, released, restored_boundaries, retained_symmetry, space_grown, &
+         symmetry_seeded, valid
+      LOGICAL, ALLOCATABLE                               :: admissible(:)
+      REAL(dp)                                           :: energy, omitted_charge, &
+                                                            previous_residual, step_radius
+      REAL(dp), ALLOCATABLE                              :: coordinate(:), coordinate_bound, &
+                                                            full_physical(:), gradient(:), &
+                                                            physical(:), targets(:), tolerances(:)
+      TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(qs_skala_scf_crossing_type)                   :: event
+      TYPE(qs_skala_scf_type)                            :: state
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+      TYPE(section_vals_type), POINTER                   :: hfx_section, scf_section
+
+      PROCEDURE(qs_skala_scf_create), POINTER            :: create_search_state
+
+      handled = .FALSE.
+      stopped = .FALSE.
+      iterations = 0
+      symmetry_seeded = .FALSE.
+      final_stage = .FALSE.
+      IF (PRESENT(refine_final)) final_stage = refine_final
+      IF (scf_env%method /= ot_method_nr) RETURN
+      IF (.NOT. ASSOCIATED(scf_env%qs_ot_env)) RETURN
+      IF (SIZE(scf_env%qs_ot_env) == 0) RETURN
+      IF (scf_env%qs_ot_env(1)%settings%ot_method /= "LBFG") THEN
+         IF (.NOT. final_stage) RETURN
+      END IF
+      IF (scf_control%outer_scf%have_scf .OR. scf_control%gce%do_gce) RETURN
+      IF (scf_control%smear%do_smear) THEN
+         IF (scf_control%smear%method /= smear_fermi_dirac) RETURN
+         IF (scf_control%smear%electronic_temperature <= 0.0_dp) RETURN
+      END IF
+      remaining = scf_control%max_scf - scf_env%iter_count
+      IF (remaining < 0) RETURN
+      CALL get_qs_env(qs_env, dft_control=dft_control, kpoints=kpoints, do_kpoints=do_kpoints)
+      IF (dft_control%qs_control%cdft .OR. dft_control%roks) RETURN
+      CALL get_ks_env(qs_env%ks_env, upf_inverse=inverse)
+      IF (.NOT. ASSOCIATED(inverse)) RETURN
+      IF (.NOT. inverse%enabled) RETURN
+      align_preconditioner = .FALSE.
+      IF (.NOT. do_kpoints .AND. .NOT. scf_control%smear%do_smear .AND. .NOT. dft_control%use_model_backend) THEN
+         hfx_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%HF")
+         CALL section_vals_get(hfx_section, explicit=do_hfx)
+         ! Fixed-occupation semilocal Gamma SCFs use the requested native OT preconditioner.
+         ! The final refinement still checks the original physical stationarity tolerance.
+         IF (.NOT. do_hfx) THEN
+            IF (.NOT. final_stage) RETURN
+            align_preconditioner = remaining > 0 .AND. &
+                                   scf_env%qs_ot_env(1)%settings%preconditioner_type == ot_precond_full_all
+         END IF
+      END IF
+      create_search_state => qs_skala_scf_create
+      IF (do_kpoints) THEN
+         ! The input-selected reduction also constrains operations leaving a point fixed.
+         ! Canonical acceptance separately checks the unrestricted physical residual.
+         IF (.NOT. kpoints%full_grid) create_search_state => qs_skala_scf_create_symmetric
+         IF (scf_control%smear%do_smear .AND. .NOT. kpoints%full_grid) THEN
+            ! A restored density can bypass the initial generalized solve while
+            ! its requested MO count cuts a symmetry multiplet. Complete the
+            ! retained span before constructing a thermal reference, as for a cold start.
+            DO
+               CALL qs_skala_scf_retained_symmetry(qs_env, retained_symmetry)
+               IF (retained_symmetry) EXIT
+               IF (.NOT. ANY(scf_control%added_mos_auto(1:dft_control%nspins))) THEN
+                  CPABORT("Symmetry requires more thermal bands. Use ADDED_MOS AUTO.")
+               END IF
+               IF (remaining == 0) THEN
+                  handled = .TRUE.
+                  scf_env%iter_delta = HUGE(0.0_dp)
+                  RETURN
+               END IF
+               CALL qs_scf_grow_added_mos_auto_kp(qs_env, scf_env, scf_control, output_unit)
+               scf_section => section_vals_get_subs_vals(qs_env%input, "DFT%SCF")
+               CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_resized)
+               iterations = iterations + 1
+               remaining = remaining - 1
+            END DO
+         END IF
+      END IF
+      CALL create_search_state(state, qs_env, valid, thermal=scf_control%smear%do_smear)
+      IF (.NOT. valid .AND. do_kpoints .AND. .NOT. final_stage .AND. remaining > 0 .AND. &
+          scf_control%density_guess == atomic_guess .AND. .NOT. scf_control%smear%do_smear .AND. &
+          .NOT. dft_control%use_model_backend) THEN
+         IF (kpoints%symmetry .AND. ASSOCIATED(kpoints%kp_sym) .AND. &
+             .NOT. (kpoints%full_grid .OR. kpoints%use_real_wfn)) THEN
+            IF (output_unit > 0) WRITE (output_unit, '(T2,A)') &
+               "K-point OT: rebuilding the atomic guess with the little-group Hamiltonian."
+            DO i = 1, SIZE(scf_env%qs_ot_env)
+               CALL ot_scf_destroy(scf_env%qs_ot_env(i))
+            END DO
+            DEALLOCATE (scf_env%qs_ot_env)
+            NULLIFY (scf_env%qs_ot_env)
+            reuse_precond = .FALSE.
+            scf_section => section_vals_get_subs_vals(qs_env%input, "DFT%SCF")
+            CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_symmetry)
+            iterations = iterations + 1
+            remaining = remaining - 1
+            symmetry_seeded = .TRUE.
+            handled = .TRUE.
+            scf_env%iter_delta = HUGE(0.0_dp)
+            CALL create_search_state(state, qs_env, valid)
+         END IF
+      END IF
+      IF (.NOT. valid) THEN
+         ! An incompatible physical reference cannot certify an ordinary OT candidate.
+         IF (final_stage .OR. symmetry_seeded) THEN
+            handled = .TRUE.
+            scf_env%iter_delta = HUGE(0.0_dp)
+         END IF
+         RETURN
+      END IF
+      n = qs_skala_scf_size(state)
+      IF (n == 0) THEN
+         CALL qs_skala_scf_release(state)
+         RETURN
+      END IF
+      IF (align_preconditioner) CALL qs_skala_scf_align_preconditioner(state)
+      handled = .TRUE.
+      accepted = .FALSE.
+      ALLOCATE (coordinate(n), gradient(n), physical(n))
+      coordinate = 0.0_dp
+      CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+      CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid, &
+                                 require_feasible=.FALSE.)
+      IF (.NOT. valid) THEN
+         CALL qs_skala_scf_release(state)
+         handled = symmetry_seeded
+         RETURN
+      END IF
+      IF (.NOT. final_stage .AND. remaining > 0 .AND. dft_control%use_model_backend .AND. &
+          scf_control%density_guess == restart_guess .AND. SIZE(tolerances) == 0 .AND. &
+          NORM2(physical) > scf_control%eps_scf) THEN
+         CALL qs_skala_scf_restore_restart(state, coordinate, energy, gradient, physical, restored_boundaries)
+         IF (restored_boundaries) THEN
+            CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid)
+            CPASSERT(valid)
+            IF (output_unit > 0) WRITE (output_unit, '(T2,A,I0,A)') &
+               "INVERSE_SCF| Recovered ", SIZE(tolerances), " physical thresholds at the restart."
+         END IF
+      END IF
+      refresh_pending = .FALSE.
+      IF (.NOT. final_stage .AND. scf_control%smear%do_smear .AND. do_kpoints .AND. &
+          SIZE(tolerances) == 0 .AND. .NOT. dft_control%use_model_backend) THEN
+         IF (kpoints%full_grid .AND. .NOT. kpoints%use_real_wfn) THEN
+            hfx_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%HF")
+            CALL section_vals_get(hfx_section, explicit=do_hfx)
+            refresh_pending = .NOT. do_hfx
+         END IF
+      END IF
+      IF (final_stage .AND. scf_control%smear%do_smear .AND. remaining > 0 .AND. &
+          do_kpoints .AND. SIZE(tolerances) == 0) THEN
+         ! Reuse the physical metallic-OT subspace refresh before the final coupled check.
+         ! Original active density constraints keep their existing orbital representation.
+         CALL qs_skala_scf_release(state)
+         DO i = 1, SIZE(scf_env%qs_ot_env)
+            CALL ot_scf_destroy(scf_env%qs_ot_env(i))
+         END DO
+         DEALLOCATE (scf_env%qs_ot_env)
+         NULLIFY (scf_env%qs_ot_env)
+         reuse_precond = .FALSE.
+         scf_section => section_vals_get_subs_vals(qs_env%input, "DFT%SCF")
+         CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_refresh)
+         iterations = iterations + 1
+         remaining = remaining - 1
+         CALL create_search_state(state, qs_env, valid, thermal=.TRUE.)
+         IF (.NOT. valid) CPABORT("Could not inspect the refreshed inverse thermal state.")
+         n = qs_skala_scf_size(state)
+         DEALLOCATE (coordinate, gradient, physical)
+         ALLOCATE (coordinate(n), gradient(n), physical(n))
+         coordinate = 0.0_dp
+         CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+         CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid, &
+                                    require_feasible=.FALSE.)
+         CPASSERT(valid)
+      END IF
+      IF (SIZE(tolerances) == 0) ALLOCATE (coordinate_bound, SOURCE=1.0_dp)
+      step_radius = 0.1_dp
+      IF (scf_control%smear%do_smear) step_radius = scf_env%qs_ot_env(1)%settings%ds_min
+      IF (remaining == 0) THEN
+         ! Verification at the last permitted step must not spend another minimization step.
+         scf_env%iter_delta = HUGE(0.0_dp)
+         balanced = NORM2(physical) <= scf_control%eps_scf
+         IF (SIZE(tolerances) > 0) THEN
+            CALL qs_skala_scf_balance(state, coordinate, scf_control%eps_scf, physical, balanced)
+         END IF
+         IF (balanced) CALL qs_skala_scf_accept(state, coordinate, scf_control%eps_scf, accepted, omitted_charge)
+         IF (accepted) THEN
+            CALL qs_skala_scf_create(state, qs_env, valid, thermal=scf_control%smear%do_smear)
+            IF (.NOT. valid) CPABORT("Could not inspect the final inverse orbital state.")
+            ALLOCATE (full_physical(qs_skala_scf_size(state)))
+            CALL qs_skala_scf_inspect(state, energy, full_physical)
+            scf_env%iter_delta = NORM2(full_physical)
+            DEALLOCATE (full_physical)
+            accepted = scf_env%iter_delta <= scf_control%eps_scf
+         END IF
+      END IF
+      DO WHILE (remaining > 0 .AND. .NOT. accepted)
+         space_grown = .FALSE.
+         reference_refreshed = .FALSE.
+         previous_residual = NORM2(physical)
+         ! Try the frozen-Hamiltonian map once near stationarity before optimizing
+         ! the remaining coupled occupation and orbital directions.
+         IF (refresh_pending .AND. remaining > 1 .AND. &
+             previous_residual > scf_control%eps_scf .AND. &
+             previous_residual <= 10.0_dp*SQRT(scf_control%eps_scf)) THEN
+            refresh_pending = .FALSE.
+            CALL external_control(stopped, "SCF", target_time=qs_env%target_time, start_time=qs_env%start_time)
+            IF (stopped) EXIT
+            CALL qs_scf_try_thermal_refresh(qs_env, scf_env, scf_control, kpoints, state, coordinate, &
+                                            energy, gradient, physical, output_unit, refresh_attempted)
+            IF (refresh_attempted) THEN
+               iterations = iterations + 1
+               remaining = remaining - 1
+               previous_residual = NORM2(physical)
+            END IF
+         END IF
+         inner_limit = remaining
+         ! Rebuild the occupation-weighted chart while its reference is still changing.
+         ! Near unconstrained Bloch stationarity, retain the coupled curvature history.
+         IF (scf_control%smear%do_smear .AND. scf_env%qs_ot_env(1)%settings%occupation_preconditioner) THEN
+            IF (.NOT. do_kpoints .OR. SIZE(tolerances) > 0 .OR. &
+                NORM2(physical) > SQRT(scf_control%eps_scf)) inner_limit = 1
+         END IF
+         ! Retain the aligned Gamma chart and its curvature history until recharting is requested.
+         rebase_fixed = final_stage .AND. .NOT. scf_control%smear%do_smear .AND. SIZE(tolerances) == 0 .AND. &
+                        .NOT. align_preconditioner
+         IF (rebase_fixed) inner_limit = 1
+         CALL qs_skala_scf_stationarity(state, coordinate, points, domains, spins, descriptors, tolerances, &
+                                        scf_control%eps_scf, energy, converged, max_iterations=inner_limit, &
+                                        max_step=step_radius, iterations=steps, check_external=.TRUE., stopped=stopped, &
+                                        targets=targets, max_coordinate_norm=coordinate_bound, &
+                                        rechart=rechart, retain_progress=.TRUE., crossings=event, admit_crossings=.TRUE., &
+                                        output_unit=output_unit, iteration_offset=scf_env%iter_count + iterations, &
+                                        restart_offset=restart_offset + iterations)
+         iterations = iterations + steps
+         remaining = remaining - steps
+         IF (event%encountered .AND. .NOT. stopped) THEN
+            IF (.NOT. event%resolved) EXIT
+            ALLOCATE (reached, SOURCE=PACK([(i, i=1, SIZE(event%spins))], event%selected))
+            ALLOCATE (admissible(SIZE(reached)), release_side(SIZE(reached)))
+            CALL qs_skala_scf_classify(state, event%root, event%points(:, reached), event%domains(reached), &
+                                       event%spins(reached), event%descriptors(reached), event%targets(reached), &
+                                       admissible, release_side, valid, retain=.TRUE.)
+            IF (.NOT. valid .OR. .NOT. ALL(admissible)) THEN
+               CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+               EXIT
+            END IF
+            coordinate(:) = event%root
+            DEALLOCATE (admissible, release_side, reached)
+            CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid)
+            CPASSERT(valid)
+            ! A verified boundary step bypasses the regular minimizer restart callback.
+            CALL qs_skala_scf_write_restart(state, restart_offset + iterations)
+            IF (ALLOCATED(coordinate_bound)) DEALLOCATE (coordinate_bound)
+            IF (remaining <= 0) EXIT
+            CYCLE
+         END IF
+         IF ((converged .OR. rechart) .AND. SIZE(tolerances) > 0) THEN
+            CALL qs_skala_scf_release_cusp(state, coordinate, MERGE(0.1_dp, 0.0_dp, remaining > 0), released, valid, &
+                                           check_external=.TRUE., stopped=stopped)
+            IF (.NOT. valid .OR. stopped) EXIT
+            IF (released) THEN
+               ! A normal release is an accepted orbital step within the original SCF budget.
+               iterations = iterations + 1
+               remaining = remaining - 1
+               CALL qs_skala_scf_write_restart(state, restart_offset + iterations)
+               CALL qs_skala_scf_release(state)
+               CALL create_search_state(state, qs_env, valid, thermal=scf_control%smear%do_smear)
+               IF (.NOT. valid) CPABORT("Could not rebuild the released inverse orbital state.")
+               n = qs_skala_scf_size(state)
+               IF (SIZE(coordinate) /= n) THEN
+                  DEALLOCATE (coordinate, gradient, physical)
+                  ALLOCATE (coordinate(n), gradient(n), physical(n))
+               END IF
+               coordinate = 0.0_dp
+               CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+               CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid, &
+                                          require_feasible=.FALSE.)
+               IF (.NOT. valid) EXIT
+               IF (ALLOCATED(coordinate_bound)) DEALLOCATE (coordinate_bound)
+               IF (SIZE(tolerances) == 0) ALLOCATE (coordinate_bound, SOURCE=1.0_dp)
+               IF (remaining <= 0) EXIT
+               CYCLE
+            END IF
+            IF (converged) THEN
+               CALL qs_skala_scf_balance(state, coordinate, scf_control%eps_scf, physical, balanced)
+               converged = balanced
+            END IF
+         END IF
+         CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+         scf_env%iter_delta = MAX(NORM2(gradient), NORM2(physical))
+         ! Near stationarity, rebuild the fixed-occupation chart after verified physical progress.
+         IF (rebase_fixed .AND. steps > 0) rechart = rechart .OR. NORM2(physical) < previous_residual
+         ! Small search-coordinate derivatives do not establish physical thermal stationarity.
+         IF (converged .OR. (scf_control%smear%do_smear .AND. do_kpoints .AND. &
+                             SIZE(tolerances) == 0 .AND. NORM2(gradient) <= scf_control%eps_scf .AND. &
+                             .NOT. stopped .AND. remaining > 0)) THEN
+            CALL qs_skala_scf_accept(state, coordinate, scf_control%eps_scf, accepted, omitted_charge)
+            IF (.NOT. accepted .AND. omitted_charge > scf_control%smear%eps_fermi_dirac) THEN
+               IF (.NOT. do_kpoints .OR. .NOT. ANY(scf_control%added_mos_auto(1:dft_control%nspins))) THEN
+                  CPABORT("The inverse thermal state needs additional MOs. Increase ADDED_MOS.")
+               END IF
+               IF (stopped .OR. remaining <= 0) EXIT
+               ! Grow only after physical stationarity exposes omitted thermal charge.
+               CALL qs_skala_scf_release(state)
+               CALL qs_scf_grow_added_mos_auto_kp(qs_env, scf_env, scf_control, output_unit)
+               ! Growth releases the old OT environment along with its dimensioned buffers.
+               scf_section => section_vals_get_subs_vals(qs_env%input, "DFT%SCF")
+               CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_resized)
+               iterations = iterations + 1
+               remaining = remaining - 1
+               space_grown = .TRUE.
+            END IF
+            IF (accepted) THEN
+               CALL qs_skala_scf_create(state, qs_env, valid, thermal=scf_control%smear%do_smear)
+               IF (.NOT. valid) CPABORT("Could not inspect the accepted inverse orbital state.")
+               ALLOCATE (full_physical(qs_skala_scf_size(state)))
+               CALL qs_skala_scf_inspect(state, energy, full_physical)
+               scf_env%iter_delta = NORM2(full_physical)
+               DEALLOCATE (full_physical)
+               accepted = scf_env%iter_delta <= scf_control%eps_scf
+               IF (accepted) EXIT
+            END IF
+            IF (scf_control%smear%do_smear .AND. do_kpoints .AND. .NOT. space_grown .AND. &
+                .NOT. stopped .AND. remaining > 0) THEN
+               ! Read the current selection even when canonical rejection invalidated the fields.
+               CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid, &
+                                          require_feasible=.FALSE.)
+               IF (valid .AND. SIZE(tolerances) == 0) THEN
+                  ! Refresh the physical thermal subspace after a stationary coordinate chart
+                  ! fails unrestricted canonical acceptance. Keep the original SCF budget.
+                  CALL qs_skala_scf_release(state)
+                  DO i = 1, SIZE(scf_env%qs_ot_env)
+                     CALL ot_scf_destroy(scf_env%qs_ot_env(i))
+                  END DO
+                  DEALLOCATE (scf_env%qs_ot_env)
+                  NULLIFY (scf_env%qs_ot_env)
+                  reuse_precond = .FALSE.
+                  scf_section => section_vals_get_subs_vals(qs_env%input, "DFT%SCF")
+                  CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_refresh)
+                  iterations = iterations + 1
+                  remaining = remaining - 1
+                  reference_refreshed = .TRUE.
+               END IF
+            END IF
+            ! The canonical density can differ at rounding scale near an active physical boundary.
+            ! Its rejected gradient must not inherit the pre-rotation convergence flag.
+            scf_env%iter_delta = HUGE(0.0_dp)
+            IF (steps == 0 .AND. .NOT. space_grown .AND. .NOT. reference_refreshed) THEN
+               ! A failed canonical trial consumes budget even if its original chart was stationary.
+               iterations = iterations + 1
+               remaining = remaining - 1
+            END IF
+            rechart = .TRUE.
+         END IF
+         IF (stopped .OR. remaining <= 0) EXIT
+         ! A stalled finite chart can retain a useful nonstationary state. Rebase before
+         ! falling back to ordinary OT, but do not repeat a chart with no accepted step.
+         IF (.NOT. rechart .AND. steps <= 1) EXIT
+         CALL qs_skala_scf_release(state)
+         CALL create_search_state(state, qs_env, valid, thermal=scf_control%smear%do_smear)
+         IF (.NOT. valid) CPABORT("Could not rebuild the accepted inverse orbital chart.")
+         IF (align_preconditioner) CALL qs_skala_scf_align_preconditioner(state)
+         ! Symmetry adaptation can change chart coordinates at a fixed retained band count.
+         IF (qs_skala_scf_size(state) /= n) THEN
+            n = qs_skala_scf_size(state)
+            DEALLOCATE (coordinate, gradient, physical)
+            ALLOCATE (coordinate(n), gradient(n), physical(n))
+            IF (ALLOCATED(coordinate_bound)) DEALLOCATE (coordinate_bound)
+         END IF
+         coordinate = 0.0_dp
+         CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+         ! Restore any rounding-scale constraint displacement in the rebuilt chart.
+         CALL qs_skala_scf_selected(state, points, domains, spins, descriptors, targets, tolerances, valid, &
+                                    require_feasible=.FALSE.)
+         IF (.NOT. valid) THEN
+            scf_env%iter_delta = HUGE(0.0_dp)
+            EXIT
+         END IF
+         IF (ALLOCATED(coordinate_bound)) DEALLOCATE (coordinate_bound)
+         IF (SIZE(tolerances) == 0) ALLOCATE (coordinate_bound, SOURCE=1.0_dp)
+      END DO
+      IF (.NOT. accepted) scf_env%iter_delta = HUGE(0.0_dp)
+      CALL qs_skala_scf_release(state)
+      IF (ASSOCIATED(kpoints)) THEN
+         IF (ALLOCATED(kpoints%native_density)) THEN
+            ! The ordinary SCF finalizer accepts the raw trial as well as the current P(k).
+            CALL kpoint_density_state_capture(kpoints)
+         END IF
+      END IF
+      scf_env%iter_method = "OT/INVERSE"
+   END SUBROUTINE qs_scf_inverse_ot
+
+! **************************************************************************************************
+!> \brief Try one full-space Fermi update with a fixed Hamiltonian.
+!>        Require a nonincreasing free energy and progress in the gradient or Fermi density.
+!>        A Fermi-density improvement without gradient progress requires a resolved energy decrease.
+!> \param qs_env ...
+!> \param scf_env ...
+!> \param scf_control ...
+!> \param kpoints ...
+!> \param state Thermal orbital chart rebased at the chosen endpoint.
+!> \param coordinate Zero coordinates at the current reference.
+!> \param energy ...
+!> \param gradient ...
+!> \param physical ...
+!> \param output_unit ...
+!> \param attempted Whether the full-space trial used an SCF step.
+! **************************************************************************************************
+   SUBROUTINE qs_scf_try_thermal_refresh(qs_env, scf_env, scf_control, kpoints, state, coordinate, &
+                                         energy, gradient, physical, output_unit, attempted)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(qs_scf_env_type), POINTER                     :: scf_env
+      TYPE(scf_control_type), POINTER                    :: scf_control
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(qs_skala_scf_type), INTENT(INOUT)             :: state
+      REAL(dp), INTENT(IN)                               :: coordinate(:)
+      REAL(dp), INTENT(INOUT)                            :: energy, gradient(:), physical(:)
+      INTEGER, INTENT(IN)                                :: output_unit
+      LOGICAL, INTENT(OUT)                               :: attempted
+
+      INTEGER                                            :: incomplete, local, nspin, spin
+      LOGICAL                                            :: accepted, diis_step, old_fermi_valid, &
+                                                            valid
+      REAL(dp)                                           :: energy_roundoff, fermi_error, &
+                                                            old_energy, old_fermi_error, &
+                                                            old_residual, omitted_charge
+      REAL(dp), ALLOCATABLE                              :: chemical_potentials(:)
+      TYPE(dbcsr_p_type), POINTER                        :: matrix_ks(:, :), matrix_metric(:, :)
+      TYPE(mo_set_type), ALLOCATABLE                     :: saved(:, :)
+      TYPE(mo_set_type), POINTER                         :: mos(:)
+
+      attempted = .FALSE.
+      incomplete = 0
+      nspin = SIZE(kpoints%kp_env(1)%mos)
+      DO local = 1, SIZE(kpoints%kp_env)
+         mos => kpoints%kp_env(local)%mos
+         IF (ANY(mos%nmo /= mos%nao)) incomplete = 1
+      END DO
+      CALL kpoints%para_env%max(incomplete)
+      IF (incomplete /= 0) RETURN
+      attempted = .TRUE.
+
+      CPASSERT(ALL(coordinate == 0.0_dp))
+      old_energy = energy
+      old_residual = NORM2(physical)
+      CALL qs_skala_scf_fermi_target(state, old_fermi_error, omitted_charge, chemical_potentials, old_fermi_valid)
+      ALLOCATE (saved(SIZE(kpoints%kp_env), nspin))
+      DO local = 1, SIZE(kpoints%kp_env)
+         mos => kpoints%kp_env(local)%mos
+         DO spin = 1, nspin
+            CALL duplicate_mo_set(saved(local, spin), mos(spin))
+         END DO
+      END DO
+      CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks, matrix_metric_kp=matrix_metric)
+      diis_step = .FALSE.
+      CALL do_general_diag_kp(matrix_ks, matrix_metric, kpoints, scf_env, scf_control, .FALSE., diis_step)
+      CALL qs_kpoint_state_commit(qs_env, update_occupations=.TRUE.)
+      CALL qs_skala_scf_create(state, qs_env, valid, thermal=.TRUE.)
+      accepted = .FALSE.
+      IF (valid) valid = qs_skala_scf_size(state) == SIZE(coordinate)
+      IF (valid) THEN
+         CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+         accepted = energy <= old_energy .AND. NORM2(physical) < old_residual
+         energy_roundoff = 64.0_dp*EPSILON(1.0_dp)*MAX(ABS(energy), ABS(old_energy))
+         IF (.NOT. accepted .AND. old_fermi_valid .AND. energy < old_energy - energy_roundoff) THEN
+            ! Fully occupied or empty auxiliary bands can suppress the chart gradient even
+            ! when the density differs substantially from the physical Fermi map.
+            CALL qs_skala_scf_fermi_target(state, fermi_error, omitted_charge, chemical_potentials, valid)
+            accepted = valid .AND. fermi_error < old_fermi_error
+         END IF
+      END IF
+
+      DO local = 1, SIZE(kpoints%kp_env)
+         mos => kpoints%kp_env(local)%mos
+         DO spin = 1, nspin
+            IF (.NOT. accepted) CALL reassign_allocated_mos(mos(spin), saved(local, spin))
+            CALL deallocate_mo_set(saved(local, spin))
+         END DO
+      END DO
+      IF (.NOT. accepted) THEN
+         CALL qs_kpoint_state_commit(qs_env, update_occupations=.FALSE.)
+         CALL qs_skala_scf_create(state, qs_env, valid, thermal=.TRUE.)
+         CPASSERT(valid)
+         CALL qs_skala_scf_evaluate(state, coordinate, energy, gradient, physical)
+      END IF
+      IF (output_unit > 0) WRITE (output_unit, '(T2,A,L2,2ES24.14)') &
+         "K-point OT | Fermi update accepted ", accepted, old_residual, NORM2(physical)
+   END SUBROUTINE qs_scf_try_thermal_refresh
 
 ! **************************************************************************************************
 !> \brief grow an automatic k-point smearing virtual space and rebuild dimensioned state
@@ -1222,11 +1878,18 @@ CONTAINS
                          occupation_numbers=old_occupation_numbers)
 
          old_nmo = old_mos(ispin)%nmo
-         CALL cp_fm_init_random(mo_coeff, mos(ispin)%nmo)
-         IF (has_unit_metric) THEN
-            CALL make_basis_simple(mo_coeff, mos(ispin)%nmo)
+         IF (ALLOCATED(kpoints%native_density)) THEN
+            ! The master MOs supply dimensions, not a physical Bloch normalization.
+            ! Native image-space metric matrices are placeholders. The complete
+            ! generalized solve below normalizes each k-point in its own metric.
+            CALL cp_fm_set_all(mo_coeff, 0.0_dp, 1.0_dp)
          ELSE
-            CALL make_basis_sm(mo_coeff, mos(ispin)%nmo, matrix_s(1, 1)%matrix)
+            CALL cp_fm_init_random(mo_coeff, mos(ispin)%nmo)
+            IF (has_unit_metric) THEN
+               CALL make_basis_simple(mo_coeff, mos(ispin)%nmo)
+            ELSE
+               CALL make_basis_sm(mo_coeff, mos(ispin)%nmo, matrix_s(1, 1)%matrix)
+            END IF
          END IF
 
          eigenvalues(1:old_nmo) = old_eigenvalues(1:old_nmo)
@@ -1342,8 +2005,9 @@ CONTAINS
       INTEGER                                            :: entry_reason, handle, ikind, ispin, &
                                                             nkpoint, nmo, nocc, nspin_ot
       INTEGER, DIMENSION(2)                              :: kp_range
-      LOGICAL :: do_adiis, do_kpoints, do_rotation, do_smear, fixed_density_prepared, &
-         full_all_rotation, has_unit_metric, kp_diis_step, kpoint_mos_initialized
+      LOGICAL :: added_mos_auto_grow, do_adiis, do_kpoints, do_rotation, do_smear, &
+         fixed_density_prepared, full_all_rotation, has_unit_metric, kp_diis_step, &
+         kpoint_mos_initialized, native_restart, retained_symmetry
       REAL(KIND=dp)                                      :: u_ramping
       REAL(KIND=dp), DIMENSION(:), POINTER               :: wkp
       TYPE(cp_fm_type), POINTER                          :: mo_coeff
@@ -1368,6 +2032,7 @@ CONTAINS
       entry_reason = kp_ot_entry_initial
       IF (PRESENT(kp_ot_entry_reason)) entry_reason = kp_ot_entry_reason
       fixed_density_prepared = .FALSE.
+      native_restart = .FALSE.
 
       CALL get_qs_env(qs_env=qs_env, &
                       scf_control=scf_control, &
@@ -1383,31 +2048,49 @@ CONTAINS
             SELECT CASE (scf_env%method)
             CASE (general_diag_method_nr)
                IF (scf_control%diagonalization%update_method == diag_update_method_adiis .OR. &
-                   (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr)) THEN
-                  CPABORT("Augmented Bloch SCF requires STANDARD and direct or no mixing")
+                   (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr .AND. &
+                    scf_env%mixing_method /= broyden_mixing_nr .AND. scf_env%mixing_method /= modified_broyden_mixing_nr)) THEN
+                  CPABORT("Inverse Bloch SCF requires STANDARD and direct or Broyden mixing")
                END IF
             CASE (ot_method_nr)
-               IF (scf_env%mixing_method /= no_mixing_nr .OR. dft_control%smear .OR. scf_control%smear%do_smear) THEN
-                  CPABORT("Augmented Bloch OT requires fixed occupations and no density mixing")
+               IF (scf_env%mixing_method /= no_mixing_nr) THEN
+                  CPABORT("Inverse Bloch OT requires unmixed orbital densities")
                END IF
             CASE DEFAULT
-               CPABORT("Augmented Bloch SCF requires STANDARD diagonalization or OT")
+               CPABORT("Inverse Bloch SCF requires STANDARD diagonalization or OT")
             END SELECT
             IF (.NOT. kpoints%native_density_seeded) THEN
                CALL qs_upf_inverse_scf_core(qs_env%ks_env)
                CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks_kp, matrix_metric_kp=matrix_s_kp)
-               kp_diis_step = .FALSE.
-               CALL do_general_diag_kp(matrix_ks_kp, matrix_s_kp, kpoints, scf_env, scf_control, .TRUE., kp_diis_step)
+               DO
+                  kp_diis_step = .FALSE.
+                  CALL do_general_diag_kp(matrix_ks_kp, matrix_s_kp, kpoints, scf_env, scf_control, .TRUE., kp_diis_step, &
+                                          added_mos_auto_grow=added_mos_auto_grow)
+                  IF (.NOT. added_mos_auto_grow .AND. scf_env%method == ot_method_nr .AND. &
+                      scf_control%smear%do_smear .AND. .NOT. kpoints%full_grid) THEN
+                     CALL qs_skala_scf_retained_symmetry(qs_env, retained_symmetry)
+                     IF (.NOT. retained_symmetry) THEN
+                        IF (.NOT. ANY(scf_control%added_mos_auto(1:dft_control%nspins))) THEN
+                           CPABORT("Symmetry requires more thermal bands. Use ADDED_MOS AUTO.")
+                        END IF
+                        added_mos_auto_grow = .TRUE.
+                     END IF
+                  END IF
+                  IF (.NOT. added_mos_auto_grow) EXIT
+                  ! No trial density exists until the requested virtual-space growth succeeds.
+                  CALL qs_scf_grow_added_mos_auto_kp(qs_env, scf_env, scf_control, &
+                                                     cp_logger_get_default_unit_nr(local=.FALSE., skip_not_ionode=.TRUE.))
+               END DO
                CALL kpoint_density_state_accept(kpoints, 1.0_dp)
                kpoints%native_density_seeded = .TRUE.
                CALL qs_rho_update_rho(rho, qs_env=qs_env)
                CALL qs_ks_did_change(qs_env%ks_env, rho_changed=.TRUE.)
             ELSE
+               native_restart = scf_control%density_guess == restart_guess
                CALL kpoint_density_state_restore(kpoints)
             END IF
          END IF
       END IF
-      do_smear = dft_control%smear .OR. scf_control%smear%do_smear
 
       nkpoint = 1
       kp_range = 0
@@ -1632,7 +2315,7 @@ CONTAINS
                         separate_spin_occupations=dft_control%restricted, &
                         fixed_occupations=.NOT. do_smear)
                   END IF
-               CASE (kp_ot_entry_reuse, kp_ot_entry_resized, kp_ot_entry_refresh)
+               CASE (kp_ot_entry_reuse, kp_ot_entry_resized, kp_ot_entry_refresh, kp_ot_entry_symmetry)
                   CPASSERT(kpoint_mos_initialized)
                CASE DEFAULT
                   CPABORT("Invalid k-point OT workspace entry reason.")
@@ -1671,19 +2354,30 @@ CONTAINS
                   CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks_kp)
                   CPASSERT(ASSOCIATED(matrix_ks_kp))
 
-                  ! Mermin initialization and deliberate REF refreshes require a full orbital
-                  ! space, so use the physical Hamiltonian replacement for those cases only.
+                  ! Mermin initialization and deliberate refreshes reconstruct the orbitals
+                  ! from the current Hamiltonian. A symmetry refresh averages only the seed.
                   IF ((entry_reason == kp_ot_entry_initial .AND. .NOT. kpoint_mos_initialized) .OR. &
-                      entry_reason == kp_ot_entry_refresh) THEN
-                     kp_diis_step = .FALSE.
-                     CALL do_general_diag_kp(matrix_ks_kp, matrix_s_kp, kpoints, scf_env, &
-                                             scf_control, .FALSE., kp_diis_step)
+                      entry_reason == kp_ot_entry_refresh .OR. entry_reason == kp_ot_entry_symmetry) THEN
+                     IF (entry_reason == kp_ot_entry_symmetry) THEN
+                        CALL kpoint_operator_store(scf_env%ot_operator_ctx, matrix_ks_kp, matrix_s_kp)
+                        CALL qs_kpoint_state_prepare_symmetric_guess(kpoints, scf_env%cholesky_method == cholesky_off, &
+                                                                     scf_control%eps_eigval)
+                     ELSE
+                        kp_diis_step = .FALSE.
+                        CALL do_general_diag_kp(matrix_ks_kp, matrix_s_kp, kpoints, scf_env, &
+                                                scf_control, .FALSE., kp_diis_step)
+                     END IF
                      IF (SIZE(matrix_ks_kp, 1) < nspin_ot) THEN
                         CPASSERT(SIZE(matrix_ks_kp, 1) == 1)
                         CALL qs_kpoint_copy_spin_mos(kpoints, nspin_ot)
                      END IF
                      IF (dft_control%restricted) THEN
                         CALL qs_kpoint_copy_spin_mos(kpoints, dft_control%nspins)
+                     END IF
+                     IF (entry_reason == kp_ot_entry_initial .AND. native_restart .AND. &
+                         scf_env%qs_ot_env(1)%settings%do_ener .AND. scf_control%smear%do_smear) THEN
+                        CALL qs_kpoint_state_prepare_thermal_restart(kpoints, scf_control%smear, &
+                                                                     dft_control%restricted, scf_control%eps_scf)
                      END IF
                      CALL qs_kpoint_state_commit( &
                         qs_env, update_occupations=.TRUE., &
@@ -1989,7 +2683,8 @@ CONTAINS
             CPABORT(kpoint_solver_error)
          END IF
          IF (scf_env%qs_ot_env(1)%settings%occupation_preconditioner .AND. &
-             .NOT. do_smear .AND. .NOT. ANY(scf_control%added_mos > 0)) THEN
+             .NOT. do_smear .AND. (.NOT. ANY(scf_control%added_mos > 0) .OR. &
+                                   .NOT. scf_env%qs_ot_env(1)%settings%do_rotation)) THEN
             CPABORT("K-point OCCUPATION_PRECONDITIONER requires smearing or fixed-occupation ADDED_MOS.")
          END IF
       END IF
@@ -2102,9 +2797,21 @@ CONTAINS
 
       CALL get_qs_env(qs_env, scf_control=scf_control)
       do_smear = dft_control%smear .OR. scf_control%smear%do_smear
-      optimize_virtuals = .NOT. do_smear .AND. ANY(scf_control%added_mos > 0)
+      optimize_virtuals = .NOT. do_smear .AND. ANY(scf_control%added_mos > 0) .AND. &
+                          scf_env%qs_ot_env(1)%settings%do_rotation
 
       local_init = kpoints%para_env_kp%num_pe == 1
+      ! Keep empty active spin channels on the existing matrix initialization.
+      IF (local_init) THEN
+         DO ikpoint_local = 1, SIZE(kpoints%kp_env)
+            kp => kpoints%kp_env(ikpoint_local)
+            DO ispin = 1, nspin_ot
+               CALL get_mo_set(kp%mos(ispin), homo=nocc, nmo=nmo)
+               IF (scf_env%qs_ot_env(1)%settings%do_ener) nocc = nmo
+               IF (nocc == 0) local_init = .FALSE.
+            END DO
+         END DO
+      END IF
       first_channel = qs_ot_channel_index(1, kpoints%kp_range(1), nspin_ot)
       IF (local_init) ALLOCATE (local_s(2, SIZE(kpoints%kp_env)*nspin_ot), local_c(SIZE(kpoints%kp_env)*nspin_ot))
 
@@ -2134,9 +2841,9 @@ CONTAINS
             ! MO has an optimized energy and can be used directly by the existing output paths.
             nactive = nmo
             IF (.NOT. do_smear .AND. .NOT. optimize_virtuals) nactive = nocc
-            IF (nactive < 1 .OR. nactive > nmo) THEN
+            IF (nactive < 0 .OR. nactive > nmo) THEN
                CALL cp_abort(__LOCATION__, &
-                             "K-point OT requires at least one occupied orbital in every spin channel.")
+                             "K-point OT rank exceeds the available orbital space.")
             END IF
 
             IF (.NOT. do_smear .AND. nactive > nocc) THEN
@@ -2386,6 +3093,13 @@ CONTAINS
          END IF
          DO ispin = 1, nspin_ot
             ot_channel = qs_ot_channel_index(ispin, ikpoint, nspin_ot)
+            CALL dbcsr_get_info(scf_env%qs_ot_env(ot_channel)%matrix_c0, nfullcols_total=nocc)
+            IF (nocc == 0) THEN
+               CALL qs_ot_new_preconditioner(scf_env%qs_ot_env(ot_channel), &
+                                             scf_env%ot_preconditioner(ot_channel)%preconditioner)
+               NULLIFY (scf_env%qs_ot_env(ot_channel)%preconditioner)
+               CYCLE
+            END IF
             IF (ispin > 1 .AND. &
                 (prec_type == ot_precond_full_kinetic .OR. prec_type == ot_precond_s_inverse)) THEN
                source_channel = qs_ot_channel_index(1, ikpoint, nspin_ot)

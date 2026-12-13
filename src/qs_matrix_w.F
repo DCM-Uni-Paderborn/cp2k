@@ -48,6 +48,7 @@ MODULE qs_matrix_w
                                               kpoint_operator_get,&
                                               kpoint_operator_prepare,&
                                               kpoint_slot_ks
+   USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_matrix_pools,                 ONLY: mpools_get
    USE qs_mo_types,                     ONLY: get_mo_set,&
                                               mo_set_type
@@ -115,6 +116,7 @@ CONTAINS
                TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks_kp, matrix_s_kp, &
                                                                      matrix_w_kp
                TYPE(kpoint_type), POINTER                         :: kpoints
+               TYPE(qs_ks_env_type), POINTER                       :: ks_env
                TYPE(neighbor_list_set_p_type), DIMENSION(:), &
                   POINTER                                         :: sab_nl
 
@@ -124,6 +126,8 @@ CONTAINS
                                matrix_metric_kp=matrix_s_kp, &
                                sab_orb=sab_nl, &
                                mos=mos, &
+                               dft_control=dft_control, &
+                               ks_env=ks_env, &
                                kpoints=kpoints, &
                                scf_control=scf_control)
 
@@ -155,9 +159,10 @@ CONTAINS
                      CALL plus_u(qs_env, matrix_w=matrix_w_kp)
                   END IF
                END IF
-               ! Energy-weighted density matrices in real space.
-               IF (qs_upf_inverse_scf_active(qs_env%ks_env)) THEN
-                  CALL qs_upf_inverse_scf_weighted_images(qs_env%ks_env, matrix_w_kp)
+               ! energy weighted density matrices in real space
+               IF (qs_upf_inverse_scf_active(ks_env)) THEN
+                  ! UPF coefficients use the original atom images and their physical Bloch star.
+                  CALL qs_upf_inverse_scf_weighted_images(ks_env, matrix_w_kp)
                ELSE
                   CALL kpoint_density_transform(kpoints, matrix_w_kp, .TRUE., &
                                                 matrix_s_kp(1, 1)%matrix, sab_nl, fmwork)
@@ -183,7 +188,8 @@ CONTAINS
 
             CALL qs_rho_get(rho, rho_ao=rho_ao)
 
-            ! The UPF overlap response needs a Hermitian energy-weighted density at finite OT tolerance.
+            ! The UPF overlap response uses the symmetric energy-weighted density
+            ! also at a finite OT residual.
             symmetrize = .FALSE.
             IF (scf_control%use_ot) symmetrize = qs_upf_inverse_scf_active(qs_env%ks_env)
             nspin = SIZE(mos)

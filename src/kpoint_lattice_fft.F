@@ -28,6 +28,8 @@ MODULE kpoint_lattice_fft
    USE mathconstants,                   ONLY: gaussi,&
                                               twopi,&
                                               z_zero
+
+!$ USE omp_lib, ONLY: omp_get_max_threads
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -85,6 +87,8 @@ MODULE kpoint_lattice_fft
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER, PRIVATE :: fft_in(:) => NULL(), fft_out(:) => NULL()
    END TYPE k_grid_to_cell_work_type
 
+   PUBLIC :: lattice_fft_num_threads
+
    ! A real-output consumer may finish extraction directly in its next operator's layout.
    ! The FFT algorithm and its bounded panels remain shared with the array-output interface.
    TYPE, ABSTRACT :: lattice_fft_real_sink_type
@@ -114,6 +118,23 @@ MODULE kpoint_lattice_fft
    END INTERFACE
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief ...
+!> \param nfft ...
+!> \param nentries ...
+!> \return ...
+! **************************************************************************************************
+   INTEGER FUNCTION lattice_fft_num_threads(nfft, nentries) RESULT(nthreads)
+      INTEGER, DIMENSION(3), INTENT(IN)                  :: nfft
+      INTEGER, INTENT(IN)                                :: nentries
+
+      ! Two complex grids per worker plus an optional backend transpose buffer.
+      nthreads = 1
+!$    nthreads = omp_get_max_threads()
+      nthreads = INT(MIN(INT(nthreads, int_8), INT(MAX(1, nentries), int_8), &
+                         MAX(1_int_8, 64_int_8*1024_int_8**2/(48_int_8*PRODUCT(INT(nfft, int_8))))))
+   END FUNCTION lattice_fft_num_threads
 
 ! **************************************************************************************************
 !> \brief Test and map a uniformly shifted reciprocal grid or an explicitly allowed subset.

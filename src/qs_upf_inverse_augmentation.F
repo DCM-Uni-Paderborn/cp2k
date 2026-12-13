@@ -28,8 +28,6 @@ MODULE qs_upf_inverse_augmentation
                                               qs_ks_env_type
    USE qs_upf_inverse,                  ONLY: qs_upf_inverse_type
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_augmentation_type
-   USE upf_inverse,                     ONLY: upf_inverse_kinetic_evaluate,&
-                                              upf_inverse_kinetic_type
    USE uspp_augmentation,               ONLY: uspp_augmentation_collocate_atom,&
                                               uspp_augmentation_fourier,&
                                               uspp_augmentation_init,&
@@ -45,14 +43,40 @@ MODULE qs_upf_inverse_augmentation
 
    PUBLIC :: qs_upf_inverse_augmentation_type, qs_upf_inverse_augmentation_prepare
    PUBLIC :: qs_upf_inverse_augmentation_collocate, qs_upf_inverse_augmentation_integrate
+   PUBLIC :: qs_upf_inverse_augmentation_point
    PUBLIC :: qs_upf_inverse_augmentation_response, qs_upf_inverse_augmentation_release
    PUBLIC :: qs_upf_inverse_augmentation_fourier_collocate, &
              qs_upf_inverse_augmentation_fourier_integrate
    PUBLIC :: qs_upf_inverse_augmentation_fourier_response
-
-   PUBLIC :: qs_upf_inverse_kinetic_collocate, qs_upf_inverse_kinetic_operator
+   PUBLIC :: qs_upf_inverse_augmentation_has_support
+   PUBLIC :: qs_upf_inverse_augmentation_same_geometry
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Check whether two frames can share the original-Q projector operator.
+!> \param first First Bloch frame.
+!> \param second Other Bloch frame.
+!> \return Whether the physical geometry, image list and projector order match.
+! **************************************************************************************************
+   FUNCTION qs_upf_inverse_augmentation_same_geometry(first, second) RESULT(same)
+      TYPE(qs_upf_inverse_type), INTENT(IN)              :: first, second
+      LOGICAL                                            :: same
+
+      same = .FALSE.
+      IF (SIZE(first%coefficients, 1) /= SIZE(second%coefficients, 1)) RETURN
+      IF (SIZE(first%center_atoms) /= SIZE(second%center_atoms)) RETURN
+      IF (ANY(SHAPE(first%positions) /= SHAPE(second%positions))) RETURN
+      IF (ANY(SHAPE(first%images) /= SHAPE(second%images))) RETURN
+      IF (ANY(first%center_atoms /= second%center_atoms)) RETURN
+      IF (ANY(first%center_kinds /= second%center_kinds)) RETURN
+      IF (ANY(first%projector_first /= second%projector_first)) RETURN
+      IF (ANY(first%projector_last /= second%projector_last)) RETURN
+      IF (ANY(first%positions /= second%positions) .OR. ANY(first%cell /= second%cell)) RETURN
+      IF (ANY(first%images /= second%images)) RETURN
+      IF (first%point_comm%get_handle() /= second%point_comm%get_handle()) RETURN
+      same = .TRUE.
+   END FUNCTION qs_upf_inverse_augmentation_same_geometry
 
 ! **************************************************************************************************
 !> \brief Own original Q caches in the native magnetic-projector order, without changing QS state.
@@ -70,12 +94,14 @@ CONTAINS
       REAL(dp)                                           :: metric_difference
       TYPE(qs_kind_type), POINTER                        :: kinds(:)
 
-      CPASSERT((frame%atom_local .OR. frame%inverse%ready))
+      CPASSERT(frame%atom_local .OR. frame%inverse%ready)
       CALL get_ks_env(ks_env, qs_kind_set=kinds)
       CPASSERT(ASSOCIATED(kinds))
       ALLOCATE (augmentation%kinds(SIZE(kinds)))
       DO center = 1, SIZE(frame%center_atoms)
          ikind = frame%center_kinds(center)
+         IF (.NOT. kinds(ikind)%sgp_potential%upf_data%is_ultrasoft .AND. &
+             .NOT. kinds(ikind)%sgp_potential%upf_data%is_paw) CYCLE
          IF (augmentation%kinds(ikind)%nproj /= 0) CYCLE
          CALL uspp_augmentation_init(kinds(ikind)%sgp_potential%upf_data, &
                                      kinds(ikind)%sgp_potential%upf_projectors, augmentation%kinds(ikind))
@@ -95,22 +121,27 @@ CONTAINS
 !> \param augmentation ...
 !> \param projector_density Full Hermitian W P W^dagger, including occupations and k weights.
 !> \param density Local density, incremented without weights.
-!> \param gradient Local physical Cartesian density gradient, axis last, incremented.
+!> \param gradient Optional local physical Cartesian density gradient, axis last, incremented.
 !> \param points Optional evaluation points, independent of the frame's defining quadrature.
+!> \param laplacian Optional accumulated Cartesian Laplacian of the original Q augmentation.
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_augmentation_collocate(frame, augmentation, projector_density, density, gradient, points)
+   SUBROUTINE qs_upf_inverse_augmentation_collocate(frame, augmentation, projector_density, density, gradient, &
+                                                    points, laplacian)
       TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
       TYPE(qs_upf_inverse_augmentation_type), INTENT(IN) :: augmentation
       COMPLEX(dp), INTENT(IN)                            :: projector_density(:, :)
-      REAL(dp), INTENT(INOUT)                            :: density(:), gradient(:, :)
+      REAL(dp), INTENT(INOUT)                            :: density(:)
+      REAL(dp), INTENT(INOUT), OPTIONAL                  :: gradient(:, :)
       REAL(dp), INTENT(IN), OPTIONAL                     :: points(:, :)
+      REAL(dp), INTENT(INOUT), OPTIONAL                  :: laplacian(:)
 
       INTEGER                                            :: atom, center, first, ikind, image, last, &
                                                             n
-      REAL(dp)                                           :: hermiticity, position(3), tolerance
+      REAL(dp)                                           :: hermiticity, lower(3), position(3), &
+                                                            tolerance, upper(3)
       REAL(dp), ALLOCATABLE                              :: displacements(:, :), g(:, :)
 
-      CPASSERT((frame%atom_local .OR. frame%inverse%ready))
+      CPASSERT(frame%atom_local .OR. frame%inverse%ready)
       n = SIZE(frame%coefficients, 1)
       CPASSERT(ALL(SHAPE(projector_density) == [n, n]))
       IF (PRESENT(points)) THEN
@@ -118,30 +149,105 @@ CONTAINS
       ELSE
          CPASSERT(SIZE(density) == SIZE(frame%weights))
       END IF
-      CPASSERT(ALL(SHAPE(gradient) == [SIZE(density), 3]))
+      IF (PRESENT(gradient)) THEN
+         CPASSERT(ALL(SHAPE(gradient) == [SIZE(density), 3]))
+         ALLOCATE (g(3, SIZE(density)), SOURCE=0.0_dp)
+      END IF
       tolerance = 128.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(projector_density)))
       hermiticity = MAXVAL(ABS(projector_density - CONJG(TRANSPOSE(projector_density))))
       CPASSERT(hermiticity <= tolerance)
-      ALLOCATE (displacements(3, SIZE(density)), g(3, SIZE(density)))
-      g = 0.0_dp
+      ALLOCATE (displacements(3, SIZE(density)))
+      IF (PRESENT(points)) THEN
+         lower = MINVAL(points, DIM=2)
+         upper = MAXVAL(points, DIM=2)
+      ELSE
+         lower = MINVAL(frame%points, DIM=2)
+         upper = MAXVAL(frame%points, DIM=2)
+      END IF
       DO center = 1, SIZE(frame%center_atoms)
          atom = frame%center_atoms(center)
          ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
          first = frame%projector_first(center)
          last = frame%projector_last(center)
          DO image = 1, SIZE(frame%images, 2)
             position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
+            IF (.NOT. qs_upf_inverse_augmentation_has_support(position, augmentation%kinds(ikind)%realspace_radius, &
+                                                              lower, upper)) CYCLE
             IF (PRESENT(points)) THEN
                displacements(:, :) = points - SPREAD(position, 2, SIZE(density))
             ELSE
                displacements(:, :) = frame%points - SPREAD(position, 2, SIZE(density))
             END IF
             CALL uspp_augmentation_collocate_atom(augmentation%kinds(ikind), displacements, &
-                                                  REAL(projector_density(first:last, first:last), dp), density, g)
+                                                  REAL(projector_density(first:last, first:last), dp), density, g, laplacian)
          END DO
       END DO
-      gradient = gradient + TRANSPOSE(g)
+      IF (PRESENT(gradient)) gradient = gradient + TRANSPOSE(g)
    END SUBROUTINE qs_upf_inverse_augmentation_collocate
+
+! **************************************************************************************************
+!> \brief Original point Q matrix restricted to centers whose radial support contains the point.
+!>        Keep periodic images in the charge kernel, without Bloch phases. The returned indices
+!>        select the corresponding rows of the transformed projector matrix for every k point.
+!> \param frame Original geometry and projector ordering.
+!> \param augmentation Original radial and angular charge kernels.
+!> \param point Cartesian point in bohr.
+!> \param indices Global projector rows contributing at this point.
+!> \param kernel Symmetric point kernel in the returned row order, without integration weights.
+! **************************************************************************************************
+   SUBROUTINE qs_upf_inverse_augmentation_point(frame, augmentation, point, indices, kernel)
+      TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
+      TYPE(qs_upf_inverse_augmentation_type), INTENT(IN) :: augmentation
+      REAL(dp), INTENT(IN)                               :: point(3)
+      INTEGER, ALLOCATABLE, INTENT(OUT)                  :: indices(:)
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: kernel(:, :)
+
+      INTEGER                                            :: atom, center, first, i, ikind, image, &
+                                                            last, n, offset
+      LOGICAL, ALLOCATABLE                               :: active(:)
+      REAL(dp)                                           :: displacement(3), position(3)
+      REAL(dp), ALLOCATABLE                              :: block(:, :)
+
+      ALLOCATE (active(SIZE(frame%center_atoms)), SOURCE=.FALSE.)
+      n = 0
+      DO center = 1, SIZE(active)
+         ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
+         atom = frame%center_atoms(center)
+         DO image = 1, SIZE(frame%images, 2)
+            position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
+            IF (SUM((point - position)**2) > augmentation%kinds(ikind)%realspace_radius**2) CYCLE
+            active(center) = .TRUE.
+            EXIT
+         END DO
+         IF (active(center)) n = n + augmentation%kinds(ikind)%nproj
+      END DO
+      ALLOCATE (indices(n), kernel(n, n))
+      kernel = 0.0_dp
+      offset = 0
+      DO center = 1, SIZE(active)
+         IF (.NOT. active(center)) CYCLE
+         atom = frame%center_atoms(center)
+         ikind = frame%center_kinds(center)
+         first = frame%projector_first(center)
+         last = frame%projector_last(center)
+         n = last - first + 1
+         CPASSERT(n == augmentation%kinds(ikind)%nproj)
+         indices(offset + 1:offset + n) = [(i, i=first, last)]
+         ALLOCATE (block(n, n))
+         DO image = 1, SIZE(frame%images, 2)
+            position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
+            displacement = point - position
+            IF (SUM(displacement**2) > augmentation%kinds(ikind)%realspace_radius**2) CYCLE
+            CALL uspp_augmentation_realspace(augmentation%kinds(ikind), displacement, block)
+            kernel(offset + 1:offset + n, offset + 1:offset + n) = &
+               kernel(offset + 1:offset + n, offset + 1:offset + n) + block
+         END DO
+         DEALLOCATE (block)
+         offset = offset + n
+      END DO
+   END SUBROUTINE qs_upf_inverse_augmentation_point
 
 ! **************************************************************************************************
 !> \brief Integrate the adjoint of the same original charge/gradient image sum, with one reduction.
@@ -153,18 +259,20 @@ CONTAINS
 !> \param points Optional evaluation points, required with weights and comm.
 !> \param weights Optional measure of the evaluation quadrature, including any partition weights.
 !> \param comm Optional communicator distributing the evaluation points.
+!> \param vlaplacian Optional potential conjugate to the Cartesian density Laplacian.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_augmentation_integrate(frame, augmentation, vdensity, vgradient, projector_operator, &
-                                                    points, weights, comm)
+                                                    points, weights, comm, vlaplacian)
       TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
       TYPE(qs_upf_inverse_augmentation_type), INTENT(IN) :: augmentation
       REAL(dp), INTENT(IN)                               :: vdensity(:), vgradient(:, :)
       COMPLEX(dp), INTENT(OUT)                           :: projector_operator(:, :)
       REAL(dp), INTENT(IN), OPTIONAL                     :: points(:, :), weights(:)
       TYPE(mp_comm_type), INTENT(IN), OPTIONAL           :: comm
+      REAL(dp), INTENT(IN), OPTIONAL                     :: vlaplacian(:)
 
       INTEGER                                            :: atom, center, first, ikind, image, last
-      REAL(dp)                                           :: position(3)
+      REAL(dp)                                           :: lower(3), position(3), upper(3)
       REAL(dp), ALLOCATABLE                              :: displacements(:, :), matrix(:, :)
 
       CALL check_operator(frame, vdensity, vgradient, projector_operator, points)
@@ -176,22 +284,32 @@ CONTAINS
       END IF
       projector_operator = CMPLX(0.0_dp, 0.0_dp, dp)
       ALLOCATE (displacements(3, SIZE(vdensity)))
+      IF (PRESENT(points)) THEN
+         lower = MINVAL(points, DIM=2)
+         upper = MAXVAL(points, DIM=2)
+      ELSE
+         lower = MINVAL(frame%points, DIM=2)
+         upper = MAXVAL(frame%points, DIM=2)
+      END IF
       DO center = 1, SIZE(frame%center_atoms)
          atom = frame%center_atoms(center)
          ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
          first = frame%projector_first(center)
          last = frame%projector_last(center)
          ALLOCATE (matrix(last - first + 1, last - first + 1))
          DO image = 1, SIZE(frame%images, 2)
             position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
+            IF (.NOT. qs_upf_inverse_augmentation_has_support(position, augmentation%kinds(ikind)%realspace_radius, &
+                                                              lower, upper)) CYCLE
             IF (PRESENT(points)) THEN
                displacements(:, :) = points - SPREAD(position, 2, SIZE(vdensity))
                CALL uspp_augmentation_integrate_atom(augmentation%kinds(ikind), displacements, weights, &
-                                                     vdensity, TRANSPOSE(vgradient), matrix)
+                                                     vdensity, TRANSPOSE(vgradient), matrix, v_laplacian=vlaplacian)
             ELSE
                displacements(:, :) = frame%points - SPREAD(position, 2, SIZE(vdensity))
                CALL uspp_augmentation_integrate_atom(augmentation%kinds(ikind), displacements, frame%weights, &
-                                                     vdensity, TRANSPOSE(vgradient), matrix)
+                                                     vdensity, TRANSPOSE(vgradient), matrix, v_laplacian=vlaplacian)
             END IF
             projector_operator(first:last, first:last) = projector_operator(first:last, first:last) + matrix
          END DO
@@ -203,6 +321,28 @@ CONTAINS
          CALL frame%point_comm%sum(projector_operator)
       END IF
    END SUBROUTINE qs_upf_inverse_augmentation_integrate
+
+! **************************************************************************************************
+!> \brief Exclude only images whose compact radial support cannot intersect the point bounds.
+!>        Empty local point sets remain empty. Retain a roundoff margin at box boundaries.
+!> \param position Image center in Cartesian coordinates.
+!> \param radius Radius of the compact augmentation kernel.
+!> \param lower Componentwise lower point bounds.
+!> \param upper Componentwise upper point bounds.
+!> \return Whether this image may contribute at a local point.
+! **************************************************************************************************
+   FUNCTION qs_upf_inverse_augmentation_has_support(position, radius, lower, upper) RESULT(active)
+      REAL(dp), INTENT(IN)                               :: position(3), radius, lower(3), upper(3)
+      LOGICAL                                            :: active
+
+      REAL(dp)                                           :: margin
+
+      active = .FALSE.
+      IF (ANY(lower > upper)) RETURN
+      margin = 64.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, radius, MAXVAL(ABS(position)), &
+                                           MAXVAL(ABS(lower)), MAXVAL(ABS(upper)))
+      active = ALL(position >= lower - radius - margin .AND. position <= upper + radius + margin)
+   END FUNCTION qs_upf_inverse_augmentation_has_support
 
 ! **************************************************************************************************
 !> \brief Original Q Fourier kernel projected onto the real tensor-product grid.
@@ -313,14 +453,15 @@ CONTAINS
 !> \param augmentation Original kernels; only their bounded Fourier caches are updated.
 !> \param projector_density Full Hermitian W P W^dagger, with occupations and k weights.
 !> \param density Matching native real density, incremented.
-!> \param gradient Matching physical Cartesian density gradient, incremented.
+!> \param gradient Optional physical Cartesian density gradient, incremented.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_augmentation_fourier_collocate(frame, augmentation, projector_density, density, gradient)
       TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
       TYPE(qs_upf_inverse_augmentation_type), &
          INTENT(INOUT)                                   :: augmentation
       COMPLEX(dp), INTENT(IN)                            :: projector_density(:, :)
-      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density, gradient(3)
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density
+      TYPE(pw_r3d_rs_type), INTENT(INOUT), OPTIONAL      :: gradient(3)
 
       COMPLEX(dp), ALLOCATABLE                           :: kernel(:, :)
       INTEGER                                            :: atom, axis, center, first, ikind, index, &
@@ -335,12 +476,12 @@ CONTAINS
       hermiticity = MAXVAL(ABS(projector_density - CONJG(TRANSPOSE(projector_density))))
       CPASSERT(hermiticity <= tolerance)
       CALL charge_g%create(density%pw_grid)
-      CALL derivative_g%create(density%pw_grid)
       CALL work_r%create(density%pw_grid)
       charge_g%array = CMPLX(0.0_dp, 0.0_dp, dp)
       DO center = 1, SIZE(frame%center_atoms)
          atom = frame%center_atoms(center)
          ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
          first = frame%projector_first(center)
          last = frame%projector_last(center)
          CALL uspp_augmentation_prepare_fourier(augmentation%kinds(ikind), density%pw_grid%g)
@@ -354,19 +495,22 @@ CONTAINS
       END DO
       CALL pw_transfer(charge_g, work_r)
       density%array = density%array + work_r%array
-      ! Retain the same real function for gradients, including the FULLSPACE Nyquist projection.
-      CALL pw_transfer(work_r, charge_g)
-      DO axis = 1, 3
-         CPASSERT(ASSOCIATED(gradient(axis)%pw_grid, density%pw_grid))
-         orders = 0
-         orders(axis) = 1
-         derivative_g%array = charge_g%array
-         CALL pw_derive(derivative_g, orders)
-         CALL pw_transfer(derivative_g, work_r)
-         gradient(axis)%array = gradient(axis)%array + work_r%array
-      END DO
+      IF (PRESENT(gradient)) THEN
+         ! Retain the same real function for gradients, including the FULLSPACE Nyquist projection.
+         CALL derivative_g%create(density%pw_grid)
+         CALL pw_transfer(work_r, charge_g)
+         DO axis = 1, 3
+            CPASSERT(ASSOCIATED(gradient(axis)%pw_grid, density%pw_grid))
+            orders = 0
+            orders(axis) = 1
+            derivative_g%array = charge_g%array
+            CALL pw_derive(derivative_g, orders)
+            CALL pw_transfer(derivative_g, work_r)
+            gradient(axis)%array = gradient(axis)%array + work_r%array
+         END DO
+         CALL derivative_g%release()
+      END IF
       CALL charge_g%release()
-      CALL derivative_g%release()
       CALL work_r%release()
    END SUBROUTINE qs_upf_inverse_augmentation_fourier_collocate
 
@@ -388,23 +532,29 @@ CONTAINS
       COMPLEX(dp), INTENT(OUT)                           :: projector_operator(:, :)
 
       INTEGER                                            :: atom, center, first, ikind, last
+      LOGICAL                                            :: active
       REAL(dp), ALLOCATABLE                              :: matrix(:, :), multiplicity(:)
       TYPE(pw_c1d_gs_type)                               :: potential_g
 
       CALL check_fourier_grid(frame, vdensity%pw_grid)
       CPASSERT(ALL(SHAPE(projector_operator) == SIZE(frame%coefficients, 1)))
       CALL potential_g%create(vdensity%pw_grid)
-      CALL fourier_potential(vdensity, vgradient, potential_g)
+      CALL fourier_potential(vdensity, vgradient, potential_g, active)
+      projector_operator = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (.NOT. active) THEN
+         CALL potential_g%release()
+         RETURN
+      END IF
       ALLOCATE (multiplicity(SIZE(potential_g%array)))
       multiplicity = 1.0_dp
       IF (vdensity%pw_grid%grid_span == HALFSPACE) THEN
          multiplicity = 2.0_dp
          IF (vdensity%pw_grid%have_g0) multiplicity(1) = 1.0_dp
       END IF
-      projector_operator = CMPLX(0.0_dp, 0.0_dp, dp)
       DO center = 1, SIZE(frame%center_atoms)
          atom = frame%center_atoms(center)
          ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
          first = frame%projector_first(center)
          last = frame%projector_last(center)
          ALLOCATE (matrix(last - first + 1, last - first + 1))
@@ -432,10 +582,11 @@ CONTAINS
 !> \param vdensity_response Response of the unweighted potential at each moving grid row.
 !> \param vgradient_response Response of the Cartesian conjugate potentials at each grid row.
 !> \param response Original-Q projector operator response, overwritten and reduced once.
+!> \param projector_operator Optional unperturbed operator from the same quadrature.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_augmentation_fourier_response(frame, augmentation, vdensity, vgradient, &
                                                            atom_response, cell_response, vdensity_response, &
-                                                           vgradient_response, response)
+                                                           vgradient_response, response, projector_operator)
       TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
       TYPE(qs_upf_inverse_augmentation_type), &
          INTENT(INOUT)                                   :: augmentation
@@ -443,9 +594,12 @@ CONTAINS
       REAL(dp), INTENT(IN)                               :: atom_response(:, :), cell_response(3, 3)
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: vdensity_response, vgradient_response(3)
       COMPLEX(dp), INTENT(OUT)                           :: response(:, :)
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: projector_operator(:, :)
 
       INTEGER                                            :: atom, axis, center, first, ikind, info, &
                                                             last, second
+      LOGICAL                                            :: active, active_gradient(3), &
+                                                            active_response, cell_moves
       REAL(dp)                                           :: cell_inverse(3, 3), displacement(3), &
                                                             strain(3, 3), volume_response
       REAL(dp), ALLOCATABLE :: derivative(:, :, :), g_response(:, :), matrix(:, :), &
@@ -461,23 +615,30 @@ CONTAINS
       CALL invmat(cell_inverse, info)
       CPASSERT(info == 0)
       strain = MATMUL(cell_response, cell_inverse)
+      cell_moves = ANY(strain /= 0.0_dp)
       volume_response = strain(1, 1) + strain(2, 2) + strain(3, 3)
-      ALLOCATE (g_response(3, SIZE(vdensity%pw_grid%g, 2)))
-      g_response(:, :) = -MATMUL(TRANSPOSE(strain), vdensity%pw_grid%g)
       CALL potential_g%create(vdensity%pw_grid)
       CALL response_g%create(vdensity%pw_grid)
-      CALL derivative_g%create(vdensity%pw_grid)
-      CALL work_r%create(vdensity%pw_grid)
-      CALL fourier_potential(vdensity, vgradient, potential_g)
-      CALL fourier_potential(vdensity_response, vgradient_response, response_g)
-      ! Differentiate -div(vgradient) itself. Its real-grid projection is the same as in the adjoint.
-      DO axis = 1, 3
-         CALL pw_transfer(vgradient(axis), derivative_g)
-         derivative_g%array = derivative_g%array*CMPLX(0.0_dp, -g_response(axis, :), dp)
-         CALL pw_transfer(derivative_g, work_r)
-         CALL pw_transfer(work_r, derivative_g)
-         response_g%array = response_g%array + derivative_g%array
-      END DO
+      CALL fourier_potential(vdensity, vgradient, potential_g, active, active_gradient)
+      CALL fourier_potential(vdensity_response, vgradient_response, response_g, active_response)
+      IF (ANY(active_gradient) .AND. cell_moves) THEN
+         ALLOCATE (g_response, MOLD=vdensity%pw_grid%g)
+         g_response(:, :) = -MATMUL(TRANSPOSE(strain), vdensity%pw_grid%g)
+         CALL derivative_g%create(vdensity%pw_grid)
+         CALL work_r%create(vdensity%pw_grid)
+         ! Differentiate -div(vgradient) using the same real-grid projection as the adjoint.
+         DO axis = 1, 3
+            IF (.NOT. active_gradient(axis)) CYCLE
+            CALL pw_transfer(vgradient(axis), derivative_g)
+            derivative_g%array = derivative_g%array*CMPLX(0.0_dp, -g_response(axis, :), dp)
+            CALL pw_transfer(derivative_g, work_r)
+            CALL pw_transfer(work_r, derivative_g)
+            response_g%array = response_g%array + derivative_g%array
+         END DO
+         CALL derivative_g%release()
+         CALL work_r%release()
+         active_response = .TRUE.
+      END IF
       ALLOCATE (multiplicity(SIZE(potential_g%array)))
       multiplicity = 1.0_dp
       IF (vdensity%pw_grid%grid_span == HALFSPACE) THEN
@@ -485,36 +646,54 @@ CONTAINS
          IF (vdensity%pw_grid%have_g0) multiplicity(1) = 1.0_dp
       END IF
       response = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (PRESENT(projector_operator)) THEN
+         CPASSERT(ALL(SHAPE(projector_operator) == SHAPE(response)))
+         projector_operator = CMPLX(0.0_dp, 0.0_dp, dp)
+      END IF
       DO center = 1, SIZE(frame%center_atoms)
          atom = frame%center_atoms(center)
          ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
          first = frame%projector_first(center)
          last = frame%projector_last(center)
-         ALLOCATE (matrix(last - first + 1, last - first + 1), &
-                   potential_matrix(last - first + 1, last - first + 1), &
-                   derivative(last - first + 1, last - first + 1, 3), &
-                   strain_matrix(last - first + 1, last - first + 1, 3, 3))
-         CALL uspp_augmentation_prepare_fourier(augmentation%kinds(ikind), vdensity%pw_grid%g)
-         CALL augmentation_grid_integrate(augmentation%kinds(ikind), vdensity%pw_grid, &
-                                       frame%positions(:, atom), potential_g%array, multiplicity, matrix, derivative, strain_matrix)
-         CALL augmentation_grid_integrate(augmentation%kinds(ikind), vdensity%pw_grid, &
-                                          frame%positions(:, atom), response_g%array, multiplicity, potential_matrix)
          displacement = atom_response(:, atom) - MATMUL(strain, frame%positions(:, atom))
+         ALLOCATE (matrix(last - first + 1, last - first + 1), &
+                   potential_matrix(last - first + 1, last - first + 1))
+         CALL uspp_augmentation_prepare_fourier(augmentation%kinds(ikind), vdensity%pw_grid%g)
+         matrix = 0.0_dp
+         IF (active) THEN
+            IF (ANY(displacement /= 0.0_dp)) ALLOCATE (derivative(last - first + 1, last - first + 1, 3))
+            IF (cell_moves) ALLOCATE (strain_matrix(last - first + 1, last - first + 1, 3, 3))
+            CALL augmentation_grid_integrate(augmentation%kinds(ikind), vdensity%pw_grid, &
+                                             frame%positions(:, atom), potential_g%array, multiplicity, &
+                                             matrix, derivative, strain_matrix)
+         END IF
+         IF (PRESENT(projector_operator)) projector_operator(first:last, first:last) = matrix
+         potential_matrix = 0.0_dp
+         IF (active_response) THEN
+            CALL augmentation_grid_integrate(augmentation%kinds(ikind), vdensity%pw_grid, &
+                                             frame%positions(:, atom), response_g%array, multiplicity, potential_matrix)
+         END IF
          matrix(:, :) = volume_response*matrix + potential_matrix
          DO axis = 1, 3
-            matrix(:, :) = matrix + displacement(axis)*derivative(:, :, axis)
-            DO second = 1, 3
-               matrix(:, :) = matrix + strain(axis, second)*strain_matrix(:, :, axis, second)
-            END DO
+            IF (ALLOCATED(derivative)) matrix(:, :) = matrix + displacement(axis)*derivative(:, :, axis)
+            IF (ALLOCATED(strain_matrix)) THEN
+               DO second = 1, 3
+                  matrix(:, :) = matrix + strain(axis, second)*strain_matrix(:, :, axis, second)
+               END DO
+            END IF
          END DO
          response(first:last, first:last) = matrix
-         DEALLOCATE (matrix, potential_matrix, derivative, strain_matrix)
+         IF (ALLOCATED(derivative)) DEALLOCATE (derivative)
+         IF (ALLOCATED(strain_matrix)) DEALLOCATE (strain_matrix)
+         DEALLOCATE (matrix, potential_matrix)
       END DO
-      IF (vdensity%pw_grid%para%mode /= PW_MODE_LOCAL) CALL frame%point_comm%sum(response)
+      IF (vdensity%pw_grid%para%mode /= PW_MODE_LOCAL) THEN
+         CALL frame%point_comm%sum(response)
+         IF (PRESENT(projector_operator)) CALL frame%point_comm%sum(projector_operator)
+      END IF
       CALL potential_g%release()
       CALL response_g%release()
-      CALL derivative_g%release()
-      CALL work_r%release()
    END SUBROUTINE qs_upf_inverse_augmentation_fourier_response
 
 ! **************************************************************************************************
@@ -522,21 +701,39 @@ CONTAINS
 !> \param vdensity ...
 !> \param vgradient ...
 !> \param potential_g Allocated matching Fourier field, overwritten.
+!> \param active Whether any input field is nonzero anywhere on the grid.
+!> \param active_gradient Optional per-component activity for the cell derivative.
 ! **************************************************************************************************
-   SUBROUTINE fourier_potential(vdensity, vgradient, potential_g)
+   SUBROUTINE fourier_potential(vdensity, vgradient, potential_g, active, active_gradient)
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: vdensity, vgradient(3)
       TYPE(pw_c1d_gs_type), INTENT(INOUT)                :: potential_g
+      LOGICAL, INTENT(OUT)                               :: active
+      LOGICAL, INTENT(OUT), OPTIONAL                     :: active_gradient(3)
 
-      INTEGER                                            :: axis, orders(3)
+      INTEGER                                            :: axis, nonzero(0:3), orders(3)
       TYPE(pw_c1d_gs_type)                               :: derivative_g
       TYPE(pw_r3d_rs_type)                               :: work_r
 
       CPASSERT(ASSOCIATED(potential_g%pw_grid, vdensity%pw_grid))
-      CALL derivative_g%create(vdensity%pw_grid)
-      CALL work_r%create(vdensity%pw_grid)
-      CALL pw_transfer(vdensity, potential_g)
+      nonzero(0) = MERGE(1, 0, ANY(vdensity%array /= 0.0_dp))
       DO axis = 1, 3
          CPASSERT(ASSOCIATED(vgradient(axis)%pw_grid, vdensity%pw_grid))
+         nonzero(axis) = MERGE(1, 0, ANY(vgradient(axis)%array /= 0.0_dp))
+      END DO
+      ! Ranks with empty slabs must make the same collective FFT calls as their peers.
+      IF (vdensity%pw_grid%para%mode /= PW_MODE_LOCAL) CALL vdensity%pw_grid%para%group%max(nonzero)
+      active = ANY(nonzero /= 0)
+      IF (PRESENT(active_gradient)) active_gradient = nonzero(1:3) /= 0
+      IF (nonzero(0) /= 0) THEN
+         CALL pw_transfer(vdensity, potential_g)
+      ELSE
+         potential_g%array = CMPLX(0.0_dp, 0.0_dp, dp)
+      END IF
+      IF (ALL(nonzero(1:3) == 0)) RETURN
+      CALL derivative_g%create(vdensity%pw_grid)
+      CALL work_r%create(vdensity%pw_grid)
+      DO axis = 1, 3
+         IF (nonzero(axis) == 0) CYCLE
          orders = 0
          orders(axis) = 1
          CALL pw_transfer(vgradient(axis), derivative_g)
@@ -561,17 +758,12 @@ CONTAINS
       INTEGER                                            :: axis
       REAL(dp)                                           :: difference, tolerance
 
-      CPASSERT((frame%atom_local .OR. frame%inverse%ready) .AND. ASSOCIATED(grid))
+      CPASSERT(frame%atom_local .OR. frame%inverse%ready)
+      CPASSERT(ASSOCIATED(grid))
       CPASSERT(ASSOCIATED(grid%g) .AND. grid%vol > 0.0_dp)
       ! The quadrature follows the real-space rectangle, not the reciprocal block.
-      IF (frame%coarse_points >= 0) THEN
-         CPASSERT(frame%coarse_points == PRODUCT(MAX(0, grid%npts_local)))
-         CPASSERT(SIZE(frame%weights) == frame%coarse_points + 2*frame%patch_points)
-         CPASSERT(ALL(frame%weights(:frame%coarse_points) == grid%dvol))
-      ELSE
-         CPASSERT(SIZE(frame%weights) == PRODUCT(MAX(0, grid%npts_local)))
-         CPASSERT(ALL(frame%weights == grid%dvol))
-      END IF
+      CPASSERT(SIZE(frame%weights) == PRODUCT(MAX(0, grid%npts_local)))
+      CPASSERT(ALL(frame%weights == grid%dvol))
       CPASSERT(grid%grid_span == FULLSPACE .OR. grid%grid_span == HALFSPACE)
       IF (grid%grid_span == HALFSPACE) THEN
          CPASSERT(ALL(MODULO(grid%npts, 2) == 1))
@@ -605,10 +797,13 @@ CONTAINS
 !> \param points Optional evaluation points, required with weights and comm.
 !> \param weights Optional measure of the evaluation quadrature.
 !> \param comm Optional communicator distributing the evaluation points.
+!> \param vlaplacian Optional potential conjugate to the Cartesian density Laplacian.
+!> \param vlaplacian_response Optional explicit response of vlaplacian.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_augmentation_response(frame, augmentation, vdensity, vgradient, &
                                                    point_response, atom_response, cell_response, weights_response, &
-                                                   vdensity_response, vgradient_response, response, points, weights, comm)
+                                                   vdensity_response, vgradient_response, response, points, weights, &
+                                                   comm, vlaplacian, vlaplacian_response)
       TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
       TYPE(qs_upf_inverse_augmentation_type), INTENT(IN) :: augmentation
       REAL(dp), INTENT(IN) :: vdensity(:), vgradient(:, :), point_response(:, :), &
@@ -617,12 +812,16 @@ CONTAINS
       COMPLEX(dp), INTENT(OUT)                           :: response(:, :)
       REAL(dp), INTENT(IN), OPTIONAL                     :: points(:, :), weights(:)
       TYPE(mp_comm_type), INTENT(IN), OPTIONAL           :: comm
+      REAL(dp), INTENT(IN), OPTIONAL                     :: vlaplacian(:), vlaplacian_response(:)
 
       INTEGER                                            :: atom, axis, center, first, ikind, image, &
                                                             last, n, point
-      REAL(dp)                                           :: dr(3), position(3), r(3), radius2, weight
+      REAL(dp)                                           :: dr(3), lower(3), position(3), r(3), &
+                                                            radius, radius2, upper(3), weight
       REAL(dp), ALLOCATABLE                              :: dq(:, :, :), dterm(:, :), &
-                                                            hq(:, :, :, :), q(:, :), term(:, :)
+                                                            hq(:, :, :, :), laplace_q(:, :), &
+                                                            laplace_q_gradient(:, :, :), q(:, :), &
+                                                            term(:, :)
 
       CALL check_operator(frame, vdensity, vgradient, response, points)
       IF (PRESENT(points)) THEN
@@ -636,17 +835,35 @@ CONTAINS
       CPASSERT(SIZE(weights_response) == SIZE(vdensity))
       CPASSERT(SIZE(vdensity_response) == SIZE(vdensity))
       CPASSERT(ALL(SHAPE(vgradient_response) == SHAPE(vgradient)))
+      IF (PRESENT(vlaplacian)) THEN
+         CPASSERT(SIZE(vlaplacian) == SIZE(vdensity))
+      END IF
+      IF (PRESENT(vlaplacian_response)) THEN
+         CPASSERT(SIZE(vlaplacian_response) == SIZE(vdensity))
+      END IF
       response = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (PRESENT(points)) THEN
+         lower = MINVAL(points, DIM=2)
+         upper = MAXVAL(points, DIM=2)
+      ELSE
+         lower = MINVAL(frame%points, DIM=2)
+         upper = MAXVAL(frame%points, DIM=2)
+      END IF
       DO center = 1, SIZE(frame%center_atoms)
          atom = frame%center_atoms(center)
          ikind = frame%center_kinds(center)
+         IF (augmentation%kinds(ikind)%nproj == 0) CYCLE
          first = frame%projector_first(center)
          last = frame%projector_last(center)
          n = last - first + 1
-         radius2 = augmentation%kinds(ikind)%realspace_radius**2
+         radius = augmentation%kinds(ikind)%realspace_radius
+         radius2 = radius**2
          ALLOCATE (q(n, n), dq(n, n, 3), hq(n, n, 3, 3), term(n, n), dterm(n, n))
+         IF (PRESENT(vlaplacian) .OR. PRESENT(vlaplacian_response)) ALLOCATE (laplace_q(n, n))
+         IF (PRESENT(vlaplacian)) ALLOCATE (laplace_q_gradient(n, n, 3))
          DO image = 1, SIZE(frame%images, 2)
             position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
+            IF (.NOT. qs_upf_inverse_augmentation_has_support(position, radius, lower, upper)) CYCLE
             DO point = 1, SIZE(vdensity)
                IF (PRESENT(points)) THEN
                   r = points(:, point) - position
@@ -657,7 +874,7 @@ CONTAINS
                END IF
                IF (DOT_PRODUCT(r, r) > radius2) CYCLE
                dr = point_response(:, point) - atom_response(:, atom) - MATMUL(cell_response, REAL(frame%images(:, image), dp))
-               CALL uspp_augmentation_realspace(augmentation%kinds(ikind), r, q, dq, hq)
+               CALL uspp_augmentation_realspace(augmentation%kinds(ikind), r, q, dq, hq, laplace_q, laplace_q_gradient)
                term(:, :) = vdensity(point)*q
                dterm(:, :) = vdensity_response(point)*q
                DO axis = 1, 3
@@ -667,11 +884,20 @@ CONTAINS
                   dterm(:, :) = dterm + vgradient(point, axis)*(hq(:, :, axis, 1)*dr(1) + &
                                                                 hq(:, :, axis, 2)*dr(2) + hq(:, :, axis, 3)*dr(3))
                END DO
+               IF (PRESENT(vlaplacian)) THEN
+                  term(:, :) = term + vlaplacian(point)*laplace_q
+                  DO axis = 1, 3
+                     dterm(:, :) = dterm + vlaplacian(point)*laplace_q_gradient(:, :, axis)*dr(axis)
+                  END DO
+               END IF
+               IF (PRESENT(vlaplacian_response)) dterm(:, :) = dterm + vlaplacian_response(point)*laplace_q
                response(first:last, first:last) = response(first:last, first:last) + &
                                                   weight*dterm + weights_response(point)*term
             END DO
          END DO
          DEALLOCATE (q, dq, hq, term, dterm)
+         IF (ALLOCATED(laplace_q)) DEALLOCATE (laplace_q)
+         IF (ALLOCATED(laplace_q_gradient)) DEALLOCATE (laplace_q_gradient)
       END DO
       IF (PRESENT(comm)) THEN
          CALL comm%sum(response)
@@ -716,224 +942,5 @@ CONTAINS
 
       augmentation = empty
    END SUBROUTINE qs_upf_inverse_augmentation_release
-
-! **************************************************************************************************
-!> \brief Periodic valence kinetic augmentation.
-!>        Same-center kernels have no Bloch phase. Coupled inverse coefficients retain all k data.
-!> \param frame Original defining inverse with the common finite image list.
-!> \param kinetic Kind-indexed partial-wave kernels for ultrasoft datasets.
-!> \param points Cartesian evaluation points, without partition weights.
-!> \param matrix Hermitian AO occupations for one spin and k point, without mesh weights.
-!> \param density Periodic kinetic augmentation, overwritten with factor one half.
-! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_kinetic_collocate(frame, kinetic, points, matrix, density)
-      TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
-      TYPE(upf_inverse_kinetic_type), INTENT(IN)         :: kinetic(:)
-      REAL(dp), INTENT(IN)                               :: points(:, :)
-      COMPLEX(dp), INTENT(IN)                            :: matrix(:, :)
-      REAL(dp), INTENT(OUT)                              :: density(:)
-
-      COMPLEX(dp), ALLOCATABLE                           :: projected(:, :)
-      INTEGER                                            :: atom, center, first, ikind, image, last, &
-                                                            n, nao, np, point
-      REAL(dp)                                           :: lower(3), position(3), radius, upper(3)
-      REAL(dp), ALLOCATABLE                              :: kernel(:, :)
-
-      nao = SIZE(frame%coefficients, 2)
-      np = SIZE(points, 2)
-      CPASSERT(frame%atom_local .OR. frame%inverse%ready)
-      CPASSERT(SIZE(points, 1) == 3)
-      CPASSERT(ALL(SHAPE(matrix) == [nao, nao]) .AND. SIZE(density) == np)
-      density = 0.0_dp
-      lower = MINVAL(points, DIM=2)
-      upper = MAXVAL(points, DIM=2)
-      DO center = 1, SIZE(frame%center_atoms)
-         ikind = frame%center_kinds(center)
-         CPASSERT(ikind >= 1 .AND. ikind <= SIZE(kinetic))
-         IF (kinetic(ikind)%delta%nproj == 0) CYCLE
-         radius = kinetic(ikind)%delta%radius
-         CALL kinetic_center_indices(frame, kinetic(ikind), center, points, atom, first, last)
-         n = last - first + 1
-         ALLOCATE (projected(n, n), kernel(n, n))
-         projected(:, :) = MATMUL(frame%coefficients(first:last, :), &
-                                  MATMUL(matrix, CONJG(TRANSPOSE(frame%coefficients(first:last, :)))))
-         DO image = 1, SIZE(frame%images, 2)
-            position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
-            IF (.NOT. qs_upf_inverse_augmentation_has_support(position, radius, lower, upper)) CYCLE
-            DO point = 1, np
-               IF (SUM((points(:, point) - position)**2) >= radius**2) CYCLE
-               CALL upf_inverse_kinetic_evaluate(kinetic(ikind), points(:, point) - position, kernel)
-               density(point) = density(point) + REAL(SUM(projected*kernel), dp)
-            END DO
-         END DO
-         DEALLOCATE (projected, kernel)
-      END DO
-   END SUBROUTINE qs_upf_inverse_kinetic_collocate
-
-! **************************************************************************************************
-!> \brief Exact AO transpose of the same finite periodic kinetic-augmentation image sum.
-!> \param frame Projectors and their coefficients in the current orbital representation.
-!> \param kinetic Original kind-indexed kernels.
-!> \param points Cartesian quadrature points.
-!> \param weights Evaluation measure, including any partition, applied once.
-!> \param potential Unweighted potential conjugate to the kinetic density.
-!> \param ao_operator Hermitian AO operator without spin or mesh weights.
-!> \param comm Optional communicator distributing point rows. Replicated points omit it.
-!> \param ao_response Optional derivative of the same adjoint, requiring all response inputs.
-!> \param point_response Cartesian motion of evaluation points.
-!> \param atom_response Cartesian motion of original atoms.
-!> \param cell_response Lattice response, including translated image centers.
-!> \param coefficients_response Complete coupled inverse response dW.
-!> \param weights_response Response of the integration measure.
-!> \param potential_response Response of the unweighted kinetic potential.
-! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_kinetic_operator(frame, kinetic, points, weights, potential, ao_operator, comm, &
-                                              ao_response, point_response, atom_response, cell_response, &
-                                              coefficients_response, weights_response, potential_response)
-      TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
-      TYPE(upf_inverse_kinetic_type), INTENT(IN)         :: kinetic(:)
-      REAL(dp), INTENT(IN)                               :: points(:, :), weights(:), potential(:)
-      COMPLEX(dp), INTENT(OUT)                           :: ao_operator(:, :)
-      TYPE(mp_comm_type), INTENT(IN), OPTIONAL           :: comm
-      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: ao_response(:, :)
-      REAL(dp), INTENT(IN), OPTIONAL                     :: point_response(:, :), &
-                                                            atom_response(:, :), &
-                                                            cell_response(3, 3)
-      COMPLEX(dp), INTENT(IN), OPTIONAL                  :: coefficients_response(:, :)
-      REAL(dp), INTENT(IN), OPTIONAL                     :: weights_response(:), &
-                                                            potential_response(:)
-
-      INTEGER                                            :: atom, center, first, ikind, image, last, &
-                                                            n, nao, np, point
-      LOGICAL                                            :: derive
-      REAL(dp)                                           :: lower(3), position(3), &
-                                                            position_response(3), radius, upper(3)
-      REAL(dp), ALLOCATABLE                              :: kernel(:, :), kernel_gradient(:, :, :), &
-                                                            OPERATOR(:, :), operator_response(:, :)
-
-      nao = SIZE(frame%coefficients, 2)
-      np = SIZE(points, 2)
-      CPASSERT(frame%atom_local .OR. frame%inverse%ready)
-      CPASSERT(SIZE(points, 1) == 3)
-      CPASSERT(SIZE(weights) == np .AND. SIZE(potential) == np)
-      CPASSERT(ALL(SHAPE(ao_operator) == [nao, nao]))
-      derive = PRESENT(ao_response)
-      CPASSERT(derive .EQV. PRESENT(point_response))
-      CPASSERT(derive .EQV. PRESENT(atom_response))
-      CPASSERT(derive .EQV. PRESENT(cell_response))
-      CPASSERT(derive .EQV. PRESENT(coefficients_response))
-      CPASSERT(derive .EQV. PRESENT(weights_response))
-      CPASSERT(derive .EQV. PRESENT(potential_response))
-      IF (derive) THEN
-         CPASSERT(ALL(SHAPE(ao_response) == [nao, nao]))
-         CPASSERT(ALL(SHAPE(point_response) == SHAPE(points)))
-         CPASSERT(ALL(SHAPE(atom_response) == SHAPE(frame%positions)))
-         CPASSERT(ALL(SHAPE(coefficients_response) == SHAPE(frame%coefficients)))
-         CPASSERT(SIZE(weights_response) == np .AND. SIZE(potential_response) == np)
-         ao_response = CMPLX(0.0_dp, 0.0_dp, dp)
-      END IF
-      ao_operator = CMPLX(0.0_dp, 0.0_dp, dp)
-      lower = MINVAL(points, DIM=2)
-      upper = MAXVAL(points, DIM=2)
-      DO center = 1, SIZE(frame%center_atoms)
-         ikind = frame%center_kinds(center)
-         CPASSERT(ikind >= 1 .AND. ikind <= SIZE(kinetic))
-         IF (kinetic(ikind)%delta%nproj == 0) CYCLE
-         radius = kinetic(ikind)%delta%radius
-         CALL kinetic_center_indices(frame, kinetic(ikind), center, points, atom, first, last)
-         n = last - first + 1
-         ALLOCATE (kernel(n, n), OPERATOR(n, n))
-         OPERATOR = 0.0_dp
-         IF (derive) THEN
-            ALLOCATE (kernel_gradient(n, n, 3), operator_response(n, n))
-            operator_response = 0.0_dp
-         END IF
-         DO image = 1, SIZE(frame%images, 2)
-            position = frame%positions(:, atom) + MATMUL(frame%cell, REAL(frame%images(:, image), dp))
-            IF (.NOT. qs_upf_inverse_augmentation_has_support(position, radius, lower, upper)) CYCLE
-            IF (derive) position_response = atom_response(:, atom) + &
-                                            MATMUL(cell_response, REAL(frame%images(:, image), dp))
-            DO point = 1, np
-               IF (SUM((points(:, point) - position)**2) >= radius**2) CYCLE
-               IF (derive) THEN
-                  CALL upf_inverse_kinetic_evaluate(kinetic(ikind), points(:, point) - position, kernel, kernel_gradient)
-                  operator_response(:, :) = operator_response + &
-                                    (weights_response(point)*potential(point) + weights(point)*potential_response(point))*kernel + &
-                                            weights(point)*potential(point)*( &
-                                            kernel_gradient(:, :, 1)*(point_response(1, point) - position_response(1)) + &
-                                            kernel_gradient(:, :, 2)*(point_response(2, point) - position_response(2)) + &
-                                            kernel_gradient(:, :, 3)*(point_response(3, point) - position_response(3)))
-               ELSE
-                  CALL upf_inverse_kinetic_evaluate(kinetic(ikind), points(:, point) - position, kernel)
-               END IF
-               OPERATOR(:, :) = OPERATOR + weights(point)*potential(point)*kernel
-            END DO
-         END DO
-         ao_operator = ao_operator + MATMUL(CONJG(TRANSPOSE(frame%coefficients(first:last, :))), &
-                                            MATMUL(OPERATOR, frame%coefficients(first:last, :)))
-         IF (derive) THEN
-            ao_response = ao_response + &
-                          MATMUL(CONJG(TRANSPOSE(coefficients_response(first:last, :))), &
-                                 MATMUL(OPERATOR, frame%coefficients(first:last, :))) + &
-                          MATMUL(CONJG(TRANSPOSE(frame%coefficients(first:last, :))), &
-                                 MATMUL(OPERATOR, coefficients_response(first:last, :))) + &
-                          MATMUL(CONJG(TRANSPOSE(frame%coefficients(first:last, :))), &
-                                 MATMUL(operator_response, frame%coefficients(first:last, :)))
-            DEALLOCATE (kernel_gradient, operator_response)
-         END IF
-         DEALLOCATE (kernel, OPERATOR)
-      END DO
-      IF (PRESENT(comm)) CALL comm%sum(ao_operator)
-      IF (PRESENT(comm) .AND. derive) CALL comm%sum(ao_response)
-   END SUBROUTINE qs_upf_inverse_kinetic_operator
-
-! **************************************************************************************************
-!> \brief Check the selected original projector block shared by kinetic density and its AO transpose.
-!> \param frame Projectors and their coefficients in the current orbital representation.
-!> \param kinetic Radial kinetic energy density kernels for this atomic kind.
-!> \param center Periodic image of the atom.
-!> \param points Cartesian quadrature points.
-!> \param atom Atom index in the reference cell.
-!> \param first First projector of the atom.
-!> \param last Last projector of the atom.
-! **************************************************************************************************
-   SUBROUTINE kinetic_center_indices(frame, kinetic, center, points, atom, first, last)
-      TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
-      TYPE(upf_inverse_kinetic_type), INTENT(IN)         :: kinetic
-      INTEGER, INTENT(IN)                                :: center
-      REAL(dp), INTENT(IN)                               :: points(:, :)
-      INTEGER, INTENT(OUT)                               :: atom, first, last
-
-      CPASSERT(center >= 1 .AND. center <= SIZE(frame%center_atoms))
-      CPASSERT(SIZE(points, 1) == 3)
-      atom = frame%center_atoms(center)
-      CPASSERT(atom >= 1 .AND. atom <= SIZE(frame%positions, 2))
-      first = frame%projector_first(center)
-      last = frame%projector_last(center)
-      CPASSERT(first >= 1 .AND. last <= SIZE(frame%coefficients, 1))
-      CPASSERT(last - first + 1 == kinetic%delta%nproj)
-   END SUBROUTINE kinetic_center_indices
-
-! **************************************************************************************************
-!> \brief Exclude only images whose compact radial support cannot intersect the point bounds.
-!>        Empty local point sets remain empty. Retain a roundoff margin at box boundaries.
-!> \param position Image center in Cartesian coordinates.
-!> \param radius Radius of the compact augmentation kernel.
-!> \param lower Componentwise lower point bounds.
-!> \param upper Componentwise upper point bounds.
-!> \return Whether this image may contribute at a local point.
-! **************************************************************************************************
-   FUNCTION qs_upf_inverse_augmentation_has_support(position, radius, lower, upper) RESULT(active)
-      REAL(dp), INTENT(IN)                               :: position(3), radius, lower(3), upper(3)
-      LOGICAL                                            :: active
-
-      REAL(dp)                                           :: margin
-
-      active = .FALSE.
-      IF (ANY(lower > upper)) RETURN
-      margin = 64.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, radius, MAXVAL(ABS(position)), &
-                                           MAXVAL(ABS(lower)), MAXVAL(ABS(upper)))
-      active = ALL(position >= lower - radius - margin .AND. position <= upper + radius + margin)
-   END FUNCTION qs_upf_inverse_augmentation_has_support
 
 END MODULE qs_upf_inverse_augmentation

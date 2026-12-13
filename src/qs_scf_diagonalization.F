@@ -908,7 +908,8 @@ CONTAINS
                   IF (ikp > kplocal) CYCLE
                   CALL qs_diis_b_calc_err_kp(kpoints%scf_diis_buffer, ib, kp%mos, cksmat, csmat, &
                                              ispin, ikp, cmos, real_wfn=use_real_wfn, &
-                                             local=.FALSE., gemm_ctx=workspace(1)%gemm_ctx)
+                                             local=.FALSE., gemm_ctx=workspace(1)%gemm_ctx, &
+                                             zero_weight=kp%wkp == 0.0_dp)
 
                END DO !ispin
             END DO !ikp
@@ -1186,7 +1187,8 @@ CONTAINS
                END IF
                IF (store_error) THEN
                   CALL qs_diis_b_calc_err_kp(kpoints%scf_diis_buffer, ib, kp%mos, work%cksmat, work%csmat, &
-                                             ispin, ikp, work%cmos, local=.TRUE., gemm_ctx=work%gemm_ctx)
+                                             ispin, ikp, work%cmos, local=.TRUE., gemm_ctx=work%gemm_ctx, &
+                                             zero_weight=kp%wkp == 0.0_dp)
                ELSE
                   CALL kp_solve_complex(kp%mos(ispin), work, scf_env, scf_control, use_adiis)
                END IF

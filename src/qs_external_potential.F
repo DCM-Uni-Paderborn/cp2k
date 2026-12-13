@@ -15,6 +15,8 @@ MODULE qs_external_potential
    USE cell_types,                      ONLY: cell_type,&
                                               pbc
    USE cp_control_types,                ONLY: dft_control_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_p_type,&
+                                              dbcsr_type
    USE cp_log_handling,                 ONLY: cp_to_string
    USE cp_realspace_grid_cube,          ONLY: cp_cube_to_pw
    USE fparser,                         ONLY: evalf,&
@@ -29,11 +31,15 @@ MODULE qs_external_potential
                                               default_string_length,&
                                               dp,&
                                               int_8
+   USE kpoint_methods,                  ONLY: kpoint_star_operator_defect
+   USE mathconstants,                   ONLY: fourpi
+   USE mathlib,                         ONLY: invmat
    USE maxwell_solver_interface,        ONLY: maxwell_solver
-   USE message_passing,                 ONLY: mp_comm_type
+   USE message_passing,                 ONLY: mp_para_env_type
    USE particle_types,                  ONLY: particle_type
    USE pw_grid_types,                   ONLY: PW_MODE_LOCAL
-   USE pw_methods,                      ONLY: pw_zero
+   USE pw_methods,                      ONLY: pw_integral_ab,&
+                                              pw_zero
    USE pw_types,                        ONLY: pw_r3d_rs_type
    USE qs_energy_types,                 ONLY: qs_energy_type
    USE qs_environment_types,            ONLY: get_qs_env,&
@@ -41,7 +47,19 @@ MODULE qs_external_potential
    USE qs_force_types,                  ONLY: qs_force_type
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
+   USE qs_rho_types,                    ONLY: qs_rho_get,&
+                                              qs_rho_type
+   USE qs_upf_inverse_background,       ONLY: qs_upf_inverse_background_integrate
+   USE qs_upf_inverse_coulomb,          ONLY: qs_upf_inverse_local_potential
+   USE qs_upf_inverse_grid,             ONLY: qs_upf_inverse_grid_integrate_dense,&
+                                              qs_upf_inverse_matrix_gather
+   USE qs_upf_inverse_kpoints,          ONLY: qs_upf_inverse_kpoints_density
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_integrate_background
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE string_utilities,                ONLY: compress
+   USE virial_types,                    ONLY: virial_type
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -53,9 +71,233 @@ MODULE qs_external_potential
 ! *** Public subroutines ***
    PUBLIC :: external_e_potential, &
              external_c_potential, &
+             external_upf_potential, &
              interpolate_external_potential
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Electronic external-field corrections for the native USPP/PAW orbital representations.
+!>        Ordinary grid density, operator and orbital response remain native. This adds signed
+!>        GAPW centers and original PAW corrections through the same scalar-potential transpose.
+!>        Geometry also restores the external grid measure and differentiates a prescribed
+!>        Cartesian function on the moving grid. Cube/Maxwell samples remain fixed fractionally.
+!> \param qs_env Current native field and density owners.
+!> \param energy Correction energy, excluding effective point-ion/core counterterms.
+!> \param hamiltonian Optional native spin matrix receiving the additive AO correction.
+!> \param spin Spin index required with hamiltonian.
+!> \param response Optional complete correction to the native folded-potential geometry derivative.
+!> \param atom_response ...
+!> \param cell_response ...
+!> \param coefficients_response ...
+! **************************************************************************************************
+   SUBROUTINE external_upf_potential(qs_env, energy, hamiltonian, spin, response, atom_response, &
+                                     cell_response, coefficients_response)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      REAL(dp), INTENT(OUT)                              :: energy
+      TYPE(dbcsr_type), INTENT(INOUT), OPTIONAL          :: hamiltonian
+      INTEGER, INTENT(IN), OPTIONAL                      :: spin
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: response
+      REAL(dp), INTENT(IN), OPTIONAL                     :: atom_response(:, :), cell_response(3, 3)
+      COMPLEX(dp), INTENT(IN), OPTIONAL                  :: coefficients_response(:, :, :)
+
+      COMPLEX(dp), ALLOCATABLE                           :: operators(:, :, :)
+      INTEGER                                            :: bounds(2, 3), changed, i, info, ispin, &
+                                                            j, k, n
+      REAL(dp)                                           :: inverse_cell(3, 3), strain(3, 3), &
+                                                            trace_strain
+      REAL(dp), ALLOCATABLE                              :: gradient(:, :), points(:, :)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(dft_control_type), POINTER                    :: control
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(pw_r3d_rs_type)                               :: field_response, potential
+      TYPE(pw_r3d_rs_type), POINTER                      :: density(:), vee
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_rho_type), POINTER                         :: rho
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+      TYPE(section_vals_type), POINTER                   :: input, section
+
+      energy = 0.0_dp
+      IF (PRESENT(response)) response = 0.0_dp
+      CALL get_qs_env(qs_env, dft_control=control, ks_env=ks_env, vee=vee, cell=cell, rho=rho, para_env=para_env)
+      IF (.NOT. control%apply_external_potential) RETURN
+      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      IF (.NOT. ASSOCIATED(inverse)) RETURN
+      IF (.NOT. inverse%enabled) RETURN
+      CALL potential%create(vee%pw_grid)
+      potential%array = -vee%array
+      IF (PRESENT(response)) THEN
+         CPASSERT(PRESENT(cell_response))
+         CPASSERT(PRESENT(atom_response))
+         CPASSERT(PRESENT(coefficients_response))
+         inverse_cell = cell%hmat
+         CALL invmat(inverse_cell, info)
+         CPASSERT(info == 0)
+         strain = MATMUL(cell_response, inverse_cell)
+         trace_strain = strain(1, 1) + strain(2, 2) + strain(3, 3)
+         CALL field_response%create(vee%pw_grid)
+         field_response%array = 0.0_dp
+         IF (ANY(strain /= 0.0_dp) .AND. .NOT. control%expot_control%read_from_cube .AND. &
+             .NOT. control%expot_control%maxwell_solver) THEN
+            bounds = vee%pw_grid%bounds_local
+            n = PRODUCT(bounds(2, :) - bounds(1, :) + 1)
+            ALLOCATE (points(3, n), gradient(3, n))
+            n = 0
+            DO k = bounds(1, 3), bounds(2, 3)
+               DO j = bounds(1, 2), bounds(2, 2)
+                  DO i = bounds(1, 1), bounds(2, 1)
+                     n = n + 1
+                     points(:, n) = MATMUL(vee%pw_grid%dh, REAL([i, j, k] - vee%pw_grid%bounds(1, :), dp))
+                  END DO
+               END DO
+            END DO
+            CALL get_qs_env(qs_env, input=input)
+            section => section_vals_get_subs_vals(input, "DFT%EXTERNAL_POTENTIAL")
+            CALL get_external_potential(points, section, dfunc=gradient, calc_derivatives=.TRUE.)
+            n = 0
+            DO k = bounds(1, 3), bounds(2, 3)
+               DO j = bounds(1, 2), bounds(2, 2)
+                  DO i = bounds(1, 1), bounds(2, 1)
+                     n = n + 1
+                     field_response%array(i, j, k) = -SUM(gradient(:, n)*MATMUL(strain, points(:, n)))
+                  END DO
+               END DO
+            END DO
+         END IF
+         CALL qs_upf_inverse_local_potential(qs_env, potential, energy, response=response, atom_response=atom_response, &
+                        cell_response=cell_response, coefficients_response=coefficients_response, potential_response=field_response)
+         CALL qs_rho_get(rho, rho_r=density)
+         DO ispin = 1, SIZE(density)
+            response = response + trace_strain*pw_integral_ab(density(ispin), potential) + &
+                       pw_integral_ab(density(ispin), field_response)
+         END DO
+         CALL field_response%release()
+      ELSE
+         changed = 1
+         IF (ALLOCATED(inverse%external_operator) .AND. ALLOCATED(inverse%external_samples)) THEN
+            IF (ALL(SHAPE(inverse%external_samples) == SHAPE(potential%array))) THEN
+               IF (ALL(inverse%external_samples == potential%array)) changed = 0
+            END IF
+         END IF
+         ! A change on any slab invalidates every rank before the collective atomic transpose.
+         CALL para_env%max(changed)
+         IF (changed /= 0) THEN
+            CALL qs_upf_inverse_local_potential(qs_env, potential, energy, operators, &
+                                                core_energy=inverse%external_core_energy)
+            CALL MOVE_ALLOC(operators, inverse%external_operator)
+            IF (ALLOCATED(inverse%external_samples)) DEALLOCATE (inverse%external_samples)
+            ALLOCATE (inverse%external_samples, SOURCE=potential%array)
+            CALL external_upf_check_symmetry(ks_env, potential, control%qs_control%eps_rho_gspace)
+         END IF
+         CALL external_upf_trace(ks_env, inverse%external_operator, energy)
+         energy = energy + inverse%external_core_energy
+         IF (PRESENT(hamiltonian)) THEN
+            CPASSERT(PRESENT(spin))
+            CALL qs_upf_inverse_scf_integrate_background(ks_env, inverse%external_operator, hamiltonian, spin, additive=.TRUE.)
+         END IF
+      END IF
+      CALL potential%release()
+   END SUBROUTINE external_upf_potential
+
+! **************************************************************************************************
+!> \brief Trace of a fixed scalar-field operator with the current native spin densities.
+!>        Occupations are unweighted in each physical Bloch slice. Mesh weights enter once here.
+!> \param ks_env Current native density and inverse frame owners.
+!> \param operators Spin-free unweighted operator, indexed by physical k contribution.
+!> \param energy Replicated electronic coupling, excluding the frozen-core constant.
+! **************************************************************************************************
+   SUBROUTINE external_upf_trace(ks_env, operators, energy)
+      TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
+      COMPLEX(dp), INTENT(IN)                            :: operators(:, :, :)
+      REAL(dp), INTENT(OUT)                              :: energy
+
+      COMPLEX(dp), ALLOCATABLE                           :: gamma(:, :), matrix(:, :, :)
+      INTEGER                                            :: k, spin
+      TYPE(dbcsr_p_type), POINTER                        :: density(:, :)
+      TYPE(qs_rho_type), POINTER                         :: rho
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+
+      CALL get_ks_env(ks_env, rho=rho, upf_inverse=inverse)
+      CALL qs_rho_get(rho, rho_ao_kp=density)
+      energy = 0.0_dp
+      DO spin = 1, SIZE(density, 1)
+         IF (ASSOCIATED(inverse%bloch%kpoints)) THEN
+            CALL qs_upf_inverse_kpoints_density(inverse%bloch, spin, matrix)
+            DO k = 1, SIZE(matrix, 3)
+               energy = energy + inverse%bloch%weights(k)*REAL(SUM(CONJG(operators(:, :, k))*matrix(:, :, k)), dp)
+            END DO
+         ELSE
+            CALL qs_upf_inverse_matrix_gather(inverse%frame%ao, density(spin, 1)%matrix, gamma)
+            energy = energy + REAL(SUM(CONJG(operators(:, :, 1))*gamma), dp)
+         END IF
+      END DO
+   END SUBROUTINE external_upf_trace
+
+! **************************************************************************************************
+!> \brief Check the complete applied operator before averaging inequivalent Bloch contributions.
+!>        Use the density-independent field alone, so an unconverged Hartree/XC potential cannot
+!>        falsely reject a compatible applied field. The native AO adjoint includes antiunitary maps.
+!> \param ks_env Prepared inverse geometry and native Gaussian density maps.
+!> \param potential Scalar electron potential without the grid volume factor.
+!> \param eps_grid Native integration accuracy used with a roundoff floor for the AO comparison.
+! **************************************************************************************************
+   SUBROUTINE external_upf_check_symmetry(ks_env, potential, eps_grid)
+      TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: potential
+      REAL(dp), INTENT(IN)                               :: eps_grid
+
+      COMPLEX(dp), ALLOCATABLE                           :: background(:, :, :), matrix(:, :), &
+                                                            operators(:, :, :)
+      INTEGER                                            :: axis, k
+      LOGICAL                                            :: little_group
+      REAL(dp)                                           :: defect, scale, tolerance
+      TYPE(dft_control_type), POINTER                    :: control
+      TYPE(pw_r3d_rs_type)                               :: zero, zeros(3)
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+
+      CALL get_ks_env(ks_env, upf_inverse=inverse, dft_control=control)
+      IF (.NOT. ASSOCIATED(inverse%bloch%kpoints)) RETURN
+      IF (inverse%bloch%kpoints%full_grid) RETURN
+      little_group = .NOT. control%use_model_backend
+      IF (SIZE(inverse%bloch%weights) == inverse%bloch%kpoints%nkp .AND. .NOT. little_group) RETURN
+      ALLOCATE (operators, SOURCE=inverse%external_operator)
+      IF (inverse%gaussian_background) THEN
+         ALLOCATE (background, MOLD=inverse%coulomb%metric)
+         CALL qs_upf_inverse_background_integrate(inverse%coulomb%background, potential=potential, &
+                                                  ao_operators=background, ks_env=ks_env)
+         operators(:, :, :) = operators + background
+      ELSE
+         IF (inverse%native_gaussian) THEN
+            ALLOCATE (background, MOLD=inverse%gaussian_kinetic)
+            CALL qs_upf_inverse_background_integrate(inverse%gaussian, potential=potential, &
+                                                     ao_operators=background, ks_env=ks_env)
+            operators(:, :, :) = operators + background
+         END IF
+         CALL zero%create(potential%pw_grid)
+         zero%array = 0.0_dp
+         DO axis = 1, 3
+            CALL zeros(axis)%create(potential%pw_grid)
+            zeros(axis)%array = 0.0_dp
+         END DO
+         DO k = 1, SIZE(operators, 3)
+            CALL qs_upf_inverse_grid_integrate_dense(inverse%bloch%frames(k), potential, zeros, zero, matrix, &
+                                                     augmentation=inverse%bloch%augmentation, fourier_charge=.TRUE., &
+                                                     orbital_fields=.NOT. inverse%native_gaussian)
+            operators(:, :, k) = operators(:, :, k) + matrix
+         END DO
+         CALL zero%release()
+         DO axis = 1, 3
+            CALL zeros(axis)%release()
+         END DO
+      END IF
+      CALL kpoint_star_operator_defect(inverse%bloch%star, operators, defect, scale, little_group=little_group)
+      tolerance = MAX(1024.0_dp*EPSILON(1.0_dp), 32.0_dp*eps_grid)*MAX(1.0_dp, scale)
+      IF (defect > tolerance) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "The external potential is incompatible with the k-point symmetry reduction. "// &
+                       "Use FULL_GRID TRUE and SYMMETRY FALSE.")
+      END IF
+   END SUBROUTINE external_upf_check_symmetry
 
 ! **************************************************************************************************
 !> \brief  Computes the external potential on the grid
@@ -72,10 +314,9 @@ CONTAINS
       INTEGER                                            :: handle, i, j, k
       INTEGER(KIND=int_8)                                :: npoints
       INTEGER, DIMENSION(2, 3)                           :: bo_global, bo_local
-      REAL(KIND=dp)                                      :: dvol, scaling_factor
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: efunc, grid_p_i, grid_p_j, grid_p_k
+      REAL(KIND=dp)                                      :: scaling_factor
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: efunc
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: grid_p
-      REAL(KIND=dp), DIMENSION(3)                        :: dr
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(pw_r3d_rs_type), POINTER                      :: v_ee
       TYPE(section_vals_type), POINTER                   :: ext_pot_section, input
@@ -99,8 +340,6 @@ CONTAINS
                CALL get_qs_env(qs_env, input=input)
                ext_pot_section => section_vals_get_subs_vals(input, "DFT%EXTERNAL_POTENTIAL")
 
-               dr = v_ee%pw_grid%dr
-               dvol = v_ee%pw_grid%dvol
                CALL pw_zero(v_ee)
 
                bo_local = v_ee%pw_grid%bounds_local
@@ -111,33 +350,15 @@ CONTAINS
                          INT(bo_local(2, 3) - bo_local(1, 3) + 1, KIND=int_8)
                ALLOCATE (efunc(npoints))
                ALLOCATE (grid_p(3, npoints))
-               ALLOCATE (grid_p_i(bo_local(1, 1):bo_local(2, 1)))
-               ALLOCATE (grid_p_j(bo_local(1, 2):bo_local(2, 2)))
-               ALLOCATE (grid_p_k(bo_local(1, 3):bo_local(2, 3)))
-
-               DO i = bo_local(1, 1), bo_local(2, 1)
-                  grid_p_i(i) = (i - bo_global(1, 1))*dr(1)
-               END DO
-               DO j = bo_local(1, 2), bo_local(2, 2)
-                  grid_p_j(j) = (j - bo_global(1, 2))*dr(2)
-               END DO
-               DO k = bo_local(1, 3), bo_local(2, 3)
-                  grid_p_k(k) = (k - bo_global(1, 3))*dr(3)
-               END DO
-
                npoints = 0
                DO k = bo_local(1, 3), bo_local(2, 3)
                   DO j = bo_local(1, 2), bo_local(2, 2)
                      DO i = bo_local(1, 1), bo_local(2, 1)
                         npoints = npoints + 1
-                        grid_p(1, npoints) = grid_p_i(i)
-                        grid_p(2, npoints) = grid_p_j(j)
-                        grid_p(3, npoints) = grid_p_k(k)
+                        grid_p(:, npoints) = MATMUL(v_ee%pw_grid%dh, REAL([i, j, k] - bo_global(1, :), dp))
                      END DO
                   END DO
                END DO
-
-               DEALLOCATE (grid_p_i, grid_p_j, grid_p_k)
 
                CALL get_external_potential(grid_p, ext_pot_section, func=efunc)
 
@@ -177,19 +398,23 @@ CONTAINS
       INTEGER                                            :: atom_a, handle, iatom, ikind, natom, &
                                                             nkind, nparticles
       INTEGER, DIMENSION(:), POINTER                     :: list
-      LOGICAL                                            :: my_force, pot_on_grid
+      LOGICAL                                            :: inverse_active, my_force, pot_on_grid
       REAL(KIND=dp)                                      :: ee_core_ener, zeff
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: efunc
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dfunc, r
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(pw_r3d_rs_type), POINTER                      :: v_ee
       TYPE(qs_energy_type), POINTER                      :: energy
       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(section_vals_type), POINTER                   :: ext_pot_section, input
+      TYPE(virial_type), POINTER                         :: virial
 
       CALL timeset(routineN, handle)
       NULLIFY (dft_control)
@@ -202,6 +427,10 @@ CONTAINS
                       input=input, &
                       cell=cell, &
                       dft_control=dft_control)
+      CALL get_qs_env(qs_env, ks_env=ks_env, para_env=para_env, virial=virial)
+      CALL get_ks_env(ks_env, upf_inverse=inverse)
+      inverse_active = .FALSE.
+      IF (ASSOCIATED(inverse)) inverse_active = inverse%enabled
 
       IF (dft_control%apply_external_potential .AND. .NOT. qs_env%mimic) THEN
          !ensure that external potential is loaded to grid
@@ -267,6 +496,12 @@ CONTAINS
          DO ikind = 1, SIZE(atomic_kind_set)
             CALL get_atomic_kind(atomic_kind_set(ikind), natom=natom)
             CALL get_qs_kind(qs_kind_set(ikind), zeff=zeff)
+            IF (inverse_active) THEN
+               IF (inverse%paw(ikind)%active) THEN
+                  ! Neutral frozen core: its tabulated grid charge and point countercharge must agree.
+                  zeff = zeff + fourpi*SUM(inverse%paw(ikind)%xcgrid%wr*inverse%paw(ikind)%xcgrid%core(:, 1))
+               END IF
+            END IF
 
             DO iatom = 1, natom
                nparticles = nparticles + 1
@@ -274,6 +509,13 @@ CONTAINS
                ee_core_ener = ee_core_ener + zeff*efunc(nparticles)
                IF (my_force) THEN
                   force(ikind)%eev(1:3, iatom) = dfunc(1:3, nparticles)*zeff
+                  IF (inverse_active .AND. .NOT. pot_on_grid .AND. virial%pv_availability .AND. &
+                      .NOT. virial%pv_numer .AND. para_env%is_source()) THEN
+                     DO atom_a = 1, 3
+                        virial%pv_virial(:, atom_a) = virial%pv_virial(:, atom_a) - &
+                                                      zeff*dfunc(:, nparticles)*r(atom_a, nparticles)
+                     END DO
+                  END IF
                END IF
             END DO
          END DO
@@ -361,8 +603,8 @@ CONTAINS
    END SUBROUTINE get_external_potential
 
 ! **************************************************************************************************
-!> \brief                  subroutine that interpolates the value of the external
-!>                         potential at position r based on the values on the realspace grid
+!> \brief Trilinear external potential and the Cartesian derivative of the same interpolant.
+!>        Periodic image wrapping and local/distributed grids use the full cell matrix.
 !> \param r                 ...
 !> \param grid             external potential pw grid, vee
 !> \param func             value of vee at r
@@ -370,175 +612,70 @@ CONTAINS
 !> \param calc_derivatives calc dfunc
 ! **************************************************************************************************
    SUBROUTINE interpolate_external_potential(r, grid, func, dfunc, calc_derivatives)
-      REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: r
+      REAL(KIND=dp), INTENT(IN)                          :: r(3)
       TYPE(pw_r3d_rs_type), POINTER                      :: grid
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: func, dfunc(3)
       LOGICAL, INTENT(IN), OPTIONAL                      :: calc_derivatives
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'interpolate_external_potential'
 
-      INTEGER                                            :: buffer_i, buffer_j, buffer_k, &
-                                                            data_source, fd_extra_point, handle, &
-                                                            i, i_pbc, ip, j, j_pbc, k, k_pbc, &
-                                                            my_rank, num_pe, tag
-      INTEGER, DIMENSION(3)                              :: lbounds, lbounds_local, lower_inds, &
-                                                            ubounds, ubounds_local, upper_inds
+      INTEGER                                            :: axis, corner(3), grid_index(3), handle, &
+                                                            i, info, j, k, lower(3), node(3), &
+                                                            upper(3)
       LOGICAL                                            :: check, my_force
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: bcast_buffer
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: grid_buffer
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :)  :: dgrid
-      REAL(KIND=dp), DIMENSION(3)                        :: dr, subgrid_origin
-      TYPE(mp_comm_type)                                 :: gid
+      REAL(dp)                                           :: buffer(0:1, 0:1, 0:1), derivative(3), &
+                                                            grid_fraction(3), inverse(3, 3), &
+                                                            point(3), value, weight(3)
 
       CALL timeset(routineN, handle)
       my_force = .FALSE.
       IF (PRESENT(calc_derivatives)) my_force = calc_derivatives
       check = PRESENT(dfunc) .EQV. PRESENT(calc_derivatives)
       CPASSERT(check)
-
-      IF (my_force) THEN
-         ALLOCATE (grid_buffer(0:3, 0:3, 0:3))
-         ALLOCATE (bcast_buffer(0:3))
-         ALLOCATE (dgrid(1:2, 1:2, 1:2, 3))
-         fd_extra_point = 1
-      ELSE
-         ALLOCATE (grid_buffer(1:2, 1:2, 1:2))
-         ALLOCATE (bcast_buffer(1:2))
-         fd_extra_point = 0
-      END IF
-
-      ! The values of external potential on grid are distributed among the
-      ! processes, so first we have to gather them up
-      gid = grid%pw_grid%para%group
-      my_rank = grid%pw_grid%para%group%mepos
-      num_pe = grid%pw_grid%para%group%num_pe
-      tag = 1
-
-      dr = grid%pw_grid%dr
-      lbounds = grid%pw_grid%bounds(1, :)
-      ubounds = grid%pw_grid%bounds(2, :)
-      lbounds_local = grid%pw_grid%bounds_local(1, :)
-      ubounds_local = grid%pw_grid%bounds_local(2, :)
-
-      ! Determine the indices of grid points that are needed
-      lower_inds = lbounds + FLOOR(r/dr) - fd_extra_point
-      upper_inds = lower_inds + 1 + 2*fd_extra_point
-
-      DO i = lower_inds(1), upper_inds(1)
-         ! If index is out of global bounds, assume periodic boundary conditions
-         i_pbc = pbc_index(i, lbounds(1), ubounds(1))
-         buffer_i = i - lower_inds(1) + 1 - fd_extra_point
-         DO j = lower_inds(2), upper_inds(2)
-            j_pbc = pbc_index(j, lbounds(2), ubounds(2))
-            buffer_j = j - lower_inds(2) + 1 - fd_extra_point
-
-            ! Find the process that has the data for indices i_pbc and j_pbc
-            ! and store the data to bcast_buffer. Assuming that each process has full z data
-            IF (grid%pw_grid%para%mode /= PW_MODE_LOCAL) THEN
-               DO ip = 0, num_pe - 1
-                  IF (grid%pw_grid%para%bo(1, 1, ip, 1) <= i_pbc - lbounds(1) + 1 .AND. &
-                      grid%pw_grid%para%bo(2, 1, ip, 1) >= i_pbc - lbounds(1) + 1 .AND. &
-                      grid%pw_grid%para%bo(1, 2, ip, 1) <= j_pbc - lbounds(2) + 1 .AND. &
-                      grid%pw_grid%para%bo(2, 2, ip, 1) >= j_pbc - lbounds(2) + 1) THEN
-                     data_source = ip
-                     EXIT
-                  END IF
-               END DO
-               IF (my_rank == data_source) THEN
-                  IF (lower_inds(3) >= lbounds(3) .AND. upper_inds(3) <= ubounds(3)) THEN
-                     bcast_buffer(:) = &
-                        grid%array(i_pbc, j_pbc, lower_inds(3):upper_inds(3))
-                  ELSE
-                     DO k = lower_inds(3), upper_inds(3)
-                        k_pbc = pbc_index(k, lbounds(3), ubounds(3))
-                        buffer_k = k - lower_inds(3) + 1 - fd_extra_point
-                        bcast_buffer(buffer_k) = &
-                           grid%array(i_pbc, j_pbc, k_pbc)
-                     END DO
-                  END IF
+      inverse = grid%pw_grid%dh
+      CALL invmat(inverse, info)
+      CPASSERT(info == 0)
+      point = MATMUL(inverse, r)
+      node = FLOOR(point)
+      grid_fraction = point - REAL(node, dp)
+      lower = grid%pw_grid%bounds(1, :)
+      upper = grid%pw_grid%bounds(2, :)
+      buffer = 0.0_dp
+      ! Collect just the eight interpolation nodes, including wrapped local-grid boundaries.
+      DO k = 0, 1
+         DO j = 0, 1
+            DO i = 0, 1
+               grid_index = pbc_index(lower + node + [i, j, k], lower, upper)
+               IF (ALL(grid_index >= grid%pw_grid%bounds_local(1, :)) .AND. &
+                   ALL(grid_index <= grid%pw_grid%bounds_local(2, :))) THEN
+                  buffer(i, j, k) = grid%array(grid_index(1), grid_index(2), grid_index(3))
                END IF
-               ! data_source sends data to everyone
-               CALL gid%bcast(bcast_buffer, data_source)
-               grid_buffer(buffer_i, buffer_j, :) = bcast_buffer
-            ELSE
-               grid_buffer(buffer_i, buffer_j, :) = grid%array(i_pbc, j_pbc, lower_inds(3):upper_inds(3))
-            END IF
-         END DO
-      END DO
-
-      ! Now that all the processes have local external potential data around r,
-      ! interpolate the value at r
-      subgrid_origin = (lower_inds - lbounds + fd_extra_point)*dr
-      func = trilinear_interpolation(r, grid_buffer(1:2, 1:2, 1:2), subgrid_origin, dr)
-
-      ! If the derivative of the potential is needed, approximate the derivative at grid
-      ! points using finite differences, and then interpolate the value at r
-      IF (my_force) THEN
-         CALL d_finite_difference(grid_buffer, dr, dgrid)
-         DO i = 1, 3
-            dfunc(i) = trilinear_interpolation(r, dgrid(:, :, :, i), subgrid_origin, dr)
-         END DO
-         DEALLOCATE (dgrid)
-      END IF
-
-      DEALLOCATE (grid_buffer)
-      CALL timestop(handle)
-   END SUBROUTINE interpolate_external_potential
-
-! **************************************************************************************************
-!> \brief       subroutine that uses finite differences to approximate the partial
-!>              derivatives of the potential based on the given values on grid
-!> \param grid  tiny bit of external potential vee
-!> \param dr    step size for finite difference
-!> \param dgrid derivatives of grid
-! **************************************************************************************************
-   PURE SUBROUTINE d_finite_difference(grid, dr, dgrid)
-      REAL(KIND=dp), DIMENSION(0:, 0:, 0:), INTENT(IN)   :: grid
-      REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: dr
-      REAL(KIND=dp), DIMENSION(1:, 1:, 1:, :), &
-         INTENT(OUT)                                     :: dgrid
-
-      INTEGER                                            :: i, j, k
-
-      DO i = 1, SIZE(dgrid, 1)
-         DO j = 1, SIZE(dgrid, 2)
-            DO k = 1, SIZE(dgrid, 3)
-               dgrid(i, j, k, 1) = 0.5_dp*(grid(i + 1, j, k) - grid(i - 1, j, k))/dr(1)
-               dgrid(i, j, k, 2) = 0.5_dp*(grid(i, j + 1, k) - grid(i, j - 1, k))/dr(2)
-               dgrid(i, j, k, 3) = 0.5_dp*(grid(i, j, k + 1) - grid(i, j, k - 1))/dr(3)
             END DO
          END DO
       END DO
-   END SUBROUTINE d_finite_difference
-
-! **************************************************************************************************
-!> \brief             trilinear interpolation function that interpolates value at r based
-!>                    on 2x2x2 grid points around r in subgrid
-!> \param r           where to interpolate to
-!> \param subgrid     part of external potential on a grid
-!> \param origin      center of grid
-!> \param dr          step size
-!> \return interpolated value of external potential
-! **************************************************************************************************
-   PURE FUNCTION trilinear_interpolation(r, subgrid, origin, dr) RESULT(value_at_r)
-      REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: r
-      REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: subgrid
-      REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: origin, dr
-      REAL(KIND=dp)                                      :: value_at_r
-
-      REAL(KIND=dp), DIMENSION(3)                        :: norm_r, norm_r_rev
-
-      norm_r = (r - origin)/dr
-      norm_r_rev = 1 - norm_r
-      value_at_r = subgrid(1, 1, 1)*PRODUCT(norm_r_rev) + &
-                   subgrid(2, 1, 1)*norm_r(1)*norm_r_rev(2)*norm_r_rev(3) + &
-                   subgrid(1, 2, 1)*norm_r_rev(1)*norm_r(2)*norm_r_rev(3) + &
-                   subgrid(1, 1, 2)*norm_r_rev(1)*norm_r_rev(2)*norm_r(3) + &
-                   subgrid(1, 2, 2)*norm_r_rev(1)*norm_r(2)*norm_r(3) + &
-                   subgrid(2, 1, 2)*norm_r(1)*norm_r_rev(2)*norm_r(3) + &
-                   subgrid(2, 2, 1)*norm_r(1)*norm_r(2)*norm_r_rev(3) + &
-                   subgrid(2, 2, 2)*PRODUCT(norm_r)
-   END FUNCTION trilinear_interpolation
+      IF (grid%pw_grid%para%mode /= PW_MODE_LOCAL) CALL grid%pw_grid%para%group%sum(buffer)
+      value = 0.0_dp
+      derivative = 0.0_dp
+      DO k = 0, 1
+         DO j = 0, 1
+            DO i = 0, 1
+               corner = [i, j, k]
+               weight = MERGE(grid_fraction, 1.0_dp - grid_fraction, corner == 1)
+               value = value + buffer(i, j, k)*PRODUCT(weight)
+               IF (.NOT. my_force) CYCLE
+               DO axis = 1, 3
+                  weight = MERGE(grid_fraction, 1.0_dp - grid_fraction, corner == 1)
+                  weight(axis) = REAL(2*corner(axis) - 1, dp)
+                  derivative(axis) = derivative(axis) + buffer(i, j, k)*PRODUCT(weight)
+               END DO
+            END DO
+         END DO
+      END DO
+      IF (PRESENT(func)) func = value
+      ! Differentiate the same trilinear energy and transform its grid derivative to Cartesian space.
+      IF (my_force) dfunc = MATMUL(TRANSPOSE(inverse), derivative)
+      CALL timestop(handle)
+   END SUBROUTINE interpolate_external_potential
 
 ! **************************************************************************************************
 !> \brief          get a correct value for possible out of bounds index using periodic
@@ -552,13 +689,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: i, lowbound, upbound
       INTEGER                                            :: pbc_index
 
-      IF (i < lowbound) THEN
-         pbc_index = upbound + i - lowbound + 1
-      ELSE IF (i > upbound) THEN
-         pbc_index = lowbound + i - upbound - 1
-      ELSE
-         pbc_index = i
-      END IF
+      pbc_index = lowbound + MODULO(i - lowbound, upbound - lowbound + 1)
    END FUNCTION pbc_index
 
 END MODULE qs_external_potential

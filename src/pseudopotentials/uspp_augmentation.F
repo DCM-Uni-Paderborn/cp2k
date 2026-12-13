@@ -26,8 +26,6 @@ MODULE uspp_augmentation
                                               orbtramat
    USE spherical_harmonics,             ONLY: y_lm
    USE splines,                         ONLY: spline3ders
-   USE upf_inverse,                     ONLY: upf_inverse_density_evaluate,&
-                                              upf_inverse_kinetic_type
    USE upf_projector_integrals,         ONLY: upf_projector_type
 #include "../base/base_uses.f90"
 
@@ -36,8 +34,6 @@ MODULE uspp_augmentation
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'uspp_augmentation'
 
    TYPE uspp_augmentation_type
-      ! Only the separate PAW XC quadrature uses partial-wave products in place of Q.
-      TYPE(upf_inverse_kinetic_type), ALLOCATABLE :: paw_waves
       INTEGER :: nproj = 0, lmax = -1
       INTEGER, ALLOCATABLE :: radial_index(:), angular_index(:), lbeta(:), radial_end(:, :)
       REAL(dp) :: realspace_radius = 0.0_dp
@@ -47,6 +43,8 @@ MODULE uspp_augmentation
       INTEGER(int_8) :: fourier_budget = -1_int_8
       INTEGER, ALLOCATABLE :: fourier_map(:)
       REAL(dp), ALLOCATABLE :: fourier_norm(:), fourier_radial(:, :, :), fourier_next(:, :, :)
+      REAL(dp), ALLOCATABLE :: fourier_vectors(:, :)
+      COMPLEX(dp), ALLOCATABLE :: fourier_form(:, :, :)
    END TYPE uspp_augmentation_type
 
    PUBLIC :: uspp_augmentation_type, uspp_augmentation_init, uspp_augmentation_fourier, &
@@ -59,7 +57,7 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Prepare radial quadrature and Gaunt coefficients in the native beta convention.
-!> \param pot Original scalar USPP or PAW dataset with angular-resolved augmentation.
+!> \param pot Original scalar USPP with angular-resolved augmentation.
 !> \param projectors Prepared native projectors, with Cartesian degree at least max(lbeta).
 !> \param augmentation Immutable augmentation data, in the same magnetic-projector ordering.
 ! **************************************************************************************************
@@ -198,12 +196,16 @@ CONTAINS
 !> \param qr Symmetric Q_ij(r), without radial Jacobian or quadrature weights.
 !> \param gradient Optional Cartesian gradient of qr with respect to the evaluation point.
 !> \param hessian Optional Cartesian Hessian of qr, also needed for GGA geometry derivatives.
+!> \param laplacian Optional Cartesian Laplacian of qr.
+!> \param laplacian_gradient Optional Cartesian gradient of the Laplacian of qr.
 ! **************************************************************************************************
-   SUBROUTINE uspp_augmentation_realspace(augmentation, displacement, qr, gradient, hessian)
+   SUBROUTINE uspp_augmentation_realspace(augmentation, displacement, qr, gradient, hessian, laplacian, laplacian_gradient)
       TYPE(uspp_augmentation_type), INTENT(IN)           :: augmentation
       REAL(KIND=dp), INTENT(IN)                          :: displacement(3)
       REAL(KIND=dp), INTENT(OUT)                         :: qr(:, :)
-      REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: gradient(:, :, :), hessian(:, :, :, :)
+      REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: gradient(:, :, :), hessian(:, :, :, :), &
+                                                            laplacian(:, :), &
+                                                            laplacian_gradient(:, :, :)
 
       REAL(dp), ALLOCATABLE                              :: ddharmonics(:, :, :), dharmonics(:, :), &
                                                             harmonics(:)
@@ -212,7 +214,7 @@ CONTAINS
                 dharmonics(3, (augmentation%lmax + 1)**2), &
                 ddharmonics(3, 3, (augmentation%lmax + 1)**2))
       CALL realspace_with_workspace(augmentation, displacement, qr, gradient, hessian, &
-                                    harmonics, dharmonics, ddharmonics)
+                                    harmonics, dharmonics, ddharmonics, laplacian, laplacian_gradient)
    END SUBROUTINE uspp_augmentation_realspace
 
 ! **************************************************************************************************
@@ -225,30 +227,29 @@ CONTAINS
 !> \param harmonics Scratch values of solid harmonics
 !> \param dharmonics Scratch gradients of solid harmonics
 !> \param ddharmonics Scratch Hessians of solid harmonics
+!> \param laplacian Optional Cartesian Laplacian of qr.
+!> \param laplacian_gradient Optional Cartesian gradient of the Laplacian of qr.
 ! **************************************************************************************************
    SUBROUTINE realspace_with_workspace(augmentation, displacement, qr, gradient, hessian, &
-                                       harmonics, dharmonics, ddharmonics)
+                                       harmonics, dharmonics, ddharmonics, laplacian, laplacian_gradient)
       TYPE(uspp_augmentation_type), INTENT(IN)           :: augmentation
       REAL(KIND=dp), INTENT(IN)                          :: displacement(3)
       REAL(KIND=dp), INTENT(OUT)                         :: qr(:, :)
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: gradient(:, :, :), hessian(:, :, :, :)
       REAL(KIND=dp), INTENT(OUT)                         :: harmonics(:), dharmonics(:, :), &
                                                             ddharmonics(:, :, :)
+      REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: laplacian(:, :), &
+                                                            laplacian_gradient(:, :, :)
 
       INTEGER                                            :: a, axis, axis2, hi, i, j, l, lm, lo, m, &
                                                             mid, p, pair, powers(3), q, reduced(3)
+      LOGICAL                                            :: use_gradient, use_laplacian, valid
       REAL(KIND=dp) :: angular, angular_gradient(3), angular_hessian(3, 3), c0, c1, c2, c3, c4, &
-         c5, factor, h, radial, radial_d, radial_dd, s, t, term, value, value_gradient(3), &
-         value_hessian(3, 3)
+         c5, factor, h, radial, radial_d, radial_dd, radial_ddd, radial_laplacian, s, t, term, &
+         value, value_gradient(3), value_hessian(3, 3)
 
-      IF (.NOT. ALLOCATED(augmentation%paw_waves)) THEN
-         CPASSERT(ALLOCATED(augmentation%radial_x))
-      END IF
+      CPASSERT(ALLOCATED(augmentation%radial_x))
       CPASSERT(ALL(SHAPE(qr) == augmentation%nproj))
-      IF (ALLOCATED(augmentation%paw_waves)) THEN
-         CALL upf_inverse_density_evaluate(augmentation%paw_waves, displacement, qr, gradient, hessian)
-         RETURN
-      END IF
       qr = 0.0_dp
       IF (PRESENT(gradient)) THEN
          IF (.NOT. (ALL(SHAPE(gradient) == [augmentation%nproj, augmentation%nproj, 3]))) THEN
@@ -262,6 +263,17 @@ CONTAINS
          END IF
          hessian = 0.0_dp
       END IF
+      IF (PRESENT(laplacian)) THEN
+         CPASSERT(ALL(SHAPE(laplacian) == SHAPE(qr)))
+         laplacian = 0.0_dp
+      END IF
+      IF (PRESENT(laplacian_gradient)) THEN
+         valid = ALL(SHAPE(laplacian_gradient) == [augmentation%nproj, augmentation%nproj, 3])
+         CPASSERT(valid)
+         laplacian_gradient = 0.0_dp
+      END IF
+      use_gradient = PRESENT(gradient) .OR. PRESENT(hessian) .OR. PRESENT(laplacian_gradient)
+      use_laplacian = PRESENT(laplacian) .OR. PRESENT(laplacian_gradient)
       s = SUM(displacement**2)
       hi = SIZE(augmentation%radial_x)
       IF (s > augmentation%realspace_radius**2) RETURN
@@ -286,6 +298,7 @@ CONTAINS
                powers = indco(:, ncoset(l - 1) + a)
                factor = orbtramat(l)%slm(l + m + 1, a)
                harmonics(lm) = harmonics(lm) + factor*PRODUCT(displacement**powers)
+               IF (.NOT. use_gradient) CYCLE
                DO axis = 1, 3
                   IF (powers(axis) == 0) CYCLE
                   reduced = powers
@@ -329,15 +342,19 @@ CONTAINS
                   c5 = -6.0_dp*c0 - 3.0_dp*c1 - c2
                END IF
                radial = c0 + t*(c1 + t*(c2 + t*(c3 + t*(c4 + t*c5))))
-               radial_d = (c1 + t*(2.0_dp*c2 + t*(3.0_dp*c3 + t*(4.0_dp*c4 + t*5.0_dp*c5))))/h
-               IF (PRESENT(hessian)) radial_dd = (2.0_dp*c2 + t*(6.0_dp*c3 + t*(12.0_dp*c4 + t*20.0_dp*c5)))/h**2
+               IF (use_gradient .OR. use_laplacian) THEN
+                  radial_d = (c1 + t*(2.0_dp*c2 + t*(3.0_dp*c3 + t*(4.0_dp*c4 + t*5.0_dp*c5))))/h
+               END IF
+               IF (PRESENT(hessian) .OR. use_laplacian) THEN
+                  radial_dd = (2.0_dp*c2 + t*(6.0_dp*c3 + t*(12.0_dp*c4 + t*20.0_dp*c5)))/h**2
+               END IF
                angular = 0.0_dp
                angular_gradient = 0.0_dp
                angular_hessian = 0.0_dp
                DO lm = l*l + 1, (l + 1)**2
                   factor = augmentation%gaunt(p, q, lm)
                   angular = angular + factor*harmonics(lm)
-                  angular_gradient = angular_gradient + factor*dharmonics(:, lm)
+                  IF (use_gradient) angular_gradient = angular_gradient + factor*dharmonics(:, lm)
                   IF (PRESENT(hessian)) angular_hessian = angular_hessian + factor*ddharmonics(:, :, lm)
                END DO
                value = radial*angular
@@ -359,10 +376,21 @@ CONTAINS
                   END DO
                   hessian(p, q, :, :) = hessian(p, q, :, :) + value_hessian
                END IF
+               IF (use_laplacian) THEN
+                  radial_laplacian = 4.0_dp*s*radial_dd + REAL(4*l + 6, dp)*radial_d
+                  IF (PRESENT(laplacian)) laplacian(p, q) = laplacian(p, q) + radial_laplacian*angular
+                  IF (PRESENT(laplacian_gradient)) THEN
+                     radial_ddd = (6.0_dp*c3 + t*(24.0_dp*c4 + t*60.0_dp*c5))/h**3
+                     laplacian_gradient(p, q, :) = laplacian_gradient(p, q, :) + radial_laplacian*angular_gradient + &
+                                                   2.0_dp*displacement*(4.0_dp*s*radial_ddd + REAL(4*l + 10, dp)*radial_dd)*angular
+                  END IF
+               END IF
             END DO
             qr(q, p) = qr(p, q)
             IF (PRESENT(gradient)) gradient(q, p, :) = gradient(p, q, :)
             IF (PRESENT(hessian)) hessian(q, p, :, :) = hessian(p, q, :, :)
+            IF (PRESENT(laplacian)) laplacian(q, p) = laplacian(p, q)
+            IF (PRESENT(laplacian_gradient)) laplacian_gradient(q, p, :) = laplacian_gradient(p, q, :)
          END DO
       END DO
    END SUBROUTINE realspace_with_workspace
@@ -373,28 +401,35 @@ CONTAINS
 !> \param displacements Cartesian quadrature points relative to this center, in bohr.
 !> \param density Real symmetric on-site density matrix, including off-diagonal entries.
 !> \param rho Accumulated density values; no quadrature weights included.
-!> \param gradient Accumulated Cartesian density gradients.
+!> \param gradient Optional accumulated Cartesian density gradients.
+!> \param laplacian Optional accumulated Cartesian density Laplacian.
 ! **************************************************************************************************
-   SUBROUTINE uspp_augmentation_collocate_atom(augmentation, displacements, density, rho, gradient)
+   SUBROUTINE uspp_augmentation_collocate_atom(augmentation, displacements, density, rho, gradient, laplacian)
       TYPE(uspp_augmentation_type), INTENT(IN)           :: augmentation
       REAL(KIND=dp), INTENT(IN)                          :: displacements(:, :), density(:, :)
-      REAL(KIND=dp), INTENT(INOUT)                       :: rho(:), gradient(:, :)
+      REAL(KIND=dp), INTENT(INOUT)                       :: rho(:)
+      REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: gradient(:, :), laplacian(:)
 
       INTEGER                                            :: axis, n, point
       REAL(dp), ALLOCATABLE                              :: ddharmonics(:, :, :), dharmonics(:, :), &
                                                             harmonics(:)
-      REAL(KIND=dp), ALLOCATABLE                         :: dqr(:, :, :), qr(:, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: dqr(:, :, :), laplace_q(:, :), qr(:, :)
 
       n = augmentation%nproj
       CPASSERT(ALL(SHAPE(density) == n))
       CPASSERT(ALL(SHAPE(displacements) == [3, SIZE(rho)]))
-      CPASSERT(ALL(SHAPE(gradient) == SHAPE(displacements)))
-      IF (SIZE(rho) > 0) THEN
-         IF (.NOT. ALLOCATED(augmentation%paw_waves)) THEN
-            CPASSERT(ALLOCATED(augmentation%radial_x))
-         END IF
+      IF (PRESENT(gradient)) THEN
+         CPASSERT(ALL(SHAPE(gradient) == SHAPE(displacements)))
       END IF
-      ALLOCATE (qr(n, n), dqr(n, n, 3))
+      IF (SIZE(rho) > 0) THEN
+         CPASSERT(ALLOCATED(augmentation%radial_x))
+      END IF
+      ALLOCATE (qr(n, n))
+      IF (PRESENT(gradient)) ALLOCATE (dqr(n, n, 3))
+      IF (PRESENT(laplacian)) THEN
+         CPASSERT(SIZE(laplacian) == SIZE(rho))
+         ALLOCATE (laplace_q(n, n))
+      END IF
       ALLOCATE (harmonics((augmentation%lmax + 1)**2), &
                 dharmonics(3, (augmentation%lmax + 1)**2), &
                 ddharmonics(3, 3, (augmentation%lmax + 1)**2))
@@ -402,11 +437,14 @@ CONTAINS
          ! The point kernel is exactly zero outside the original radial support.
          IF (SUM(displacements(:, point)**2) > augmentation%realspace_radius**2) CYCLE
          CALL realspace_with_workspace(augmentation, displacements(:, point), qr, dqr, &
-                                       harmonics=harmonics, dharmonics=dharmonics, ddharmonics=ddharmonics)
+                                       harmonics=harmonics, dharmonics=dharmonics, ddharmonics=ddharmonics, laplacian=laplace_q)
          rho(point) = rho(point) + SUM(density*qr)
-         DO axis = 1, 3
-            gradient(axis, point) = gradient(axis, point) + SUM(density*dqr(:, :, axis))
-         END DO
+         IF (PRESENT(laplacian)) laplacian(point) = laplacian(point) + SUM(density*laplace_q)
+         IF (PRESENT(gradient)) THEN
+            DO axis = 1, 3
+               gradient(axis, point) = gradient(axis, point) + SUM(density*dqr(:, :, axis))
+            END DO
+         END IF
       END DO
    END SUBROUTINE uspp_augmentation_collocate_atom
 
@@ -422,21 +460,25 @@ CONTAINS
 !> \param center_gradient Optional energy gradient from translating this center at fixed grid points.
 !>        Projector, moving-grid and partition-weight derivatives are separate contributions.
 !> \param point_gradient Optional energy gradient of each quadrature point at fixed center and weights.
+!> \param v_laplacian Optional derivative with respect to the density Laplacian, without weights.
 ! **************************************************************************************************
    SUBROUTINE uspp_augmentation_integrate_atom(augmentation, displacements, weights, v_rho, v_gradient, &
-                                               matrix, density, center_gradient, point_gradient)
+                                               matrix, density, center_gradient, point_gradient, v_laplacian)
       TYPE(uspp_augmentation_type), INTENT(IN)           :: augmentation
       REAL(KIND=dp), INTENT(IN)                          :: displacements(:, :), weights(:), &
                                                             v_rho(:), v_gradient(:, :)
       REAL(KIND=dp), INTENT(OUT)                         :: matrix(:, :)
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: density(:, :)
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: center_gradient(3), point_gradient(:, :)
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: v_laplacian(:)
 
       INTEGER                                            :: axis, axis2, n, point
       REAL(dp), ALLOCATABLE                              :: ddharmonics(:, :, :), dharmonics(:, :), &
                                                             harmonics(:)
       REAL(KIND=dp)                                      :: derivative
-      REAL(KIND=dp), ALLOCATABLE                         :: ddqr(:, :, :, :), dqr(:, :, :), qr(:, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: ddqr(:, :, :, :), dqr(:, :, :), &
+                                                            laplace_q(:, :), &
+                                                            laplace_q_gradient(:, :, :), qr(:, :)
 
       n = augmentation%nproj
       CPASSERT(ALL(SHAPE(matrix) == n))
@@ -453,6 +495,11 @@ CONTAINS
          CPASSERT(ALL(SHAPE(density) == n))
          ALLOCATE (ddqr(n, n, 3, 3))
       END IF
+      IF (PRESENT(v_laplacian)) THEN
+         CPASSERT(SIZE(v_laplacian) == SIZE(weights))
+         ALLOCATE (laplace_q(n, n))
+         IF (ALLOCATED(ddqr)) ALLOCATE (laplace_q_gradient(n, n, 3))
+      END IF
       IF (PRESENT(center_gradient)) center_gradient = 0.0_dp
       IF (PRESENT(point_gradient)) THEN
          CPASSERT(ALL(SHAPE(point_gradient) == SHAPE(displacements)))
@@ -460,28 +507,28 @@ CONTAINS
       END IF
       DO point = 1, SIZE(weights)
          IF (weights(point) == 0.0_dp) CYCLE
-         IF (v_rho(point) == 0.0_dp .AND. ALL(v_gradient(:, point) == 0.0_dp)) CYCLE
-         IF (.NOT. ALLOCATED(augmentation%paw_waves)) THEN
-            CPASSERT(ALLOCATED(augmentation%radial_x))
+         IF (v_rho(point) == 0.0_dp .AND. ALL(v_gradient(:, point) == 0.0_dp)) THEN
+            IF (.NOT. PRESENT(v_laplacian)) CYCLE
+            IF (v_laplacian(point) == 0.0_dp) CYCLE
          END IF
+         CPASSERT(ALLOCATED(augmentation%radial_x))
          IF (SUM(displacements(:, point)**2) > augmentation%realspace_radius**2) CYCLE
-         IF (ALLOCATED(ddqr)) THEN
-            CALL realspace_with_workspace(augmentation, displacements(:, point), qr, dqr, ddqr, &
-                                          harmonics, dharmonics, ddharmonics)
-         ELSE
-            CALL realspace_with_workspace(augmentation, displacements(:, point), qr, dqr, &
-                                          harmonics=harmonics, dharmonics=dharmonics, ddharmonics=ddharmonics)
-         END IF
+         CALL realspace_with_workspace(augmentation, displacements(:, point), qr, dqr, ddqr, &
+                                       harmonics, dharmonics, ddharmonics, laplace_q, laplace_q_gradient)
          matrix(:, :) = matrix + weights(point)*v_rho(point)*qr
          DO axis = 1, 3
             matrix(:, :) = matrix + weights(point)*v_gradient(axis, point)*dqr(:, :, axis)
          END DO
+         IF (PRESENT(v_laplacian)) matrix = matrix + weights(point)*v_laplacian(point)*laplace_q
          IF (ALLOCATED(ddqr)) THEN
             DO axis = 1, 3
                derivative = v_rho(point)*SUM(density*dqr(:, :, axis))
                DO axis2 = 1, 3
                   derivative = derivative + v_gradient(axis2, point)*SUM(density*ddqr(:, :, axis2, axis))
                END DO
+               IF (PRESENT(v_laplacian)) THEN
+                  derivative = derivative + v_laplacian(point)*SUM(density*laplace_q_gradient(:, :, axis))
+               END IF
                IF (PRESENT(center_gradient)) center_gradient(axis) = center_gradient(axis) - weights(point)*derivative
                IF (PRESENT(point_gradient)) point_gradient(axis, point) = weights(point)*derivative
             END DO
@@ -490,8 +537,8 @@ CONTAINS
    END SUBROUTINE uspp_augmentation_integrate_atom
 
 ! **************************************************************************************************
-!> \brief Cache exact radial transforms for repeated reciprocal-vector lengths.
-!>        The retained arrays are bounded; uncached lengths use direct quadrature.
+!> \brief Cache exact radial transforms and as many unshifted form factors as fit.
+!>        The retained arrays share the memory limit; uncached vectors use direct evaluation.
 !>        Initialization of a new augmentation object also releases this cache.
 !> \param augmentation Prepared radial data, with the cache updated in place.
 !> \param gvecs Local Cartesian reciprocal vectors, in their current ordering.
@@ -502,8 +549,11 @@ CONTAINS
       REAL(dp), INTENT(IN)                               :: gvecs(:, :)
       INTEGER(int_8), INTENT(IN), OPTIONAL               :: max_bytes
 
-      INTEGER                                            :: capacity, ig, index, lmax, nc, ng, unique
-      INTEGER(int_8)                                     :: budget, entry_bytes, index_bytes
+      COMPLEX(dp), ALLOCATABLE                           :: form(:, :)
+      INTEGER                                            :: capacity, ig, index, lmax, nc, ng, &
+                                                            ng_form, np, unique
+      INTEGER(int_8)                                     :: budget, entry_bytes, form_bytes, &
+                                                            index_bytes, vector_bytes
       INTEGER, ALLOCATABLE                               :: order(:)
       REAL(dp)                                           :: previous
       REAL(dp), ALLOCATABLE                              :: norms(:), sorted(:)
@@ -514,8 +564,14 @@ CONTAINS
       CPASSERT(budget >= 0_int_8)
       ng = SIZE(gvecs, 2)
       nc = SIZE(augmentation%weighted_q, 2)
+      np = augmentation%nproj
       lmax = augmentation%lmax
-      CPASSERT(nc > 0 .AND. lmax >= 0)
+      CPASSERT(nc > 0 .AND. lmax >= 0 .AND. np > 0)
+      IF (ALLOCATED(augmentation%fourier_vectors) .AND. augmentation%fourier_budget == budget) THEN
+         IF (SIZE(augmentation%fourier_vectors, 2) == ng) THEN
+            IF (ALL(augmentation%fourier_vectors == gvecs)) RETURN
+         END IF
+      END IF
       index_bytes = INT(ng, int_8)*(STORAGE_SIZE(0.0_dp) + STORAGE_SIZE(0))/8
       entry_bytes = 2_int_8*nc*(lmax + 1)*STORAGE_SIZE(0.0_dp)/8
       capacity = INT(MIN(INT(ng, int_8), MAX(0_int_8, (budget - index_bytes)/entry_bytes)))
@@ -524,7 +580,8 @@ CONTAINS
          DO ig = 1, ng
             norms(ig) = SQRT(SUM(gvecs(:, ig)*gvecs(:, ig)))
          END DO
-         IF (ALLOCATED(augmentation%fourier_norm) .AND. augmentation%fourier_budget == budget) THEN
+         IF (ALLOCATED(augmentation%fourier_norm) .AND. .NOT. ALLOCATED(augmentation%fourier_vectors) .AND. &
+             augmentation%fourier_budget == budget) THEN
             IF (SIZE(augmentation%fourier_norm) == ng) THEN
                IF (ALL(augmentation%fourier_norm == norms)) RETURN
             END IF
@@ -533,6 +590,9 @@ CONTAINS
       IF (ALLOCATED(augmentation%fourier_norm)) THEN
          DEALLOCATE (augmentation%fourier_norm, augmentation%fourier_map, &
                      augmentation%fourier_radial, augmentation%fourier_next)
+      END IF
+      IF (ALLOCATED(augmentation%fourier_vectors)) THEN
+         DEALLOCATE (augmentation%fourier_vectors, augmentation%fourier_form)
       END IF
       augmentation%fourier_budget = budget
       IF (capacity == 0) RETURN
@@ -564,6 +624,18 @@ CONTAINS
          END IF
          augmentation%fourier_map(order(ig)) = index
       END DO
+      vector_bytes = SIZE(gvecs, KIND=int_8)*STORAGE_SIZE(0.0_dp)/8
+      form_bytes = INT(np, int_8)**2*STORAGE_SIZE(CMPLX(0.0_dp, KIND=dp))/8
+      ng_form = INT(MIN(INT(ng, int_8), MAX(0_int_8, (budget - index_bytes - capacity*entry_bytes - vector_bytes)/form_bytes)))
+      IF (ng_form == 0) RETURN
+      ! Keep the full grid as the cache key, even when only a prefix of form factors fits.
+      ALLOCATE (augmentation%fourier_vectors, SOURCE=gvecs)
+      ALLOCATE (augmentation%fourier_form(np, np, ng_form), form(np, np))
+      DO ig = 1, ng_form
+         CALL augmentation_fourier_evaluate(augmentation, gvecs(:, ig), [0.0_dp, 0.0_dp, 0.0_dp], &
+                                            1.0_dp, form, .TRUE., grid_index=ig)
+         augmentation%fourier_form(:, :, ig) = form
+      END DO
    END SUBROUTINE uspp_augmentation_prepare_fourier
 
 ! **************************************************************************************************
@@ -579,18 +651,19 @@ CONTAINS
       REAL(dp), INTENT(OUT)                              :: radial(:, 0:)
       REAL(dp), INTENT(OUT), OPTIONAL                    :: radial_next(:, 0:)
 
-      INTEGER                                            :: l, nr
-      REAL(dp), ALLOCATABLE                              :: work(:)
+      INTEGER                                            :: l, lmax, nr
+      REAL(dp), ALLOCATABLE                              :: argument(:), work(:)
 
       nr = SIZE(weighted_q, 1)
-      ALLOCATE (work(nr))
-      DO l = 0, UBOUND(weighted_q, 3)
-         IF (PRESENT(radial_next)) THEN
-            work(:) = r(:nr)*bessel0(norm_g*r(:nr), l + 1)
-            radial_next(:, l) = MATMUL(work, weighted_q(:, :, l))
-         END IF
-         work(:) = bessel0(norm_g*r(:nr), l)
+      lmax = UBOUND(weighted_q, 3)
+      ALLOCATE (argument(nr), work(nr))
+      argument(:) = norm_g*r(:nr)
+      work(:) = bessel0(argument, 0)
+      DO l = 0, lmax
          radial(:, l) = MATMUL(work, weighted_q(:, :, l))
+         ! The strain term at l uses the same Bessel values as the charge at l+1.
+         IF (l < lmax .OR. PRESENT(radial_next)) work(:) = bessel0(argument, l + 1)
+         IF (PRESENT(radial_next)) radial_next(:, l) = MATMUL(r(:nr)*work, weighted_q(:, :, l))
       END DO
    END SUBROUTINE augmentation_radial
 
@@ -613,6 +686,43 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(OUT), OPTIONAL            :: strain(:, :, :, :)
       INTEGER, INTENT(IN), OPTIONAL                      :: grid_index
 
+      COMPLEX(dp)                                        :: phase
+
+      IF (PRESENT(grid_index) .AND. ALLOCATED(augmentation%fourier_vectors) .AND. .NOT. PRESENT(strain)) THEN
+         IF (grid_index >= 1 .AND. grid_index <= SIZE(augmentation%fourier_form, 3)) THEN
+            ! A Nyquist alias can have the same length but a different Cartesian vector.
+            IF (augmentation%fourier_norm(grid_index) > 0.0_dp .AND. &
+                ALL(augmentation%fourier_vectors(:, grid_index) == g)) THEN
+               CPASSERT(volume > 0.0_dp)
+               CPASSERT(ALL(SHAPE(qg) == augmentation%nproj))
+               phase = EXP(CMPLX(0.0_dp, -DOT_PRODUCT(g, position), KIND=dp))*fourpi/volume
+               qg = phase*augmentation%fourier_form(:, :, grid_index)
+               RETURN
+            END IF
+         END IF
+      END IF
+      CALL augmentation_fourier_evaluate(augmentation, g, position, volume, qg, .FALSE., strain, grid_index)
+   END SUBROUTINE uspp_augmentation_fourier
+
+! **************************************************************************************************
+!> \brief Assemble the angular form factors with the optional center and volume prefactor.
+!> \param augmentation ...
+!> \param g ...
+!> \param position ...
+!> \param volume ...
+!> \param qg ...
+!> \param form_only Retain the unshifted angular and radial sum before applying its prefactor.
+!> \param strain ...
+!> \param grid_index ...
+! **************************************************************************************************
+   SUBROUTINE augmentation_fourier_evaluate(augmentation, g, position, volume, qg, form_only, strain, grid_index)
+      TYPE(uspp_augmentation_type), INTENT(IN)           :: augmentation
+      REAL(dp), INTENT(IN)                               :: g(3), position(3), volume
+      COMPLEX(dp), INTENT(OUT)                           :: qg(:, :)
+      LOGICAL, INTENT(IN)                                :: form_only
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: strain(:, :, :, :)
+      INTEGER, INTENT(IN), OPTIONAL                      :: grid_index
+
       COMPLEX(KIND=dp)                                   :: phase, phase_l
       INTEGER                                            :: a, axis, cached, i, j, l, lm, m, p, &
                                                             pair, powers(3), q
@@ -624,6 +734,7 @@ CONTAINS
 
       CPASSERT(volume > 0.0_dp)
       CPASSERT(ALL(SHAPE(qg) == augmentation%nproj))
+      phase = CMPLX(1.0_dp, 0.0_dp, KIND=dp)
       IF (PRESENT(strain)) THEN
          IF (.NOT. (ALL(SHAPE(strain) == [augmentation%nproj, augmentation%nproj, 3, 3]))) THEN
             CPABORT("Invalid USPP augmentation array dimensions")
@@ -682,7 +793,7 @@ CONTAINS
             END IF
          END DO
       END DO
-      phase = EXP(CMPLX(0.0_dp, -DOT_PRODUCT(g, position), KIND=dp))*fourpi/volume
+      IF (.NOT. form_only) phase = EXP(CMPLX(0.0_dp, -DOT_PRODUCT(g, position), KIND=dp))*fourpi/volume
       qg = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
       DO q = 1, augmentation%nproj
          j = augmentation%radial_index(q)
@@ -706,7 +817,7 @@ CONTAINS
                   END DO
                END IF
             END DO
-            qg(p, q) = phase*qg(p, q)
+            IF (.NOT. form_only) qg(p, q) = phase*qg(p, q)
             qg(q, p) = qg(p, q)
             IF (PRESENT(strain)) THEN
                DO axis = 1, 3
@@ -716,7 +827,7 @@ CONTAINS
             END IF
          END DO
       END DO
-   END SUBROUTINE uspp_augmentation_fourier
+   END SUBROUTINE augmentation_fourier_evaluate
 
 ! **************************************************************************************************
 !> \brief Add the augmentation density on a list of reciprocal vectors.

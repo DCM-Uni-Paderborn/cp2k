@@ -1,38 +1,94 @@
 # SSSP v2.0 PBE Efficiency Br and the existing local HGH H dataset.
-# Tests native local/nonlocal operators, mixed NLCC kinds, and energy/forces.
+# Tests native local/nonlocal operators, symmetric NC image screening, and mixed NLCC kinds.
 # GAPW cases retain nonzero one-center contributions.
-"HBr_GPW.inp"            = [
-  {matcher = "M011", tol = 1e-11, ref = -16.119259810573283},
-  {matcher = "Atomic_force_1_z", tol = 1e-6, ref = -0.0206469421},
+"HBr_GPW.inp"                      = [
+  {matcher = "M011", tol = 1e-11, ref = -16.1192628375467},
+  {matcher = "Atomic_force_1_z", tol = 1e-6, ref = -0.0206473704},
   {matcher = "Atomic_force_2_y", tol = 1e-6, ref = 0.00643540086},
 ]
-"HBr_GAPW_XC.inp"        = [
-  {matcher = "M011", tol = 1e-11, ref = -16.127538493400515},
-  {matcher = "Atomic_force_1_z", tol = 1e-6, ref = -0.0193301809},
+"HBr_GAPW_XC.inp"                  = [
+  {matcher = "M011", tol = 1e-11, ref = -16.127541520221172},
+  {matcher = "Atomic_force_1_z", tol = 1e-6, ref = -0.0193306043},
   {matcher = "Atomic_force_2_y", tol = 1e-6, ref = 0.0062152316},
 ]
-"HBr_GAPW.inp"           = [
+"HBr_GAPW.inp"                     = [
   {matcher = "M011", tol = 1e-11, ref = -16.128310975491278},
   {matcher = "Atomic_force_1_z", tol = 1e-6, ref = -0.0124653551},
   {matcher = "Atomic_force_2_y", tol = 1e-6, ref = 0.00415927816},
 ]
+# One evaluation of the mixed PAW and USPP GAPW energy reuses existing UPFs.
+"FeH2_PAW_GAPW.inp"                = [
+  {matcher = "M011", tol = 1e-10, ref = -1257.552328454654116},
+  {matcher = "M027", tol = 1e-7, ref = -27.9999999972},
+]
+# Original full-wave USPP with the native inverse GPW density, metric and derivatives.
+# General-inverse kinetic energy uses Gaussian integrals and radial corrections.
+"H2_inverse_GPW.inp"               = [
+  {matcher = "M011", tol = 1e-10, ref = -1.677729661044596},
+  {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0231662964},
+  {matcher = "M031", tol = 1e-7, ref = 282070.334174},
+  {matcher = "Hirshfeld_total_charge", tol = 1e-3, ref = 0.0},
+  {matcher = "E_gap_DFT", tol = 2e-6, ref = 14.804292},
+]
+# Complex Bloch density, native OT, Mulliken-based Hirshfeld charges, and reversed band point order.
+"H2_inverse_bands.inp"             = [
+  {matcher = "M011", tol = 1e-10, ref = -1.665776647656899},
+  {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0236711344},
+  {matcher = "M031", tol = 1e-7, ref = 299523.314401},
+  {matcher = "Hirshfeld_atom_2_reference", tol = 5e-4, ref = 0.937},
+  {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -10.57033774},
+]
+# Native complex operators and density restart preserve the OT state in one diagonalization step.
+"H2_inverse_GPW_restart.inp"       = [
+  {matcher = "M011", tol = 1e-10, ref = -1.665776647656899},
+]
+# A symmetry-breaking MD step must not reload the startup k-point density after rebuilding the mesh.
+"H2_USPP_MD_restart.inp"           = [
+  {matcher = "M011", tol = 1e-10, ref = -1.493657065708353},
+]
+# CDIIS checks the unchanged-H density map and a band point with zero SCF weight.
+"H2_USPP_cdiis.inp"                = [
+  {matcher = "M011", tol = 1e-10, ref = -2.016320547908347},
+  {matcher = "Atomic_force_1_z", tol = 1e-7, ref = 0.155915454},
+  {matcher = "M031", tol = 1e-7, ref = 135951.63724},
+  {matcher = "SCF_raw_map_delta", tol = 1e-12, ref = 0.0},
+  {matcher = "Kpoint_count", tol = 0, ref = 3},
+  {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -4.07940798},
+]
+# Native time reversal retains the density, geometry derivatives and partner band energies.
+"H2_inverse_GPW_time_reversal.inp" = [
+  {matcher = "Kpoint_count", tol = 0, ref = 2},
+  {matcher = "M011", tol = 1e-10, ref = -1.665097981076993},
+  {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0236656979},
+  {matcher = "M031", tol = 1e-7, ref = 300879.542005},
+  {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -10.40681739},
+]
 # Matched USPP representations with energy, atomic force and analytical stress.
-"H2_USPP_DIRECT.inp"     = [
+"H4_USPP_OT.inp"                   = [
+  {matcher = "Atomic_force_1_x", tol = 1e-7, ref = 0.151570983},
+]
+
+# The complete charge includes the atom-centered density during grid mixing.
+"H2_USPP_GAPW_Broyden.inp" = [
+  {matcher = "Total_gapw_source_charge", tol = 1e-9, ref = 0.0},
+]
+# Matched USPP representations with energy, atomic force and analytical stress.
+"H2_USPP_DIRECT.inp"       = [
   {matcher = "M011", tol = 1e-10, ref = -2.125261730493411},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0501239905},
   {matcher = "M031", tol = 1e-7, ref = 262991.167868},
 ]
-"H2_USPP_INVERSE.inp"    = [
+"H2_USPP_INVERSE.inp"      = [
   {matcher = "M011", tol = 1e-10, ref = -2.157667115178090},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0258824640},
   {matcher = "M031", tol = 1e-7, ref = 263372.194097},
 ]
-"H2_USPP_INVERSE_1C.inp" = [
+"H2_USPP_INVERSE_1C.inp"   = [
   {matcher = "M011", tol = 1e-10, ref = -2.157667115178106},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0258824640},
   {matcher = "M031", tol = 1e-7, ref = 263372.194097},
 ]
-"H2_USPP_TPSS.inp"       = [
+"H2_USPP_TPSS.inp"         = [
   {matcher = "M011", tol = 1e-10, ref = -2.147509508352921},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0421785659},
   {matcher = "M031", tol = 1e-7, ref = 250155.303782},

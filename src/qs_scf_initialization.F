@@ -103,7 +103,9 @@ MODULE qs_scf_initialization
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type,&
                                               set_qs_kind
-   USE qs_kpoint_density_state,         ONLY: kpoint_density_state_restore
+   USE qs_kpoint_density_state,         ONLY: kpoint_density_state_accept,&
+                                              kpoint_density_state_capture,&
+                                              kpoint_density_state_restore
    USE qs_ks_types,                     ONLY: qs_ks_did_change
    USE qs_matrix_pools,                 ONLY: mpools_get
    USE qs_mixing_utils,                 ONLY: charge_mixing_init,&
@@ -298,9 +300,12 @@ CONTAINS
                CALL get_qs_env(qs_env, rho=rho)
                CALL qs_rho_get(rho, rho_g=rho_g)
                IF (ASSOCIATED(scf_env%mixing_store%rhoin)) THEN
-                  IF (SIZE(rho_g(1)%pw_grid%gsq) /= SIZE(scf_env%mixing_store%rhoin(1)%cc)) THEN
-                     CALL mixing_storage_release(scf_env%mixing_store)
-                     DEALLOCATE (scf_env%mixing_store)
+                  ! An SCF restart can converge without populating the PW mixing history.
+                  IF (ASSOCIATED(scf_env%mixing_store%rhoin(1)%cc)) THEN
+                     IF (SIZE(rho_g(1)%pw_grid%gsq) /= SIZE(scf_env%mixing_store%rhoin(1)%cc)) THEN
+                        CALL mixing_storage_release(scf_env%mixing_store)
+                        DEALLOCATE (scf_env%mixing_store)
+                     END IF
                   END IF
                END IF
             END IF
@@ -979,12 +984,12 @@ CONTAINS
                CPABORT("No subspace diagonlization with kpoint calculation")
             END IF
          END IF
-         ! OT needs rotations between orbitals with different occupations.
+         ! Complex k-point OT can retain inactive virtual columns without rotating them.
       ELSE IF (scf_control%use_ot) THEN
          scf_env%method = ot_method_nr
          need_coeff_b = .TRUE.
          CALL section_vals_val_get(scf_section, "OT%ROTATION", l_val=ot_rotation)
-         IF (ANY(scf_control%added_mos /= 0) .AND. .NOT. ot_rotation) THEN
+         IF (.NOT. do_kpoints .AND. ANY(scf_control%added_mos /= 0) .AND. .NOT. ot_rotation) THEN
             CPABORT("OT with ADDED_MOS requires OT%ROTATION.")
          END IF
          IF (dft_control%restricted .AND. dft_control%nspins /= 2) THEN
@@ -1231,7 +1236,7 @@ CONTAINS
                   CALL cp_abort(__LOCATION__, &
                                 "Lowdin DFT+U with k-points requires STANDARD diagonalization or OT")
                END IF
-               CALL get_qs_env(qs_env, matrix_metric_kp=matrix_s_kp)
+               CALL get_qs_env(qs_env, kpoints=kpoints, matrix_metric_kp=matrix_s_kp, matrix_w_kp=matrix_w_kp)
                IF (scf_control%use_ot) THEN
                   IF (kpoints%use_real_wfn .OR. dft_control%restricted) THEN
                      CALL cp_abort(__LOCATION__, &
@@ -1394,12 +1399,25 @@ CONTAINS
          CALL get_qs_env(qs_env, kpoints=kpoints)
          IF (ALLOCATED(kpoints%native_density)) THEN
             CPASSERT(.NOT. qs_env%harris_method)
-            IF (.NOT. kpoints%native_density_seeded .AND. scf_control%density_guess == restart_guess) THEN
+            IF (.NOT. kpoints%native_density_seeded .AND. ASSOCIATED(qs_env%wf_history)) THEN
+               IF (qs_env%wf_history%snapshot_count > 0 .AND. qs_env%wf_history%store_wf_kp) THEN
+                  ! Reorthogonalize saved Bloch orbitals in the newly registered physical metric.
+                  CALL wfi_extrapolate(qs_env%wf_history, qs_env=qs_env, dt=1.0_dp, &
+                                       orthogonal_wf=orthogonal_wf)
+                  CPASSERT(orthogonal_wf)
+                  CALL kpoint_density_state_capture(kpoints)
+                  CALL kpoint_density_state_accept(kpoints, 1.0_dp)
+                  kpoints%native_density_seeded = .TRUE.
+               END IF
+            END IF
+            IF (.NOT. kpoints%native_density_seeded .AND. .NOT. kpoints%native_restart_attempted .AND. &
+                scf_control%density_guess == restart_guess) THEN
                CALL get_qs_env(qs_env, particle_set=restart_particles)
                CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp)
                CALL read_kpoints_restart(rho_ao_kp, kpoints, scf_env%scf_work1, SIZE(restart_particles), &
                                          para_env, 0, section_vals_get_subs_vals(qs_env%input, "DFT"), &
                                          natom_mismatch, allow_missing=.TRUE.)
+               kpoints%native_restart_attempted = .TRUE.
             END IF
             CALL kpoint_density_state_restore(kpoints)
             CALL qs_rho_update_rho(rho, qs_env=qs_env)

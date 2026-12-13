@@ -251,7 +251,7 @@ MODULE qs_kind_types
              deallocate_qs_kind_set, &
              get_qs_kind, &
              get_qs_kind_set, &
-             has_nlcc, has_augmented_upf, &
+             has_gaussian_upf, has_nlcc, has_augmented_upf, has_uspp, &
              init_qs_kind_set, &
              init_gapw_basis_set, &
              init_gapw_nlcc, &
@@ -1816,7 +1816,8 @@ CONTAINS
       INTEGER, PARAMETER                                 :: maxbas = 20
 
       CHARACTER(LEN=2)                                   :: element_symbol
-      CHARACTER(LEN=default_path_length)                 :: kg_potential_fn_kind, potential_fn_kind
+      CHARACTER(LEN=default_path_length)                 :: kg_potential_fn_kind, potential_fn_kind, &
+                                                            upf_file_name
       CHARACTER(LEN=default_path_length), DIMENSION(:), &
          POINTER                                         :: dft_potential_file_names, &
                                                             potential_file_names
@@ -1831,7 +1832,7 @@ CONTAINS
                                                             basis_set_type
       INTEGER :: handle, i, i_rep, iounit, ipaodesc, ipaopot, ipos, j, jj, k_rep, l, m, &
          n_potential_files, n_rep, nb_rep, nexp, ngauss, nlcc, nloc, nnl, norbitals, npaodesc, &
-         npaopot, nppnl, nspin, nu, plus_u_method_id, z
+         npaopot, nppnl, nspin, nu, plus_u_method_id, upf_z, z
       INTEGER, DIMENSION(:), POINTER                     :: add_el, elec_conf, orbitals
       LOGICAL :: check, ecp_semi_local, explicit, explicit_basis, explicit_J, explicit_kgpot, &
          explicit_potential, explicit_U, explicit_u_m_j, l_explicit, n_explicit, nobasis, &
@@ -1874,6 +1875,7 @@ CONTAINS
       kgpot_type = ""
       kg_potential_fn_kind = "-"
       potential_fn_kind = "-"
+      upf_file_name = ""
       z = -1
       zeff_correction = 0.0_dp
       explicit = .FALSE.
@@ -2076,6 +2078,13 @@ CONTAINS
             END IF
          END IF
          CALL uppercase(potential_type)
+         IF (potential_type == "UPF") THEN
+            upf_file_name = potential_name
+            IF (potential_fn_kind /= "-") upf_file_name = potential_fn_kind
+            IF (upf_file_name == "" .OR. upf_file_name == "UPF") THEN
+               CPABORT("UPF needs POTENTIAL_FILE_NAME or POTENTIAL UPF <FILE>")
+            END IF
+         END IF
 
          ! Parse KG POTENTIAL
          CALL section_vals_val_get(kind_section, i_rep_section=k_rep, &
@@ -2663,7 +2672,7 @@ CONTAINS
             CASE ("UPF")
                ALLOCATE (qs_kind%upf_potential)
                qs_kind%upf_potential%zion = 0
-               qs_kind%upf_potential%filename = ADJUSTL(TRIM(potential_name))
+               qs_kind%upf_potential%filename = ADJUSTL(TRIM(upf_file_name))
                CALL get_qs_kind(qs_kind, elec_conf=elec_conf)
                IF (.NOT. ASSOCIATED(elec_conf)) THEN
                   CALL set_qs_kind(qs_kind, elec_conf=qs_kind%upf_potential%econf)
@@ -2870,8 +2879,15 @@ CONTAINS
                CASE ("UPF")
                   CALL allocate_potential(qs_kind%sgp_potential)
                   CALL get_potential(qs_kind%sgp_potential, description=description)
-                  description(4) = "UPF "//TRIM(potential_name)
-                  CALL atom_read_upf(upfpot, potential_name, read_paw=.TRUE.)
+                  description(4) = "UPF "//TRIM(upf_file_name)
+                  CALL atom_read_upf(upfpot, upf_file_name, read_augmentation=.TRUE., read_paw=.TRUE.)
+                  element_symbol = ADJUSTL(upfpot%symbol)
+                  CALL get_ptable_info(element_symbol, ielement=upf_z)
+                  IF (upf_z /= z) THEN
+                     CALL cp_abort(__LOCATION__, &
+                                   "UPF element <"//TRIM(element_symbol)//"> does not match KIND <"// &
+                                   TRIM(qs_kind%name)//"> with element <"//TRIM(qs_kind%element_symbol)//">")
+                  END IF
                   IF (TRIM(upfpot%pseudo_type) == "NC" .OR. upfpot%is_ultrasoft .OR. upfpot%is_paw) THEN
                      ALLOCATE (qs_kind%sgp_potential%upf_data, SOURCE=upfpot)
                   END IF
@@ -3920,6 +3936,10 @@ CONTAINS
             ncore(0, 1) = 2
             ncore(0, 2) = 2
             ncore(1, 1) = 6
+         CASE (12)
+            ! [Ne] 3s2 core with 3p in the valence.
+            ncore(0, 1:3) = 2
+            ncore(1, 1) = 6
          CASE (18)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
@@ -3932,6 +3952,11 @@ CONTAINS
             ncore(0, 3) = 2
             ncore(1, 1) = 6
             ncore(1, 2) = 6
+            ncore(2, 1) = 10
+         CASE (30)
+            ! [Ar] 3d10 4s2 core with 4p in the valence.
+            ncore(0, 1:4) = 2
+            ncore(1, 1:2) = 6
             ncore(2, 1) = 10
          CASE (36)
             ncore(0, 1) = 2
@@ -3974,6 +3999,12 @@ CONTAINS
             ncore(1, 3) = 6
             ncore(2, 1) = 10
             ncore(2, 2) = 10
+            ncore(3, 1) = 14
+         CASE (62)
+            ! [Kr] 4d10 4f14 5s2 core with 5p in the valence.
+            ncore(0, 1:5) = 2
+            ncore(1, 1:3) = 6
+            ncore(2, 1:2) = 10
             ncore(3, 1) = 14
          CASE (68)
             ncore(0, 1) = 2
@@ -4310,6 +4341,47 @@ CONTAINS
       END IF
 
    END SUBROUTINE set_pseudo_state
+
+! **************************************************************************************************
+!> \brief Whether a non-ghost kind uses an UPF potential with Gaussian orbitals.
+!> \param qs_kind_set Current Gaussian kinds.
+!> \return True when the calculation uses at least one native UPF dataset.
+! **************************************************************************************************
+   LOGICAL FUNCTION has_gaussian_upf(qs_kind_set) RESULT(found)
+      TYPE(qs_kind_type), INTENT(IN)                     :: qs_kind_set(:)
+
+      INTEGER                                            :: ikind
+
+      found = .FALSE.
+      DO ikind = 1, SIZE(qs_kind_set)
+         IF (qs_kind_set(ikind)%ghost) CYCLE
+         IF (.NOT. ASSOCIATED(qs_kind_set(ikind)%sgp_potential)) CYCLE
+         IF (.NOT. ALLOCATED(qs_kind_set(ikind)%sgp_potential%upf_data)) CYCLE
+         found = .TRUE.
+         RETURN
+      END DO
+   END FUNCTION has_gaussian_upf
+
+! **************************************************************************************************
+!> \brief Whether a non-ghost kind carries USPP or PAW augmentation.
+!> \param qs_kind_set Current Gaussian kinds.
+!> \return True for at least one scalar USPP or PAW kind.
+! **************************************************************************************************
+   FUNCTION has_uspp(qs_kind_set) RESULT(ultrasoft)
+      TYPE(qs_kind_type), INTENT(IN)                     :: qs_kind_set(:)
+      LOGICAL                                            :: ultrasoft
+
+      INTEGER                                            :: ikind
+
+      ultrasoft = .FALSE.
+      DO ikind = 1, SIZE(qs_kind_set)
+         IF (qs_kind_set(ikind)%ghost) CYCLE
+         IF (.NOT. ASSOCIATED(qs_kind_set(ikind)%sgp_potential)) CYCLE
+         IF (.NOT. ALLOCATED(qs_kind_set(ikind)%sgp_potential%upf_data)) CYCLE
+         IF (qs_kind_set(ikind)%sgp_potential%upf_data%is_ultrasoft .OR. &
+             qs_kind_set(ikind)%sgp_potential%upf_data%is_paw) ultrasoft = .TRUE.
+      END DO
+   END FUNCTION has_uspp
 
 ! **************************************************************************************************
 !> \brief Whether a non-ghost kind uses USPP or PAW.

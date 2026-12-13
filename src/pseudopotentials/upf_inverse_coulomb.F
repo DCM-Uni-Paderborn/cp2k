@@ -53,7 +53,7 @@ MODULE upf_inverse_coulomb
    END TYPE pair_map_type
 
    TYPE harmonic_work_type
-      INTEGER :: max_degree = 0
+      INTEGER :: max_degree
       INTEGER, ALLOCATABLE :: first_term(:), powers(:, :)
       REAL(dp), ALLOCATABLE :: coefficients(:)
       REAL(dp), ALLOCATABLE :: values(:), response(:)
@@ -1455,13 +1455,13 @@ CONTAINS
       EXTERNAL dgemm
 
       derive = PRESENT(response)
-      distance = NORM2(d)
+      distance = SQRT(SUM(d**2))
       ez = d/distance
       reference = 0.0_dp
       axis = MINLOC(ABS(ez), DIM=1)
       reference(axis) = 1.0_dp
       ex = reference - ez(axis)*ez
-      length = NORM2(ex)
+      length = SQRT(SUM(ex**2))
       IF (derive) THEN
          dt = DOT_PRODUCT(d, dd)/distance
          dez = (dd - ez*dt)/distance

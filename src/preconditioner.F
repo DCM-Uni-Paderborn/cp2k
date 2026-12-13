@@ -1024,6 +1024,8 @@ CONTAINS
       IF (diag_lib_explicit .OR. diag_check_requested() .OR. direct_generalized_diagonalization) RETURN
       DO i = 1, nchannels
          IF (preconditioners(i)%preconditioner%para_env%num_pe /= 1) RETURN
+         CALL dbcsr_get_info(matrix_c(1, i)%matrix, nfullcols_total=k)
+         IF (k == 0) RETURN
       END DO
       CALL timeset(routineN, handle)
       nworkers = 1

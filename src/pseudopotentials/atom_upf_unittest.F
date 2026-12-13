@@ -16,8 +16,8 @@ PROGRAM atom_upf_unittest
                                               sgp_construction
    USE atom_types,                      ONLY: &
         CGTO_BASIS, atom_basis_gridrep, atom_basis_type, atom_integrals, atom_potential_type, &
-        init_atom_basis, init_atom_basis_default_pp, init_atom_potential, release_atom_basis, &
-        release_atom_potential, sgp_pseudo, upf_pseudo
+        init_atom_basis, init_atom_basis_default_pp, init_atom_potential, lmat, &
+        release_atom_basis, release_atom_potential, sgp_pseudo, upf_pseudo
    USE atom_upf,                        ONLY: atom_read_upf,&
                                               atom_release_upf,&
                                               atom_upfpot_type
@@ -61,6 +61,7 @@ PROGRAM atom_upf_unittest
                                               create_grid_atom,&
                                               deallocate_grid_atom,&
                                               grid_atom_type
+   USE qs_kind_types,                   ONLY: set_pseudo_state
    USE upf_types,                       ONLY: upf_has_complete_partial_waves,&
                                               upf_nlcc_kinetic
 
@@ -79,6 +80,7 @@ PROGRAM atom_upf_unittest
    CALL check_projector_addition_theorem()
    CALL check_atomic_potential()
    CALL check_upf_units()
+   CALL check_upf_core_occupations()
    CALL check_nlcc_fit()
    CALL check_basis_origin()
    CALL check_basis_derivatives()
@@ -145,6 +147,33 @@ PROGRAM atom_upf_unittest
    CALL cp2k_finalize()
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief ...
+! **************************************************************************************************
+   SUBROUTINE check_upf_core_occupations()
+      INTEGER, PARAMETER :: elements(3) = [31, 46, 78], &
+         expected_core(0:3, 3) = RESHAPE([6, 6, 0, 0, 8, 12, 10, 0, 10, 18, 20, 14], [4, 3]), &
+         expected_valence(0:3, 3) = RESHAPE([2, 7, 10, 0, 0, 6, 10, 0, 1, 6, 9, 0], [4, 3])
+
+      INTEGER                                            :: core(0:lmat, 10), i, total(0:lmat, 10), &
+                                                            valence(0:lmat, 10)
+      INTEGER, POINTER                                   :: occupation(:)
+      INTEGER, TARGET                                    :: configuration(0:3)
+
+      occupation => configuration
+      DO i = 1, SIZE(elements)
+         configuration = expected_valence(:, i)
+         core = 0
+         total = 0
+         valence = 0
+         CALL set_pseudo_state(occupation, elements(i), valence, core, total)
+         IF (ANY(SUM(core(0:3, :), DIM=2) /= expected_core(:, i))) ERROR STOP "Incorrect UPF frozen occupations"
+         IF (ANY(SUM(valence(0:3, :), DIM=2) /= configuration) .OR. ANY(valence < 0)) THEN
+            ERROR STOP "Incorrect UPF atomic valence occupations"
+         END IF
+      END DO
+   END SUBROUTINE check_upf_core_occupations
 
 ! **************************************************************************************************
 !> \brief ...
@@ -269,13 +298,14 @@ CONTAINS
 
       CHARACTER(LEN=5)                                   :: has_wfc
       INTEGER                                            :: unit, variant
+      LOGICAL                                            :: has_pairs
       TYPE(atom_upfpot_type)                             :: potential
       TYPE(cp_logger_type), POINTER                      :: logger
 
       logger => cp_get_default_logger()
-      DO variant = 1, 2
-         has_wfc = 'false'
-         IF (variant == 1) has_wfc = 'true'
+      DO variant = 1, 3
+         has_wfc = MERGE('true ', 'false', variant == 1)
+         has_pairs = variant /= 2
          IF (logger%para_env%is_source()) THEN
             OPEN (NEWUNIT=unit, FILE=fixture, STATUS='REPLACE', ACTION='WRITE')
             WRITE (unit, '(A)') &
@@ -302,7 +332,7 @@ CONTAINS
                '<PP_QIJL.2.2.2 first_index="2" second_index="2" composite_index="3" angular_momentum="2">', &
                '0 0 0', '</PP_QIJL.2.2.2>', '</PP_AUGMENTATION>', '</PP_NONLOCAL>', &
                '<PP_PSWFC>', '<PP_CHI.1 l="0">', '999 999 999', '</PP_CHI.1>', '</PP_PSWFC>'
-            IF (variant == 1) THEN
+            IF (has_pairs) THEN
                ! Reordered, deliberately unnormalized waves distinguish every index and side.
                WRITE (unit, '(A)') &
                   '<PP_FULL_WFC number_of_wfc="2">', &
@@ -315,14 +345,14 @@ CONTAINS
             CLOSE (unit)
          END IF
          CALL logger%para_env%sync()
-         IF (variant == 1) THEN
+         IF (variant == 3) THEN
             CALL atom_read_upf(potential, fixture, read_header=.TRUE.)
             IF (ALLOCATED(potential%partial_waves)) ERROR STOP 'USPP full waves imported without augmentation request'
             CALL atom_release_upf(potential)
          END IF
          CALL atom_read_upf(potential, fixture, read_augmentation=.TRUE.)
          IF (potential%is_paw) ERROR STOP 'USPP full waves were classified as PAW'
-         IF (variant == 1) THEN
+         IF (has_pairs) THEN
             IF (.NOT. ALLOCATED(potential%partial_waves)) ERROR STOP 'Missing optional USPP full waves'
             ASSOCIATE (waves => potential%partial_waves)
                IF (ANY(SHAPE(waves%ae_wfc) /= [3, 2])) ERROR STOP 'USPP full-wave count differs from beta count'
@@ -625,7 +655,7 @@ CONTAINS
          'upf-units-test-with-a-potential-filename-longer-than-'// &
          'the-default-eighty-character-string-buffer.upf'
 
-      INTEGER                                            :: unit
+      INTEGER                                            :: i, unit
       TYPE(atom_potential_type)                          :: atomic
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(section_type), POINTER                        :: specification
@@ -634,8 +664,13 @@ CONTAINS
       logger => cp_get_default_logger()
       IF (logger%para_env%is_source()) THEN
          CALL open_file(fixture, unit_number=unit, file_status="REPLACE", file_action="WRITE")
+         WRITE (unit, '(A)') '<UPF version="2.0.1">', '<PP_INFO>'
+         WRITE (unit, '(A)') '  "Free-form generator information'
+         DO i = 2, 105
+            WRITE (unit, '(A,I0)') 'Generator information line ', i
+         END DO
+         WRITE (unit, '(A)') ACHAR(9)//'</PP_INFO>'
          WRITE (unit, '(A)') &
-            '<UPF version="2.0.1">', &
             '<PP_HEADER element="He" pseudo_type="NC" z_valence="2"', &
             ' mesh_size="3" number_of_proj="2" l_max="0" />', &
             '<PP_MESH mesh="3">', &
@@ -650,12 +685,12 @@ CONTAINS
             '6.0 4.0 2.0', &
             '</PP_LOCAL>', &
             '<PP_NONLOCAL>', &
-            '<PP_BETA.1 type="real" size="3" index="1" angular_momentum="0">', &
-            '1.0 4.0 9.0', &
-            '</PP_BETA.1>', &
             '<PP_BETA.2 type="real" size="3" index="2" angular_momentum="0">', &
             '2.0 -1.0 3.0', &
             '</PP_BETA.2>', &
+            '<PP_BETA.1 type="real" size="3" index="1" angular_momentum="0">', &
+            '1.0 4.0 9.0', &
+            '</PP_BETA.1>', &
             '<PP_DIJ type="real" size="4">', &
             '2.0 0.4 0.4 8.0', &
             '</PP_DIJ>', &
@@ -672,6 +707,11 @@ CONTAINS
       CALL section_vals_val_set(potential_section, 'POTENTIAL_FILE_NAME', c_val=fixture)
       CALL init_atom_potential(atomic, potential_section, 2)
       ASSOCIATE (potential => atomic%upf_pot)
+         IF (potential%maxinfo /= SIZE(potential%info)) ERROR STOP "Incorrect retained UPF information count"
+         IF (potential%info(1) /= '  "Free-form generator information' .OR. &
+             potential%info(potential%maxinfo) /= "Generator information line 100") THEN
+            ERROR STOP "Incorrect retained UPF information"
+         END IF
          IF (MAXVAL(ABS(potential%vlocal - [3.0_dp, 2.0_dp, 1.0_dp])) > 1.e-14_dp) THEN
             ERROR STOP "UPF local potential is not in Hartree"
          END IF

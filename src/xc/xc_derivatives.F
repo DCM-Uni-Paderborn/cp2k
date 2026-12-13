@@ -8,118 +8,128 @@
 ! **************************************************************************************************
 MODULE xc_derivatives
 
-   USE input_section_types,             ONLY: section_vals_get_subs_vals2,&
-                                              section_vals_type,&
-                                              section_vals_val_get
-   USE kinds,                           ONLY: default_string_length,&
-                                              dp
-   USE skala_model_selection,           ONLY: gauxc_model_none_selected
-   USE string_utilities,                ONLY: uppercase
-   USE xc_b97,                          ONLY: b97_lda_eval,&
-                                              b97_lda_info,&
-                                              b97_lsd_eval,&
-                                              b97_lsd_info
-   USE xc_cs1,                          ONLY: cs1_lda_eval,&
-                                              cs1_lda_info,&
-                                              cs1_lsd_eval,&
-                                              cs1_lsd_info
-   USE xc_derivative_set_types,         ONLY: xc_derivative_set_type
-   USE xc_exchange_gga,                 ONLY: xgga_eval,&
-                                              xgga_info
-   USE xc_gauxc_functional,             ONLY: skala_info
-   USE xc_hcth,                         ONLY: hcth_lda_eval,&
-                                              hcth_lda_info
-   USE xc_ke_gga,                       ONLY: ke_gga_info,&
-                                              ke_gga_lda_eval,&
-                                              ke_gga_lsd_eval
-   USE xc_libxc,                        ONLY: libxc_spin_polarized_eval,&
-                                              libxc_spin_polarized_info,&
-                                              libxc_spin_unpolarized_eval,&
-                                              libxc_spin_unpolarized_info
-   USE xc_lyp,                          ONLY: lyp_lda_eval,&
-                                              lyp_lda_info,&
-                                              lyp_lsd_eval,&
-                                              lyp_lsd_info
-   USE xc_lyp_adiabatic,                ONLY: lyp_adiabatic_lda_eval,&
-                                              lyp_adiabatic_lda_info,&
-                                              lyp_adiabatic_lsd_eval,&
-                                              lyp_adiabatic_lsd_info
-   USE xc_optx,                         ONLY: optx_lda_eval,&
-                                              optx_lda_info,&
-                                              optx_lsd_eval,&
-                                              optx_lsd_info
-   USE xc_pade,                         ONLY: pade_info,&
-                                              pade_init,&
-                                              pade_lda_pw_eval,&
-                                              pade_lsd_pw_eval
-   USE xc_pbe,                          ONLY: pbe_lda_eval,&
-                                              pbe_lda_info,&
-                                              pbe_lsd_eval,&
-                                              pbe_lsd_info
-   USE xc_perdew86,                     ONLY: p86_lda_eval,&
-                                              p86_lda_info
-   USE xc_perdew_wang,                  ONLY: perdew_wang_info,&
-                                              perdew_wang_lda_eval,&
-                                              perdew_wang_lsd_eval
-   USE xc_perdew_zunger,                ONLY: pz_info,&
-                                              pz_lda_eval,&
-                                              pz_lsd_eval
-   USE xc_rho_cflags_types,             ONLY: xc_rho_cflags_setall,&
-                                              xc_rho_cflags_type
-   USE xc_rho_set_types,                ONLY: xc_rho_set_get,&
-                                              xc_rho_set_type
-   USE xc_tfw,                          ONLY: tfw_lda_eval,&
-                                              tfw_lda_info,&
-                                              tfw_lsd_eval,&
-                                              tfw_lsd_info
-   USE xc_thomas_fermi,                 ONLY: thomas_fermi_info,&
-                                              thomas_fermi_lda_eval,&
-                                              thomas_fermi_lsd_eval
-   USE xc_tpss,                         ONLY: tpss_lda_eval,&
-                                              tpss_lda_info
-   USE xc_vwn,                          ONLY: vwn_lda_eval,&
-                                              vwn_lda_info,&
-                                              vwn_lsd_eval,&
-                                              vwn_lsd_info
-   USE xc_xalpha,                       ONLY: xalpha_info,&
-                                              xalpha_lda_eval,&
-                                              xalpha_lsd_eval
-   USE xc_xbecke88,                     ONLY: xb88_lda_eval,&
-                                              xb88_lda_info,&
-                                              xb88_lsd_eval,&
-                                              xb88_lsd_info
-   USE xc_xbecke88_long_range,          ONLY: xb88_lr_lda_eval,&
-                                              xb88_lr_lda_info,&
-                                              xb88_lr_lsd_eval,&
-                                              xb88_lr_lsd_info
-   USE xc_xbecke88_lr_adiabatic,        ONLY: xb88_lr_adiabatic_lda_eval,&
-                                              xb88_lr_adiabatic_lda_info,&
-                                              xb88_lr_adiabatic_lsd_eval,&
-                                              xb88_lr_adiabatic_lsd_info
-   USE xc_xbecke_roussel,               ONLY: xbecke_roussel_lda_eval,&
-                                              xbecke_roussel_lda_info,&
-                                              xbecke_roussel_lsd_eval,&
-                                              xbecke_roussel_lsd_info
-   USE xc_xbeef,                        ONLY: xbeef_lda_eval,&
-                                              xbeef_lda_info,&
-                                              xbeef_lsd_eval,&
-                                              xbeef_lsd_info
-   USE xc_xbr_pbe_lda_hole_t_c_lr,      ONLY: xbr_pbe_lda_hole_tc_lr_lda_eval,&
-                                              xbr_pbe_lda_hole_tc_lr_lda_info,&
-                                              xbr_pbe_lda_hole_tc_lr_lsd_eval,&
-                                              xbr_pbe_lda_hole_tc_lr_lsd_info
-   USE xc_xlda_hole_t_c_lr,             ONLY: xlda_hole_t_c_lr_lda_eval,&
-                                              xlda_hole_t_c_lr_lda_info,&
-                                              xlda_hole_t_c_lr_lsd_eval,&
-                                              xlda_hole_t_c_lr_lsd_info
-   USE xc_xpbe_hole_t_c_lr,             ONLY: xpbe_hole_t_c_lr_lda_eval,&
-                                              xpbe_hole_t_c_lr_lda_info,&
-                                              xpbe_hole_t_c_lr_lsd_eval,&
-                                              xpbe_hole_t_c_lr_lsd_info
-   USE xc_xwpbe,                        ONLY: xwpbe_lda_eval,&
-                                              xwpbe_lda_info,&
-                                              xwpbe_lsd_eval,&
-                                              xwpbe_lsd_info
+   USE input_section_types, ONLY: section_vals_get_subs_vals2, &
+                                  section_vals_type, &
+                                  section_vals_val_get
+   USE kinds, ONLY: default_string_length, &
+                    dp
+   USE cp_linked_list_xc_deriv, ONLY: cp_sll_xc_deriv_next, cp_sll_xc_deriv_type
+   USE skala_model_selection, ONLY: gauxc_model_none_selected
+   USE skala_density_constraints, ONLY: skala_density_constraints_count, skala_density_constraints_get, &
+                                        skala_density_constraints_type, skala_density_descriptor, skala_fft_domain, &
+                                        skala_density_jumps_active, skala_density_jumps_put
+   USE string_utilities, ONLY: uppercase
+   USE xc_b97, ONLY: b97_lda_eval, &
+                     b97_lda_info, &
+                     b97_lsd_eval, &
+                     b97_lsd_info
+   USE xc_cs1, ONLY: cs1_lda_eval, &
+                     cs1_lda_info, &
+                     cs1_lsd_eval, &
+                     cs1_lsd_info
+   USE xc_derivative_desc, ONLY: deriv_rhoa, deriv_rhob
+   USE xc_derivative_set_types, ONLY: xc_derivative_set_type, xc_field_response_type, &
+                                      xc_dset_create, xc_dset_get_derivative, xc_dset_release
+   USE xc_derivative_types, ONLY: xc_derivative_type
+   USE xc_exchange_gga, ONLY: xgga_eval, &
+                              xgga_info
+   USE xc_gauxc_functional, ONLY: skala_info
+   USE xc_hcth, ONLY: hcth_lda_eval, &
+                      hcth_lda_info
+   USE xc_ke_gga, ONLY: ke_gga_info, &
+                        ke_gga_lda_eval, &
+                        ke_gga_lsd_eval
+   USE xc_libxc, ONLY: libxc_spin_polarized_eval, &
+                       libxc_spin_polarized_info, &
+                       libxc_spin_unpolarized_eval, &
+                       libxc_spin_unpolarized_info
+#if defined(__LIBXC)
+   USE xc_libxc, ONLY: libxc_density_floor
+#endif
+   USE xc_lyp, ONLY: lyp_lda_eval, &
+                     lyp_lda_info, &
+                     lyp_lsd_eval, &
+                     lyp_lsd_info
+   USE xc_lyp_adiabatic, ONLY: lyp_adiabatic_lda_eval, &
+                               lyp_adiabatic_lda_info, &
+                               lyp_adiabatic_lsd_eval, &
+                               lyp_adiabatic_lsd_info
+   USE xc_optx, ONLY: optx_lda_eval, &
+                      optx_lda_info, &
+                      optx_lsd_eval, &
+                      optx_lsd_info
+   USE xc_pade, ONLY: pade_info, &
+                      pade_init, &
+                      pade_lda_pw_eval, &
+                      pade_lsd_pw_eval
+   USE xc_pbe, ONLY: pbe_lda_eval, &
+                     pbe_lda_info, &
+                     pbe_lsd_eval, &
+                     pbe_lsd_info, pbe_spin_density_floor
+   USE xc_perdew86, ONLY: p86_lda_eval, &
+                          p86_lda_info
+   USE xc_perdew_wang, ONLY: perdew_wang_info, &
+                             perdew_wang_lda_eval, &
+                             perdew_wang_lsd_eval
+   USE xc_perdew_zunger, ONLY: pz_info, &
+                               pz_lda_eval, &
+                               pz_lsd_eval
+   USE xc_rho_cflags_types, ONLY: xc_rho_cflags_setall, &
+                                  xc_rho_cflags_type
+   USE xc_rho_set_types, ONLY: xc_rho_set_get, &
+                               xc_rho_set_type
+   USE xc_tfw, ONLY: tfw_lda_eval, &
+                     tfw_lda_info, &
+                     tfw_lsd_eval, &
+                     tfw_lsd_info
+   USE xc_thomas_fermi, ONLY: thomas_fermi_info, &
+                              thomas_fermi_lda_eval, &
+                              thomas_fermi_lsd_eval
+   USE xc_tpss, ONLY: tpss_lda_eval, &
+                      tpss_lda_info
+   USE xc_vwn, ONLY: vwn_lda_eval, &
+                     vwn_lda_info, &
+                     vwn_lsd_eval, &
+                     vwn_lsd_info
+   USE xc_xalpha, ONLY: xalpha_info, &
+                        xalpha_lda_eval, &
+                        xalpha_lsd_eval
+   USE xc_xbecke88, ONLY: xb88_lda_eval, &
+                          xb88_lda_info, &
+                          xb88_lsd_eval, &
+                          xb88_lsd_info
+   USE xc_xbecke88_long_range, ONLY: xb88_lr_lda_eval, &
+                                     xb88_lr_lda_info, &
+                                     xb88_lr_lsd_eval, &
+                                     xb88_lr_lsd_info
+   USE xc_xbecke88_lr_adiabatic, ONLY: xb88_lr_adiabatic_lda_eval, &
+                                       xb88_lr_adiabatic_lda_info, &
+                                       xb88_lr_adiabatic_lsd_eval, &
+                                       xb88_lr_adiabatic_lsd_info
+   USE xc_xbecke_roussel, ONLY: xbecke_roussel_lda_eval, &
+                                xbecke_roussel_lda_info, &
+                                xbecke_roussel_lsd_eval, &
+                                xbecke_roussel_lsd_info
+   USE xc_xbeef, ONLY: xbeef_lda_eval, &
+                       xbeef_lda_info, &
+                       xbeef_lsd_eval, &
+                       xbeef_lsd_info
+   USE xc_xbr_pbe_lda_hole_t_c_lr, ONLY: xbr_pbe_lda_hole_tc_lr_lda_eval, &
+                                         xbr_pbe_lda_hole_tc_lr_lda_info, &
+                                         xbr_pbe_lda_hole_tc_lr_lsd_eval, &
+                                         xbr_pbe_lda_hole_tc_lr_lsd_info
+   USE xc_xlda_hole_t_c_lr, ONLY: xlda_hole_t_c_lr_lda_eval, &
+                                  xlda_hole_t_c_lr_lda_info, &
+                                  xlda_hole_t_c_lr_lsd_eval, &
+                                  xlda_hole_t_c_lr_lsd_info
+   USE xc_xpbe_hole_t_c_lr, ONLY: xpbe_hole_t_c_lr_lda_eval, &
+                                  xpbe_hole_t_c_lr_lda_info, &
+                                  xpbe_hole_t_c_lr_lsd_eval, &
+                                  xpbe_hole_t_c_lr_lsd_info
+   USE xc_xwpbe, ONLY: xwpbe_lda_eval, &
+                       xwpbe_lda_info, &
+                       xwpbe_lsd_eval, &
+                       xwpbe_lsd_info
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
@@ -130,6 +140,9 @@ MODULE xc_derivatives
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'xc_derivatives'
 
    PUBLIC :: xc_functional_get_info, xc_functionals_eval, xc_functionals_get_needs
+   PUBLIC :: xc_functionals_select_floor_limits
+   PUBLIC :: xc_functionals_spin_floors
+   PUBLIC :: xc_functionals_floor_jumps_available, xc_functionals_collect_floor_jumps
 
 CONTAINS
 
@@ -144,21 +157,29 @@ CONTAINS
 !>        functional are set to true (the flags not needed aren't touched)
 !> \param max_deriv the maximal derivative available
 !> \param print_warn whether to print warnings (mainly relevant for libxc)
+!> \param spin_density_floor Whether this evaluation uses the Libxc individual-spin density projection.
+!> \param pbe_density_floor Whether this evaluation uses the native PBE spin-density projection.
+!> \param smooth_tau_projection Whether raw kinetic density uses the C2 Libxc projection.
 !> \author fawzi
 ! **************************************************************************************************
    SUBROUTINE xc_functional_get_info(functional, lsd, reference, shortform, &
-                                     needs, max_deriv, print_warn)
+                                     needs, max_deriv, print_warn, spin_density_floor, pbe_density_floor, smooth_tau_projection)
       TYPE(section_vals_type), POINTER                   :: functional
       LOGICAL, INTENT(IN)                                :: lsd
       CHARACTER(LEN=*), INTENT(OUT), OPTIONAL            :: reference, shortform
       TYPE(xc_rho_cflags_type), INTENT(INOUT), OPTIONAL  :: needs
       INTEGER, INTENT(OUT), OPTIONAL                     :: max_deriv
       LOGICAL, INTENT(IN), OPTIONAL                      :: print_warn
+      LOGICAL, INTENT(OUT), OPTIONAL                     :: spin_density_floor, pbe_density_floor, &
+                                                            smooth_tau_projection
 
       INTEGER                                            :: i_param
-      REAL(KIND=dp)                                      :: r_param
+      REAL(KIND=dp)                                      :: r_param, scale_c, scale_x
 
       CPASSERT(ASSOCIATED(functional))
+      IF (PRESENT(spin_density_floor)) spin_density_floor = .FALSE.
+      IF (PRESENT(pbe_density_floor)) pbe_density_floor = .FALSE.
+      IF (PRESENT(smooth_tau_projection)) smooth_tau_projection = .FALSE.
       SELECT CASE (functional%section%name)
       CASE ("BECKE97")
          IF (lsd) THEN
@@ -217,7 +238,7 @@ CONTAINS
                               needs=needs, max_deriv=max_deriv)
          END IF
       CASE ("PADE")
-         CALL pade_info(reference, shortform, lsd=lsd, needs=needs)
+         CALL pade_info(reference, shortform, lsd=lsd, needs=needs, max_deriv=max_deriv)
       CASE ("HCTH")
          CALL section_vals_val_get(functional, "PARAMETER_SET", i_val=i_param)
          CPASSERT(.NOT. lsd)
@@ -278,6 +299,11 @@ CONTAINS
             CALL tpss_lda_info(functional, reference, shortform, needs, max_deriv)
          END IF
       CASE ("PBE")
+         IF (PRESENT(pbe_density_floor)) THEN
+            CALL section_vals_val_get(functional, "SCALE_C", r_val=scale_c)
+            CALL section_vals_val_get(functional, "SCALE_X", r_val=scale_x)
+            pbe_density_floor = lsd .AND. (scale_c /= 0.0_dp .OR. scale_x /= 0.0_dp)
+         END IF
          IF (lsd) THEN
             CALL pbe_lsd_info(functional, reference, shortform, needs, max_deriv)
          ELSE
@@ -285,6 +311,8 @@ CONTAINS
          END IF
       CASE ("GAUXC")
          IF (gauxc_model_none_selected(functional)) THEN
+            IF (PRESENT(smooth_tau_projection)) smooth_tau_projection = .TRUE.
+            IF (PRESENT(spin_density_floor)) spin_density_floor = lsd
             CALL gauxc_model_none_xc_info(functional, lsd, reference, shortform, &
                                           needs, max_deriv, print_warn)
          ELSE
@@ -326,6 +354,11 @@ CONTAINS
          END IF
       CASE default
          ! If the functional has not been implemented internally, it's from LibXC
+         IF (PRESENT(smooth_tau_projection)) smooth_tau_projection = .TRUE.
+         IF (PRESENT(spin_density_floor)) THEN
+            CALL section_vals_val_get(functional, "SCALE", r_val=r_param)
+            spin_density_floor = lsd .AND. r_param /= 0.0_dp
+         END IF
          IF (lsd) THEN
             CALL libxc_spin_polarized_info(functional, reference, shortform, needs, max_deriv, print_warn)
          ELSE
@@ -349,17 +382,20 @@ CONTAINS
 !>        the code all the derivatives might be calculated, you should ignore
 !>        them when adding derivatives of various functionals they might contain
 !>        the derivative of just one functional)
+!> \param field_response ...
 !> \par History
 !>      11.2003 created [fawzi]
 !> \author fawzi
 ! **************************************************************************************************
-   SUBROUTINE xc_functional_eval(functional, lsd, rho_set, deriv_set, deriv_order)
+   SUBROUTINE xc_functional_eval(functional, lsd, rho_set, deriv_set, deriv_order, field_response)
 
       TYPE(section_vals_type), POINTER                   :: functional
       LOGICAL, INTENT(IN)                                :: lsd
       TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
       TYPE(xc_derivative_set_type), INTENT(IN)           :: deriv_set
       INTEGER, INTENT(IN)                                :: deriv_order
+      TYPE(xc_field_response_type), INTENT(INOUT), &
+         OPTIONAL                                        :: field_response
 
       CHARACTER(LEN=*), PARAMETER :: abort_message_skala = &
          "GauXC functionals are evaluated only through the QS GauXC path. "// &
@@ -522,7 +558,7 @@ CONTAINS
          END IF
       CASE ("GAUXC")
          IF (gauxc_model_none_selected(functional)) THEN
-            CALL gauxc_model_none_xc_eval(functional, lsd, rho_set, deriv_set, deriv_order)
+            CALL gauxc_model_none_xc_eval(functional, lsd, rho_set, deriv_set, deriv_order, field_response)
          ELSE
             CPABORT(abort_message_skala)
          END IF
@@ -563,9 +599,9 @@ CONTAINS
       CASE default
          ! If functional not natively supported, ask LibXC
          IF (lsd) THEN
-            CALL libxc_spin_polarized_eval(rho_set, deriv_set, deriv_order, functional)
+            CALL libxc_spin_polarized_eval(rho_set, deriv_set, deriv_order, functional, field_response=field_response)
          ELSE
-            CALL libxc_spin_unpolarized_eval(rho_set, deriv_set, deriv_order, functional)
+            CALL libxc_spin_unpolarized_eval(rho_set, deriv_set, deriv_order, functional, field_response=field_response)
          END IF
       END SELECT
 
@@ -676,13 +712,16 @@ CONTAINS
 !> \param rho_set density ingredients
 !> \param deriv_set derivative accumulator
 !> \param deriv_order derivative order to evaluate
+!> \param field_response ...
 ! **************************************************************************************************
-   SUBROUTINE gauxc_model_none_xc_eval(functional, lsd, rho_set, deriv_set, deriv_order)
+   SUBROUTINE gauxc_model_none_xc_eval(functional, lsd, rho_set, deriv_set, deriv_order, field_response)
       TYPE(section_vals_type), POINTER                   :: functional
       LOGICAL, INTENT(IN)                                :: lsd
       TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
       TYPE(xc_derivative_set_type), INTENT(IN)           :: deriv_set
       INTEGER, INTENT(IN)                                :: deriv_order
+      TYPE(xc_field_response_type), INTENT(INOUT), &
+         OPTIONAL                                        :: field_response
 
       CHARACTER(LEN=default_string_length)               :: libxc_names(2), xc_fun_name
       INTEGER                                            :: ifunc, nfunc
@@ -691,10 +730,10 @@ CONTAINS
       DO ifunc = 1, nfunc
          IF (lsd) THEN
             CALL libxc_spin_polarized_eval(rho_set, deriv_set, deriv_order, functional, &
-                                           func_name_override=TRIM(libxc_names(ifunc)))
+                                           func_name_override=TRIM(libxc_names(ifunc)), field_response=field_response)
          ELSE
             CALL libxc_spin_unpolarized_eval(rho_set, deriv_set, deriv_order, functional, &
-                                             func_name_override=TRIM(libxc_names(ifunc)))
+                                             func_name_override=TRIM(libxc_names(ifunc)), field_response=field_response)
          END IF
       END DO
    END SUBROUTINE gauxc_model_none_xc_eval
@@ -715,15 +754,18 @@ CONTAINS
 !>        the code all the derivatives might be calculated, you should ignore
 !>        them when adding derivatives of various functionals they might contain
 !>        the derivative of just one functional)
+!> \param field_response ...
 !> \author fawzi
 ! **************************************************************************************************
    SUBROUTINE xc_functionals_eval(functionals, lsd, rho_set, deriv_set, &
-                                  deriv_order)
+                                  deriv_order, field_response)
       TYPE(section_vals_type), POINTER                   :: functionals
       LOGICAL, INTENT(IN)                                :: lsd
       TYPE(xc_rho_set_type), INTENT(IN)                  :: rho_set
       TYPE(xc_derivative_set_type), INTENT(IN)           :: deriv_set
       INTEGER, INTENT(IN)                                :: deriv_order
+      TYPE(xc_field_response_type), INTENT(INOUT), &
+         OPTIONAL                                        :: field_response
 
       INTEGER                                            :: ifun
       TYPE(section_vals_type), POINTER                   :: xc_fun
@@ -738,7 +780,7 @@ CONTAINS
                                  lsd=lsd, &
                                  rho_set=rho_set, &
                                  deriv_set=deriv_set, &
-                                 deriv_order=deriv_order)
+                                 deriv_order=deriv_order, field_response=field_response)
       END DO
    END SUBROUTINE xc_functionals_eval
 
@@ -749,32 +791,60 @@ CONTAINS
 !> \param lsd if a local spin desnity is performed
 !> \param calc_potential set, if potential calculation will be carried out later.
 !>        helps to save memory and flops. defaults to false.
+!> \param spin_density_floor Whether an active component uses the individual-spin Libxc floor.
+!> \param pbe_density_floor Whether an active component uses the native PBE spin-density floor.
+!> \param kinetic_density_boundary Whether an active kinetic component lacks the C2 raw-tau projection.
 !> \return ...
 !> \author fawzi
 ! **************************************************************************************************
-   FUNCTION xc_functionals_get_needs(functionals, lsd, calc_potential) &
+   FUNCTION xc_functionals_get_needs(functionals, lsd, calc_potential, spin_density_floor, pbe_density_floor, &
+                                     kinetic_density_boundary) &
       RESULT(needs)
       TYPE(section_vals_type), POINTER                   :: functionals
       LOGICAL, INTENT(IN)                                :: lsd
       LOGICAL, INTENT(IN), OPTIONAL                      :: calc_potential
+      LOGICAL, INTENT(OUT), OPTIONAL                     :: spin_density_floor, pbe_density_floor, &
+                                                            kinetic_density_boundary
       TYPE(xc_rho_cflags_type)                           :: needs
 
       INTEGER                                            :: ifun
-      LOGICAL                                            :: my_calc_potential
+      LOGICAL                                            :: component_floor, component_pbe_floor, &
+                                                            fun_active, my_calc_potential, &
+                                                            smooth_tau
       TYPE(section_vals_type), POINTER                   :: xc_fun
+      TYPE(xc_rho_cflags_type)                           :: component_needs
 
       my_calc_potential = .FALSE.
       IF (PRESENT(calc_potential)) my_calc_potential = calc_potential
 
       CPASSERT(ASSOCIATED(functionals))
       CALL xc_rho_cflags_setall(needs, .FALSE.)
+      IF (PRESENT(spin_density_floor)) spin_density_floor = .FALSE.
+      IF (PRESENT(pbe_density_floor)) pbe_density_floor = .FALSE.
+      IF (PRESENT(kinetic_density_boundary)) kinetic_density_boundary = .FALSE.
 
       ifun = 0
       DO
          ifun = ifun + 1
          xc_fun => section_vals_get_subs_vals2(functionals, i_section=ifun)
          IF (.NOT. ASSOCIATED(xc_fun)) EXIT
-         CALL xc_functional_get_info(xc_fun, lsd=lsd, needs=needs)
+         CALL xc_functional_get_info(xc_fun, lsd=lsd, needs=needs, spin_density_floor=component_floor, &
+                                     pbe_density_floor=component_pbe_floor, smooth_tau_projection=smooth_tau)
+         CALL section_vals_val_get(xc_fun, "_SECTION_PARAMETERS_", l_val=fun_active)
+         IF (PRESENT(kinetic_density_boundary)) THEN
+            IF (fun_active .AND. .NOT. smooth_tau) THEN
+               ! The accumulated needs can contain tau from a different component.
+               CALL xc_rho_cflags_setall(component_needs, .FALSE.)
+               CALL xc_functional_get_info(xc_fun, lsd=lsd, needs=component_needs)
+               kinetic_density_boundary = kinetic_density_boundary .OR. component_needs%tau .OR. component_needs%tau_spin
+            END IF
+         END IF
+         IF (PRESENT(spin_density_floor)) THEN
+            spin_density_floor = spin_density_floor .OR. (fun_active .AND. component_floor)
+         END IF
+         IF (PRESENT(pbe_density_floor)) THEN
+            pbe_density_floor = pbe_density_floor .OR. (fun_active .AND. component_pbe_floor)
+         END IF
       END DO
 
       IF (my_calc_potential) THEN
@@ -793,5 +863,305 @@ CONTAINS
          END IF
       END IF
    END FUNCTION xc_functionals_get_needs
+
+! **************************************************************************************************
+!> \brief Distinct physical spin-density floors of the active functional combination.
+!>        Inactive, zero-scaled and unpolarized components introduce no spin-density floor.
+!> \param functionals Actual functional combination.
+!> \param lsd Whether the physical density has two spin channels.
+!> \param density_cutoff Original XC density screening threshold in atomic units.
+!> \return Unique floor values in atomic density units, empty when no component uses one.
+! **************************************************************************************************
+   FUNCTION xc_functionals_spin_floors(functionals, lsd, density_cutoff) RESULT(floors)
+      TYPE(section_vals_type), POINTER                   :: functionals
+      LOGICAL, INTENT(IN)                                :: lsd
+      REAL(dp), INTENT(IN)                               :: density_cutoff
+      REAL(dp), ALLOCATABLE                              :: floors(:)
+
+      INTEGER                                            :: n
+      LOGICAL                                            :: active_libxc, active_pbe
+      REAL(dp)                                           :: values(2)
+      TYPE(xc_rho_cflags_type)                           :: needs
+
+      needs = xc_functionals_get_needs(functionals, lsd, spin_density_floor=active_libxc, &
+                                       pbe_density_floor=active_pbe)
+      n = 0
+      IF (active_pbe) THEN
+         n = n + 1
+         values(n) = pbe_spin_density_floor
+      END IF
+#if defined(__LIBXC)
+      IF (active_libxc) THEN
+         IF (ALL(values(:n) /= libxc_density_floor(density_cutoff))) THEN
+            n = n + 1
+            values(n) = libxc_density_floor(density_cutoff)
+         END IF
+      END IF
+#else
+      MARK_USED(density_cutoff)
+#endif
+      ALLOCATE (floors(n))
+      floors(:) = values(:n)
+   END FUNCTION xc_functionals_spin_floors
+
+! **************************************************************************************************
+!> \brief Apply owned first-derivative weights at satisfied physical spin-density floors.
+!>        Every batch clears previous weights, including absent atoms and PAW padding rows.
+!>        Away from a selected surface the original differentiable branch is used.
+!> \param functionals Actual functional combination, including activation and scaling.
+!> \param state Physical descriptor constraints owned by the KS environment.
+!> \param rho_set Actual XC fields on this rank or atomic batch.
+!> \param nspins Number of physical density columns.
+!> \param domain Physical evaluation domain.
+!> \param keys Optional global sample keys in Fortran field order, required outside FFT.
+!> \param selected_rows Optional local row per domain constraint, zero when not on its owned surface.
+! **************************************************************************************************
+   SUBROUTINE xc_functionals_select_floor_limits(functionals, state, rho_set, nspins, domain, keys, selected_rows)
+      TYPE(section_vals_type), POINTER                   :: functionals
+      TYPE(skala_density_constraints_type), INTENT(IN)   :: state
+      TYPE(xc_rho_set_type), INTENT(INOUT)               :: rho_set
+      INTEGER, INTENT(IN)                                :: nspins, domain
+      INTEGER, INTENT(IN), OPTIONAL                      :: keys(:, :)
+      INTEGER, ALLOCATABLE, INTENT(OUT), OPTIONAL        :: selected_rows(:)
+
+      INTEGER                                            :: bounds(2, 3), c, extent(3), n, point(3), &
+                                                            row
+      INTEGER, ALLOCATABLE                               :: descriptors(:), points(:, :), spins(:)
+      LOGICAL                                            :: active_libxc, active_pbe, select_libxc, &
+                                                            select_pbe
+      REAL(dp)                                           :: kinetic_probe, kinetic_tolerance, &
+                                                            libxc_floor, probe, tolerance, value
+      REAL(dp), ALLOCATABLE                              :: targets(:), weights(:)
+      TYPE(xc_rho_cflags_type)                           :: needs
+
+      IF (ALLOCATED(rho_set%spin_floor_slopes)) DEALLOCATE (rho_set%spin_floor_slopes)
+      IF (ALLOCATED(rho_set%pbe_spin_floor_slopes)) DEALLOCATE (rho_set%pbe_spin_floor_slopes)
+      rho_set%spin_floor_tolerance = 0.0_dp
+      n = skala_density_constraints_count(state, domain)
+      IF (PRESENT(selected_rows)) ALLOCATE (selected_rows(n), SOURCE=0)
+      IF (n == 0) RETURN
+      CALL skala_density_constraints_get(state, points, spins, weights, probe, tolerance, &
+                                         descriptors=descriptors, kinetic_probe=kinetic_probe, &
+                                         kinetic_tolerance=kinetic_tolerance, domain=domain, targets=targets)
+      IF (ALL(targets == 0.0_dp)) RETURN
+      needs = xc_functionals_get_needs(functionals, nspins == 2, spin_density_floor=active_libxc, &
+                                       pbe_density_floor=active_pbe)
+      libxc_floor = 0.0_dp
+#if defined(__LIBXC)
+      IF (active_libxc) libxc_floor = libxc_density_floor(rho_set%rho_cutoff)
+#endif
+      CPASSERT(nspins == 2)
+      CPASSERT(ASSOCIATED(rho_set%rhoa) .AND. ASSOCIATED(rho_set%rhob))
+      bounds = rho_set%local_bounds
+      extent = MAX(0, bounds(2, :) - bounds(1, :) + 1)
+      IF (PRESENT(keys)) THEN
+         CPASSERT(ALL(SHAPE(keys) == [3, PRODUCT(extent)]))
+      ELSE
+         CPASSERT(domain == skala_fft_domain)
+      END IF
+      DO c = 1, n
+         IF (targets(c) == 0.0_dp) CYCLE
+         select_libxc = active_libxc .AND. targets(c) == libxc_floor
+         select_pbe = active_pbe .AND. targets(c) == pbe_spin_density_floor
+         IF (descriptors(c) /= skala_density_descriptor .OR. .NOT. (select_libxc .OR. select_pbe)) THEN
+            CPABORT("This physical descriptor target has no implemented limiting XC derivative.")
+         END IF
+         CPASSERT(spins(c) >= 1 .AND. spins(c) <= 2)
+         point = points(:, c)
+         IF (PRESENT(keys)) THEN
+            DO row = 1, PRODUCT(extent)
+               IF (ALL(keys(:, row) == point)) EXIT
+            END DO
+            IF (row > PRODUCT(extent)) CYCLE
+            point(1) = bounds(1, 1) + MODULO(row - 1, extent(1))
+            point(2) = bounds(1, 2) + MODULO((row - 1)/extent(1), extent(2))
+            point(3) = bounds(1, 3) + (row - 1)/(extent(1)*extent(2))
+         ELSE
+            IF (ANY(point < bounds(1, :)) .OR. ANY(point > bounds(2, :))) CYCLE
+            row = 1 + point(1) - bounds(1, 1) + extent(1)*(point(2) - bounds(1, 2) + &
+                                                           extent(2)*(point(3) - bounds(1, 3)))
+         END IF
+         IF (spins(c) == 1) THEN
+            value = rho_set%rhoa(point(1), point(2), point(3))
+         ELSE
+            value = rho_set%rhob(point(1), point(2), point(3))
+         END IF
+         IF (ABS(value - targets(c)) > tolerance) CYCLE
+         IF (PRESENT(selected_rows)) selected_rows(c) = row
+         rho_set%spin_floor_tolerance = tolerance
+         IF (select_libxc) THEN
+            IF (.NOT. ALLOCATED(rho_set%spin_floor_slopes)) THEN
+               ALLOCATE (rho_set%spin_floor_slopes(2, PRODUCT(extent)))
+               rho_set%spin_floor_slopes = -1.0_dp
+            END IF
+            rho_set%spin_floor_slopes(spins(c), row) = 1.0_dp - weights(c)
+         END IF
+         IF (select_pbe) THEN
+            IF (.NOT. ALLOCATED(rho_set%pbe_spin_floor_slopes)) THEN
+               ALLOCATE (rho_set%pbe_spin_floor_slopes(2, PRODUCT(extent)))
+               rho_set%pbe_spin_floor_slopes = -1.0_dp
+            END IF
+            rho_set%pbe_spin_floor_slopes(spins(c), row) = 1.0_dp - weights(c)
+         END IF
+      END DO
+   END SUBROUTINE xc_functionals_select_floor_limits
+
+! **************************************************************************************************
+!> \brief Whether each active functional supplies the implemented local spin-floor projection.
+!>        Learned and other functional combinations retain complete KS differences.
+!> \param combination Actual functional combination, including activation and scaling.
+!> \return Whether positive individual-spin floor jumps can be inspected locally.
+! **************************************************************************************************
+   FUNCTION xc_functionals_floor_jumps_available(combination) RESULT(available)
+      TYPE(section_vals_type), POINTER                   :: combination
+      LOGICAL                                            :: available
+
+      INTEGER                                            :: i, nactive
+      LOGICAL                                            :: active, libxc_floor, pbe_floor
+      TYPE(section_vals_type), POINTER                   :: functional
+
+      available = .FALSE.
+      IF (.NOT. ASSOCIATED(combination)) RETURN
+      nactive = 0
+      i = 0
+      DO
+         i = i + 1
+         functional => section_vals_get_subs_vals2(combination, i_section=i)
+         IF (.NOT. ASSOCIATED(functional)) EXIT
+         CALL section_vals_val_get(functional, "_SECTION_PARAMETERS_", l_val=active)
+         IF (.NOT. active) CYCLE
+         CALL xc_functional_get_info(functional, .TRUE., print_warn=.FALSE., &
+                                     spin_density_floor=libxc_floor, pbe_density_floor=pbe_floor)
+         IF (.NOT. (libxc_floor .OR. pbe_floor)) RETURN
+         nactive = nactive + 1
+      END DO
+      available = nactive > 0
+   END FUNCTION xc_functionals_floor_jumps_available
+
+! **************************************************************************************************
+!> \brief Collect complete primitive negative-minus-positive covectors at positive spin floors.
+!>        All selected slopes must initially be positive. A single local-functional reevaluation
+!>        switches them together. Accept only density-partial changes at their own selected rows,
+!>        with exactly unchanged energy and all other partials. Otherwise the KS caller falls back.
+!>        Physical fields, the supplied derivative set and the original slopes remain unchanged.
+!> \param functionals Actual supported local functional combination.
+!> \param state Original owned physical constraints, including their collection request.
+!> \param rho_set Original fields and selected positive floor slopes, restored before return.
+!> \param positive Original unweighted first derivative set, before norm-gradient conversion.
+!> \param rows Local rows returned by the matching floor selector.
+!> \param domain Original physical evaluation domain.
+!> \param measure Constant quadrature factor, including any negative residual sign.
+!> \param point_weights Optional point quadrature factors in the original Fortran field order.
+! **************************************************************************************************
+   SUBROUTINE xc_functionals_collect_floor_jumps(functionals, state, rho_set, positive, rows, domain, measure, point_weights)
+      TYPE(section_vals_type), POINTER                   :: functionals
+      TYPE(skala_density_constraints_type), &
+         INTENT(INOUT)                                   :: state
+      TYPE(xc_rho_set_type), INTENT(INOUT)               :: rho_set
+      TYPE(xc_derivative_set_type), INTENT(IN)           :: positive
+      INTEGER, INTENT(IN)                                :: rows(:), domain
+      REAL(dp), INTENT(IN)                               :: measure
+      REAL(dp), INTENT(IN), OPTIONAL :: point_weights(rho_set%local_bounds(1, 1):, rho_set% &
+         local_bounds(1, 2):, rho_set%local_bounds(1, 3):)
+
+      INTEGER                                            :: bo(2, 3), c, m, n, nnegative, npositive, &
+                                                            spin
+      INTEGER, ALLOCATABLE                               :: descriptors(:), points(:, :), spins(:)
+      LOGICAL                                            :: valid
+      LOGICAL, ALLOCATABLE                               :: outside(:, :), owned(:)
+      REAL(dp)                                           :: probe, tolerance
+      REAL(dp), ALLOCATABLE                              :: difference(:), libxc_slopes(:, :), &
+                                                            pbe_slopes(:, :), targets(:), &
+                                                            values(:), weighted(:), weights(:)
+      TYPE(cp_sll_xc_deriv_type), POINTER                :: pos
+      TYPE(xc_derivative_set_type)                       :: negative
+      TYPE(xc_derivative_type), POINTER                  :: first, second
+
+      IF (.NOT. skala_density_jumps_active(state)) RETURN
+      IF (.NOT. xc_functionals_floor_jumps_available(functionals)) RETURN
+      m = skala_density_constraints_count(state, domain)
+      CPASSERT(SIZE(rows) == m)
+      IF (m == 0 .OR. ALL(rows == 0)) RETURN
+      bo = rho_set%local_bounds
+      n = PRODUCT(MAX(0, bo(2, :) - bo(1, :) + 1))
+      CPASSERT(ALL(rows >= 0 .AND. rows <= n))
+      CALL skala_density_constraints_get(state, points, spins, weights, probe, tolerance, &
+                                         descriptors=descriptors, domain=domain, targets=targets)
+      IF (ANY(targets < 0.0_dp) .OR. ANY(descriptors /= skala_density_descriptor)) RETURN
+      ! Zero targets have no selected floor row and retain complete KS limiting evaluations.
+      IF (ANY(spins < 1 .OR. spins > 2)) RETURN
+      IF (ALLOCATED(rho_set%spin_floor_slopes)) THEN
+         IF (ANY(rho_set%spin_floor_slopes >= 0.0_dp .AND. rho_set%spin_floor_slopes /= 1.0_dp)) RETURN
+         ALLOCATE (libxc_slopes, SOURCE=rho_set%spin_floor_slopes)
+      END IF
+      IF (ALLOCATED(rho_set%pbe_spin_floor_slopes)) THEN
+         IF (ANY(rho_set%pbe_spin_floor_slopes >= 0.0_dp .AND. rho_set%pbe_spin_floor_slopes /= 1.0_dp)) RETURN
+         ALLOCATE (pbe_slopes, SOURCE=rho_set%pbe_spin_floor_slopes)
+      END IF
+      ALLOCATE (values(m), owned(m), outside(n, 2), weighted(n), difference(n))
+      values = 0.0_dp
+      owned(:) = rows > 0
+      outside = .TRUE.
+      weighted = measure
+      IF (PRESENT(point_weights)) THEN
+         valid = ALL(UBOUND(point_weights) >= bo(2, :))
+         CPASSERT(valid)
+         weighted(:) = weighted*RESHAPE(point_weights(bo(1, 1):bo(2, 1), bo(1, 2):bo(2, 2), bo(1, 3):bo(2, 3)), [n])
+      END IF
+      DO c = 1, m
+         IF (owned(c)) outside(rows(c), spins(c)) = .FALSE.
+      END DO
+      IF (ALLOCATED(libxc_slopes)) THEN
+         WHERE (libxc_slopes >= 0.0_dp) rho_set%spin_floor_slopes = 0.0_dp
+      END IF
+      IF (ALLOCATED(pbe_slopes)) THEN
+         WHERE (pbe_slopes >= 0.0_dp) rho_set%pbe_spin_floor_slopes = 0.0_dp
+      END IF
+      CALL xc_dset_create(negative, local_bounds=rho_set%local_bounds)
+      CALL xc_functionals_eval(functionals, .TRUE., rho_set, negative, 1)
+      IF (ALLOCATED(libxc_slopes)) rho_set%spin_floor_slopes(:, :) = libxc_slopes
+      IF (ALLOCATED(pbe_slopes)) rho_set%pbe_spin_floor_slopes(:, :) = pbe_slopes
+      valid = .TRUE.
+      npositive = 0
+      pos => positive%derivs
+      DO WHILE (cp_sll_xc_deriv_next(pos, el_att=first))
+         npositive = npositive + 1
+         second => xc_dset_get_derivative(negative, first%split_desc)
+         IF (.NOT. ASSOCIATED(second)) THEN
+            valid = .FALSE.
+            EXIT
+         END IF
+         spin = 0
+         IF (SIZE(first%split_desc) == 1) THEN
+            SELECT CASE (first%split_desc(1))
+            CASE (deriv_rhoa)
+               spin = 1
+            CASE (deriv_rhob)
+               spin = 2
+            END SELECT
+         END IF
+         IF (spin == 0) THEN
+            IF (ANY(first%deriv_data(bo(1, 1):bo(2, 1), bo(1, 2):bo(2, 2), bo(1, 3):bo(2, 3)) /= &
+                    second%deriv_data(bo(1, 1):bo(2, 1), bo(1, 2):bo(2, 2), bo(1, 3):bo(2, 3)))) valid = .FALSE.
+         ELSE
+            difference(:) = RESHAPE(second%deriv_data(bo(1, 1):bo(2, 1), bo(1, 2):bo(2, 2), bo(1, 3):bo(2, 3)) - &
+                                    first%deriv_data(bo(1, 1):bo(2, 1), bo(1, 2):bo(2, 2), bo(1, 3):bo(2, 3)), [n])
+            IF (ANY(difference /= 0.0_dp .AND. outside(:, spin))) valid = .FALSE.
+            DO c = 1, m
+               IF (.NOT. owned(c) .OR. spins(c) /= spin) CYCLE
+               values(c) = weighted(rows(c))*difference(rows(c))
+            END DO
+         END IF
+         IF (.NOT. valid) EXIT
+      END DO
+      nnegative = 0
+      pos => negative%derivs
+      DO WHILE (cp_sll_xc_deriv_next(pos, el_att=second))
+         nnegative = nnegative + 1
+      END DO
+      valid = valid .AND. npositive == nnegative
+      CALL xc_dset_release(negative)
+      IF (valid) CALL skala_density_jumps_put(state, domain, values, owned)
+   END SUBROUTINE xc_functionals_collect_floor_jumps
 
 END MODULE xc_derivatives

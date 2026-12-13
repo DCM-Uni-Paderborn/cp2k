@@ -53,9 +53,12 @@ MODULE qs_energy_init
                                               external_e_potential
    USE qs_gcp_method,                   ONLY: calculate_gcp_pairpot
    USE qs_gcp_types,                    ONLY: qs_gcp_type
+   USE qs_kind_types,                   ONLY: has_gaussian_upf,&
+                                              qs_kind_type
    USE qs_ks_methods,                   ONLY: qs_ks_allocate_basics
    USE qs_ks_types,                     ONLY: get_ks_env,&
                                               qs_ks_env_type,&
+                                              qs_ks_release_w,&
                                               set_ks_env
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_neighbor_lists,               ONLY: build_qs_neighbor_lists
@@ -99,7 +102,8 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: calc_forces
 
       INTEGER                                            :: img, ispin, nimg, nspin
-      LOGICAL                                            :: has_unit_metric, ks_is_complex, &
+      LOGICAL                                            :: has_unit_metric, inverse_atom_local, &
+                                                            inverse_was_enabled, ks_is_complex, &
                                                             molecule_only
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s, matrix_w
       TYPE(dbcsr_type), POINTER                          :: matrix
@@ -115,11 +119,20 @@ CONTAINS
       ELSE
          molecule_only = .FALSE.
       END IF
-      CALL qs_upf_inverse_scf_reset(ks_env)
+      CALL qs_upf_inverse_scf_reset(ks_env, inverse_atom_local, inverse_was_enabled)
       CALL qs_energies_init_hamiltonians(qs_env, calc_forces, molecule_only)
-      CALL qs_upf_inverse_scf_initialize(ks_env)
+      IF (inverse_was_enabled) THEN
+         ! Keep the representation fixed when rebuilding an existing energy/force functional.
+         CALL qs_upf_inverse_scf_initialize(ks_env, inverse_atom_local)
+      ELSE
+         CALL qs_upf_inverse_scf_initialize(ks_env)
+      END IF
       IF (dft_control%qs_control%gapw .AND. qs_upf_inverse_scf_active(ks_env)) THEN
          CALL qs_upf_inverse_coulomb_attach(qs_env)
+      END IF
+      IF (qs_upf_inverse_scf_active(ks_env)) THEN
+         ! The prepared PAW state now supplies the matching frozen-core countercharge.
+         CALL external_c_potential(qs_env, calculate_forces=.FALSE.)
       END IF
       CALL get_ks_env(ks_env, complex_ks=ks_is_complex)
       CALL qs_ks_allocate_basics(qs_env, is_complex=ks_is_complex)
@@ -133,6 +146,8 @@ CONTAINS
          nspin = dft_control%nspins
          nimg = dft_control%nimages
          matrix => matrix_s(1, 1)%matrix
+         ! An earlier canonical energy evaluation can already own a W matrix.
+         CALL qs_ks_release_w(ks_env)
          CALL dbcsr_allocate_matrix_set(matrix_w, nspin, nimg)
          DO ispin = 1, nspin
             DO img = 1, nimg
@@ -273,6 +288,7 @@ CONTAINS
       TYPE(qs_dispersion_type), POINTER                  :: dispersion_env
       TYPE(qs_energy_type), POINTER                      :: energy
       TYPE(qs_gcp_type), POINTER                         :: gcp_env
+      TYPE(qs_kind_type), POINTER                        :: qs_kind_set(:)
       TYPE(section_vals_type), POINTER                   :: input
 
       CALL timeset(routineN, handle)
@@ -290,8 +306,13 @@ CONTAINS
 
       ! calculate cell index for k-point calculations
       IF (do_kpoints) THEN
-         CALL get_qs_env(qs_env, sab_kp=sab_nl, sab_kp_nosym=sab_nl_nosym)
-         CALL kpoint_init_cell_index(kpoints, sab_nl, para_env, dft_control%nimages)
+         CALL get_qs_env(qs_env, qs_kind_set=qs_kind_set, sab_kp=sab_nl, sab_kp_nosym=sab_nl_nosym)
+         IF (has_gaussian_upf(qs_kind_set)) THEN
+            ! Original UPF operators use both orientations of periodic pairs.
+            CALL kpoint_init_cell_index(kpoints, sab_nl, para_env, dft_control%nimages, additional_nl=sab_nl_nosym)
+         ELSE
+            CALL kpoint_init_cell_index(kpoints, sab_nl, para_env, dft_control%nimages)
+         END IF
          CALL set_kpoint_info(kpoints, sab_nl_nosym=sab_nl_nosym)
       END IF
       IF (dft_control%qs_control%cdft) THEN

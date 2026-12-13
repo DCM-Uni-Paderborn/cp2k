@@ -179,13 +179,13 @@ CONTAINS
          qs_energy%soc = 0.0_dp
          qs_energy%exc_aux_fit = 0.0_dp
          qs_energy%exc1 = 0.0_dp
-         qs_energy%paw_hartree = 0.0_dp
-         qs_energy%paw_xc = 0.0_dp
-         qs_energy%paw_core = 0.0_dp
          qs_energy%exc1_aux_fit = 0.0_dp
          qs_energy%e_hartree = 0.0_dp
          qs_energy%hartree = 0.0_dp
          qs_energy%hartree_1c = 0.0_dp
+         qs_energy%paw_hartree = 0.0_dp
+         qs_energy%paw_xc = 0.0_dp
+         qs_energy%paw_core = 0.0_dp
          qs_energy%image_charge = 0.0_dp
          qs_energy%mulliken = 0.0_dp
          qs_energy%cdft = 0.0_dp

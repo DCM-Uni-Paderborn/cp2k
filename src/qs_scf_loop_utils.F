@@ -94,6 +94,8 @@ MODULE qs_scf_loop_utils
                                               qs_kind_type,&
                                               set_qs_kind
    USE qs_kpoint_density_state,         ONLY: kpoint_density_state_accept,&
+                                              kpoint_density_state_active,&
+                                              kpoint_density_state_broyden,&
                                               kpoint_density_state_capture,&
                                               kpoint_density_state_delta
    USE qs_kpoint_operators,             ONLY: kpoint_operator_context_create,&
@@ -120,7 +122,7 @@ MODULE qs_scf_loop_utils
         qs_ot_density_secant_projected_hessian, qs_ot_density_tangent, &
         qs_ot_finite_rotation_response, qs_ot_fixed_n_energy_gradient, &
         qs_ot_fixed_n_multigroup_schur_block, qs_ot_get_orbitals_complex, &
-        qs_ot_get_orbitals_local_batch, qs_ot_get_orbitals_ref_complex, &
+        qs_ot_get_orbitals_local_batch, qs_ot_get_orbitals_ref_complex, qs_ot_local_channels, &
         qs_ot_projected_response_update, qs_ot_symmetric_abs_solve
    USE qs_ot_minimizer,                 ONLY: ot_mermin_response_preparation_needed,&
                                               ot_mermin_secant_curvature,&
@@ -743,11 +745,13 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_scf_loop_do_ot_kp'
 
-      INTEGER :: energy_spin, energy_start, first_channel, handle, ikpoint, ispin, local_channel, &
-         local_kpoint, nactive, nao, nkpoint, nlocal_channels, nmo, nocc, nspin_energy, nspin_ot
+      INTEGER :: energy_spin, energy_start, first_channel, handle, homo, ikpoint, ispin, &
+         local_channel, local_kpoint, nactive, nao, nkp_groups, nkpoint, nlocal_channels, nmo, &
+         nocc, nspin_energy, nspin_ot
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL :: local_orbitals, need_gradient, need_mo_coeff, ot_gradient_prepared, &
-         physical_base_state, restart_history, restricted_roks, unweighted_search, use_real_wfn
+         physical_base_state, restart_history, restricted_roks, unweighted_search, &
+         use_operator_cache, use_real_wfn
       REAL(KIND=dp)                                      :: trial_kTS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: orbital_scaling_factor, roks_occupation, &
                                                             trial_mu
@@ -792,8 +796,11 @@ CONTAINS
       CALL get_qs_env(qs_env=qs_env, dft_control=dft_control, energy=energy, kpoints=kpoints, rho=rho, &
                       scf_control=scf_control)
       CALL get_kpoint_info(kpoints, nkp=nkpoint, wkp=wkp, use_real_wfn=use_real_wfn, &
-                           kp_range=kp_range, para_env_inter_kp=para_env_inter_kp, &
+                           kp_range=kp_range, nkp_groups=nkp_groups, para_env_inter_kp=para_env_inter_kp, &
                            sab_nl=sab_nl)
+      ! Complete native Bloch operators require the group cache for every distribution.
+      use_operator_cache = nkp_groups > 1 .OR. kpoints%para_env_kp%num_pe == 1 .OR. &
+                           ALLOCATED(kpoints%native_density)
       fmwork => scf_env%scf_work1
       CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp)
       CPASSERT(ASSOCIATED(sab_nl))
@@ -835,10 +842,10 @@ CONTAINS
       need_gradient = .NOT. local_ot_env(1)%energy_only .OR. restart_history
       unweighted_search = local_ot_env(1)%settings%occupation_preconditioner .OR. local_ot_env(1)%optimize_virtuals
 
-      ! All k-point groups read H(k) from the cache, including a single distributed group.
+      ! Include one-rank groups in the batched, k-point-parallel operator preparation.
       ! Fixed-occupation energy-only trials need no H(k) and can reuse the stored S(k).
       ! Initialization already stored H(k); rebuild_ks_matrix invalidates it.
-      IF (need_gradient .OR. local_ot_env(1)%settings%do_ener) THEN
+      IF (use_operator_cache .AND. (need_gradient .OR. local_ot_env(1)%settings%do_ener)) THEN
          IF (.NOT. scf_env%ot_ks_valid) THEN
             CALL kpoint_operator_store(scf_env%ot_operator_ctx, matrix_ks, matrix_s)
             scf_env%ot_ks_valid = .TRUE.
@@ -879,21 +886,31 @@ CONTAINS
                   kp%ot_hmat(1, MIN(ispin, SIZE(kp%ot_hmat, 2))), &
                   kp%ot_hmat(2, MIN(ispin, SIZE(kp%ot_hmat, 2))), matrix_k_re, matrix_k_im)
             END IF
+            IF (physical_base_state .AND. .NOT. use_operator_cache) THEN
+               ! The direct single-group transform bypasses the full-matrix cache.  Synchronize it
+               ! at accepted endpoints so the physical Mermin history sees the H(k) used for H(k)C(k).
+               CALL copy_dbcsr_to_fm( &
+                  matrix_k_re, kp%ot_hmat(1, MIN(ispin, SIZE(kp%ot_hmat, 2))))
+               CALL copy_dbcsr_to_fm( &
+                  matrix_k_im, kp%ot_hmat(2, MIN(ispin, SIZE(kp%ot_hmat, 2))))
+            END IF
 
             CALL get_mo_set(kp%mos(ispin), homo=nocc, nao=nao, nmo=nmo, &
                             occupation_numbers=occupation_numbers)
             CALL dbcsr_get_info(local_ot_env(local_channel)%matrix_x, nfullcols_total=nactive)
-            CPASSERT(nactive >= 1 .AND. nactive <= nmo)
+            CPASSERT(nactive >= 0 .AND. nactive <= nmo)
             IF (.NOT. local_ot_env(local_channel)%settings%do_ener) THEN
-               CPASSERT(nocc >= 1 .AND. nocc <= nactive)
-               IF (MAXVAL(ABS(occupation_numbers(1:nocc) - occupation_numbers(1))) > &
-                   100.0_dp*EPSILON(1.0_dp)) THEN
-                  CALL cp_abort(__LOCATION__, &
-                                "Fixed-occupation K-point OT requires uniform occupations within each channel.")
-               END IF
-               IF (occupation_numbers(1) <= 100.0_dp*EPSILON(1.0_dp)) THEN
-                  CALL cp_abort(__LOCATION__, &
-                                "Fixed-occupation K-point OT encountered an empty active orbital block.")
+               CPASSERT(nocc >= 0 .AND. nocc <= nactive)
+               IF (nocc > 0) THEN
+                  IF (MAXVAL(ABS(occupation_numbers(1:nocc) - occupation_numbers(1))) > &
+                      100.0_dp*EPSILON(1.0_dp)) THEN
+                     CALL cp_abort(__LOCATION__, &
+                                   "Fixed-occupation K-point OT requires uniform occupations within each channel.")
+                  END IF
+                  IF (occupation_numbers(1) <= 100.0_dp*EPSILON(1.0_dp)) THEN
+                     CALL cp_abort(__LOCATION__, &
+                                   "Fixed-occupation K-point OT encountered an empty active orbital block.")
+                  END IF
                END IF
                IF (nocc < nmo) THEN
                   IF (MAXVAL(ABS(occupation_numbers(nocc + 1:nmo))) > 100.0_dp*EPSILON(1.0_dp)) THEN
@@ -1167,7 +1184,7 @@ CONTAINS
       energy_only = local_ot_env(1)%energy_only
 
       ! Borrow cached overlaps and physical MO storage; no matrix ownership changes in workers.
-      local_orbitals = kpoints%para_env_kp%num_pe == 1
+      local_orbitals = qs_ot_local_channels(local_ot_env)
       IF (local_orbitals) THEN
          ALLOCATE (local_s(2, nlocal_channels), local_c(nlocal_channels))
          DO local_kpoint = 1, SIZE(kpoints%kp_env)
@@ -1343,7 +1360,7 @@ CONTAINS
             local_channel = qs_ot_channel_index(spin, ikp, nspin_ot)
             CALL get_mo_set(kp%mos(spin), nao=nao, nmo=nmo)
             CALL dbcsr_get_info(local_ot_env(local_channel)%matrix_x, nfullcols_total=nactive)
-            CPASSERT(nactive >= 1 .AND. nactive <= nmo)
+            CPASSERT(nactive >= 0 .AND. nactive <= nmo)
             CALL cp_fm_struct_create(active_mo_struct, template_fmstruct=kp%mos(spin)%cmo_coeff%matrix_struct, &
                                      ncol_global=nactive)
             CALL cp_fm_create(hc(1, ispin, ikp), active_mo_struct, set_zero=.TRUE.)
@@ -1371,6 +1388,7 @@ CONTAINS
             hc_im => hc(2, ispin, ikp)
             nao = hc_re%matrix_struct%nrow_global
             nactive = hc_re%matrix_struct%ncol_global
+            IF (nactive == 0) CYCLE
             h_re => kp%ot_hmat(1, MIN(ispin, SIZE(kp%ot_hmat, 2)))
             h_im => kp%ot_hmat(2, MIN(ispin, SIZE(kp%ot_hmat, 2)))
             coeff(1:nao, 1:nactive, 1, thread) = REAL(kp%mos(spin)%cmo_coeff%local_data(1:nao, 1:nactive), KIND=dp)
@@ -1761,11 +1779,9 @@ CONTAINS
       LOGICAL, INTENT(OUT)                               :: valid
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: projected
-      INTEGER                                            :: ikpoint, ispin, local_channel, &
-                                                            local_kpoint, nao, nimages, &
-                                                            nlocal_kpoints, nmo, nmode, &
-                                                            response_mode, test_mode
-      LOGICAL                                            :: do_hfx
+      INTEGER :: ikpoint, ispin, local_channel, local_kpoint, nao, nimages, nkp_groups, &
+         nlocal_kpoints, nmo, nmode, response_mode, test_mode
+      LOGICAL                                            :: do_hfx, use_operator_cache
       REAL(KIND=dp)                                      :: symmetry_error, symmetry_scale
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_im, dense_re, hubbard_response
       TYPE(cp_cfm_type)                                  :: action_cfm, coeff_cfm
@@ -1795,6 +1811,8 @@ CONTAINS
       hfx_section => section_vals_get_subs_vals(input, "DFT%XC%HF")
       CALL section_vals_get(hfx_section, explicit=do_hfx)
       IF (do_hfx) RETURN
+      CALL get_kpoint_info(kpoints, nkp_groups=nkp_groups)
+      use_operator_cache = nkp_groups > 1 .OR. kpoints%para_env_kp%num_pe == 1
 
       nlocal_kpoints = SIZE(kpoints%kp_env)
       nmo = SIZE(channel_density_modes, 1)
@@ -1827,9 +1845,16 @@ CONTAINS
          END DO
       END DO
       ALLOCATE (dense_re(nmo, nmo), dense_im(nmo, nmo), projected(nmo, nmo))
-      ! Prepare every response on the OT channel's group-local BLACS layout.
-      ! Reuse the context across density modes, which share the same AO layout.
-      CALL kpoint_operator_context_create(hxc_op_ctx, kpoints, fmwork(1), nspin_ot)
+      ! The group communicators do not own the complete real-space operator;
+      ! redistribute it to every group through the service. The fm pair lives
+      ! on the OT channel distribution; the service transfers into it
+      ! directly, whatever that distribution is. The context spans every
+      ! response mode: nothing inside the loop changes the host k-point
+      ! environment, and every mode rebuilds potential_rs from the same
+      ! rho_ao_kp template, so the work trio distribution stays valid.
+      IF (use_operator_cache) THEN
+         CALL kpoint_operator_context_create(hxc_op_ctx, kpoints, fmwork(1), nspin_ot)
+      END IF
       DO response_mode = 1, nmode
          ALLOCATE (density_kp(nlocal_kpoints, 2, nspin_ot))
          DO local_kpoint = 1, nlocal_kpoints
@@ -1905,22 +1930,24 @@ CONTAINS
          DEALLOCATE (density_kp)
 
          CALL apply_hxc_kernel_kp(qs_env, kernel_env, density_rs, potential_rs)
-         ! Refresh every response mode. The OT channel can use a different
-         ! group-local BLACS layout from the default AO/AO pool.
-         CALL kpoint_operator_prepare(hxc_op_ctx, potential_rs, kpoint_slot_ks, TARGET=operator_re(1, 1))
-         DO local_kpoint = 1, MAXVAL(kpoints%kp_dist(2, :) - kpoints%kp_dist(1, :) + 1)
-            DO ispin = 1, nspin_ot
-               IF (local_kpoint <= nlocal_kpoints) THEN
-                  CALL kpoint_operator_get(hxc_op_ctx, local_kpoint, ispin, potential_rs, &
-                                           fm_re=operator_re(local_kpoint, ispin), &
-                                           fm_im=operator_im(local_kpoint, ispin), matrix_row=ispin, slot=kpoint_slot_ks)
-               ELSE
-                  ! Participate in the global transfers without a local output in this round.
-                  CALL kpoint_operator_get(hxc_op_ctx, local_kpoint, ispin, potential_rs, &
-                                           fm_re=inactive_re, fm_im=inactive_im, matrix_row=ispin, slot=kpoint_slot_ks)
-               END IF
+         IF (use_operator_cache) THEN
+            ! Refresh every response mode. The OT channel can use a different
+            ! group-local BLACS layout from the default AO/AO pool.
+            CALL kpoint_operator_prepare(hxc_op_ctx, potential_rs, kpoint_slot_ks, TARGET=operator_re(1, 1))
+            DO local_kpoint = 1, MAXVAL(kpoints%kp_dist(2, :) - kpoints%kp_dist(1, :) + 1)
+               DO ispin = 1, nspin_ot
+                  IF (local_kpoint <= nlocal_kpoints) THEN
+                     CALL kpoint_operator_get(hxc_op_ctx, local_kpoint, ispin, potential_rs, &
+                                              fm_re=operator_re(local_kpoint, ispin), &
+                                              fm_im=operator_im(local_kpoint, ispin), matrix_row=ispin, slot=kpoint_slot_ks)
+                  ELSE
+                     ! Participate in the global transfers without a local output in this round.
+                     CALL kpoint_operator_get(hxc_op_ctx, local_kpoint, ispin, potential_rs, &
+                                              fm_re=inactive_re, fm_im=inactive_im, matrix_row=ispin, slot=kpoint_slot_ks)
+                  END IF
+               END DO
             END DO
-         END DO
+         END IF
          DO local_kpoint = 1, nlocal_kpoints
             kp => kpoints%kp_env(local_kpoint)
             ikpoint = kp%nkpoint
@@ -1988,7 +2015,9 @@ CONTAINS
          CALL dbcsr_deallocate_matrix_set(potential_rs)
          NULLIFY (density_rs, potential_rs)
       END DO
-      CALL kpoint_operator_context_release(hxc_op_ctx)
+      IF (use_operator_cache) THEN
+         CALL kpoint_operator_context_release(hxc_op_ctx)
+      END IF
 
       CALL para_env_inter_kp%sum(projected_hxc)
       symmetry_error = MAXVAL(ABS( &
@@ -2272,7 +2301,7 @@ CONTAINS
                energy_start = 1
                IF (restricted_roks) energy_start = (ispin - 1)*nmo + 1
                fixed_n_mean = 0.0_dp
-               IF (ABS(fixed_n_weight(group)) > EPSILON(fixed_n_weight(group))) THEN
+               IF (ABS(fixed_n_weight(group)) > TINY(fixed_n_weight(group))) THEN
                   fixed_n_mean = fixed_n_residual(group)/fixed_n_weight(group)
                END IF
                local_ot_env(local_channel)%ener_preconditioned_gx( &
@@ -3459,6 +3488,18 @@ CONTAINS
       IF (PRESENT(kpoints)) THEN
          IF (ASSOCIATED(kpoints)) THEN
             IF (ALLOCATED(kpoints%native_density)) THEN
+               IF (scf_env%method == ot_method_nr) THEN
+                  ! OT owns the orbital search and its convergence residual. Publish the
+                  ! current complete P(k) without replacing that residual by a density delta.
+                  CPASSERT(scf_env%mixing_method == no_mixing_nr)
+                  CALL kpoint_density_state_accept(kpoints, 1.0_dp)
+                  RETURN
+               END IF
+               IF (scf_env%mixing_method == broyden_mixing_nr .OR. scf_env%mixing_method == modified_broyden_mixing_nr) THEN
+                  CALL kpoint_density_state_delta(kpoints, scf_env%iter_delta)
+                  CALL kpoint_density_state_broyden(kpoints, scf_env%mixing_store, scf_env%mixing_method, scf_env%iter_count)
+                  RETURN
+               END IF
                IF (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr) THEN
                   CPABORT("Native k-point densities require direct or no mixing")
                END IF
@@ -3741,7 +3782,7 @@ CONTAINS
       ! ** update qs_env%rho
       CALL qs_rho_update_rho(rho, qs_env=qs_env)
       ! ** Density mixing through density matrix or on the reciprocal space grid (exclusive)
-      IF (mix_rho) THEN
+      IF (mix_rho .AND. .NOT. kpoint_density_state_active(kpoints)) THEN
          IF (ASSOCIATED(kpoints)) THEN
             IF (ALLOCATED(kpoints%hubbard_q)) THEN
                CALL plus_u_kp_population(kpoints, alpha=1.0_dp)
@@ -3762,13 +3803,16 @@ CONTAINS
 !> \param qs_env ...
 !> \param diis_step ...
 !> \param output_unit ...
+!> \param density_current The native minimizer already installed matching MOs, density and KS matrix.
 ! **************************************************************************************************
-   SUBROUTINE qs_scf_inner_finalize(scf_env, qs_env, diis_step, output_unit)
+   SUBROUTINE qs_scf_inner_finalize(scf_env, qs_env, diis_step, output_unit, density_current)
       TYPE(qs_scf_env_type), POINTER                     :: scf_env
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL                                            :: diis_step
       INTEGER, INTENT(IN)                                :: output_unit
+      LOGICAL, INTENT(IN), OPTIONAL                      :: density_current
 
+      LOGICAL                                            :: rebuild_density
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -3777,6 +3821,15 @@ CONTAINS
       TYPE(qs_rho_type), POINTER                         :: rho
 
       NULLIFY (energy, rho, dft_control, ks_env)
+
+      rebuild_density = .TRUE.
+      IF (PRESENT(density_current)) THEN
+         IF (density_current) THEN
+            CPASSERT(scf_env%method == ot_method_nr)
+            CPASSERT(scf_env%mixing_method == no_mixing_nr)
+            rebuild_density = .FALSE.
+         END IF
+      END IF
 
       CALL get_qs_env(qs_env=qs_env, energy=energy, ks_env=ks_env, &
                       rho=rho, dft_control=dft_control, para_env=para_env, &
@@ -3794,7 +3847,9 @@ CONTAINS
       !   *** update rspace rho since the mo changed
       !   *** this might not always be needed (i.e. no post calculation / no forces )
       !   *** but guarantees that rho and wfn are consistent at this point
-      CALL qs_scf_rho_update(rho, qs_env, scf_env, ks_env, mix_rho=.FALSE.)
+      ! A native minimizer has already installed the final density and its matching MO factors.
+      ! Rebuilding it here would invalidate those factors before forces without changing P.
+      IF (rebuild_density) CALL qs_scf_rho_update(rho, qs_env, scf_env, ks_env, mix_rho=.FALSE.)
 
    END SUBROUTINE qs_scf_inner_finalize
 

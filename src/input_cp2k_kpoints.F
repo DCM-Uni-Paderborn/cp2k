@@ -44,7 +44,10 @@ MODULE input_cp2k_kpoints
                                               use_k290_kpoint_symmetry = 200, &
                                               use_spglib_kpoint_symmetry = 201, &
                                               use_k290_kpoint_backend = 300, &
-                                              use_spglib_kpoint_backend = 301
+                                              use_spglib_kpoint_backend = 301, &
+                                              lattice_fft_auto = 400, &
+                                              lattice_fft_on = 401, &
+                                              lattice_fft_off = 402
 
    PUBLIC :: create_kpoints_section
    PUBLIC :: create_kpoint_set_section
@@ -52,6 +55,7 @@ MODULE input_cp2k_kpoints
    PUBLIC :: use_real_wfn, use_complex_wfn
    PUBLIC :: use_k290_kpoint_symmetry, use_spglib_kpoint_symmetry
    PUBLIC :: use_k290_kpoint_backend, use_spglib_kpoint_backend
+   PUBLIC :: lattice_fft_auto, lattice_fft_on, lattice_fft_off
 
 CONTAINS
 
@@ -149,6 +153,25 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
+      CALL keyword_create(keyword, __LOCATION__, name="LATTICE_FFT", &
+                          description="Control lattice FFTs for real-space operators and grouped k-point densities. "// &
+                          "The density path also accepts regular-grid subsets with their original weights. "// &
+                          "AUTO uses the lattice FFT for at least "// &
+                          "27 k points when the grid, memory, and communication-granularity requirements "// &
+                          "are satisfied. ON bypasses these performance thresholds. OFF always uses the "// &
+                          "established direct phase sum. "// &
+                          "Unsupported or oversized grids retain the direct fallback. Both directions accept "// &
+                          "subsets of a regular grid; the forward transform returns only the requested points.", &
+                          usage="LATTICE_FFT AUTO", type_of_var=enum_t, &
+                          enum_c_vals=s2a("AUTO", "ON", "OFF"), &
+                          enum_i_vals=[lattice_fft_auto, lattice_fft_on, lattice_fft_off], &
+                          enum_desc=s2a("Select the FFT from a conservative cost threshold.", &
+                                        "Prefer the FFT whenever the grid and memory checks allow it.", &
+                                        "Use direct phase sums instead of lattice FFTs."), &
+                          default_i_val=lattice_fft_auto)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
       CALL keyword_create(keyword, __LOCATION__, name="RSKP_TRANSFORM", &
                           description="Select the backend for bulk real-space/k-point transforms, including RI-RS GW. "// &
                           "GEMM contracts captured image panels with Bloch phases in k-point batches. "// &
@@ -168,6 +191,25 @@ CONTAINS
                           description="Restrict k-point reduction to k-space inversion "// &
                           "(time-reversal) symmetry.", &
                           usage="INVERSION_SYMMETRY_ONLY <LOGICAL>", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="PROPER_ROTATIONS_ONLY", &
+                          description="Exclude spatial inversion, reflections and other determinant-negative "// &
+                          "operations from k-point reduction. Scalar time reversal remains independent. "// &
+                          "The retained rotations must also preserve the geometry, integration grids and "// &
+                          "chosen functional. CARTESIAN_HALF_TURNS further restricts this group when enabled.", &
+                          usage="PROPER_ROTATIONS_ONLY <LOGICAL>", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="CARTESIAN_HALF_TURNS", &
+                          description="Restrict spatial symmetry to the identity and proper 180-degree rotations "// &
+                          "about the Cartesian axes that preserve the atomic geometry. Scalar time reversal "// &
+                          "remains available. The chosen functional must admit these operations.", &
+                          usage="CARTESIAN_HALF_TURNS <LOGICAL>", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)

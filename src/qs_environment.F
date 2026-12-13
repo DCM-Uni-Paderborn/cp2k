@@ -87,6 +87,7 @@ MODULE qs_environment
                                               xtb_header
    USE hfx_types,                       ONLY: compare_hfx_sections,&
                                               hfx_create
+   USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE input_constants,                 ONLY: &
         atomic_guess, cdft_charge_constraint, debug_run, diag_ot, dispersion_d2, dispersion_d3, &
         dispersion_d3bj, do_et_ddapc, do_method_am1, do_method_dftb, do_method_gapw, &
@@ -114,6 +115,7 @@ MODULE qs_environment
                                               kpoint_initialize,&
                                               kpoint_initialize_mos
    USE kpoint_types,                    ONLY: get_kpoint_info,&
+                                              kpoint_add_band_samples,&
                                               kpoint_create,&
                                               kpoint_reset_initialization,&
                                               kpoint_type,&
@@ -125,6 +127,7 @@ MODULE qs_environment
    USE lri_environment_types,           ONLY: lri_environment_type
    USE machine,                         ONLY: m_flush
    USE mathconstants,                   ONLY: pi
+   USE mathlib,                         ONLY: det_3x3
    USE message_passing,                 ONLY: mp_para_env_type
    USE molecule_kind_types,             ONLY: molecule_kind_type,&
                                               write_molecule_kind_set
@@ -155,7 +158,8 @@ MODULE qs_environment
    USE qs_energy_types,                 ONLY: allocate_qs_energy,&
                                               qs_energy_type
    USE qs_environment_methods,          ONLY: qs_env_setup,&
-                                              qs_env_symmetry_grids
+                                              qs_env_symmetry_grids,&
+                                              qs_env_validate_xc_symmetry
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type,&
                                               set_qs_env
@@ -175,9 +179,9 @@ MODULE qs_environment
                                               write_ppl_radii,&
                                               write_ppnl_radii
    USE qs_kind_types,                   ONLY: &
-        check_qs_kind_set, get_qs_kind, get_qs_kind_set, init_cneo_basis_set, init_gapw_basis_set, &
-        init_gapw_nlcc, init_qs_kind_set, qs_kind_type, set_qs_kind, write_gto_basis_sets, &
-        write_qs_kind_set
+        check_qs_kind_set, get_qs_kind, get_qs_kind_set, has_uspp, init_cneo_basis_set, &
+        init_gapw_basis_set, init_gapw_nlcc, init_qs_kind_set, qs_kind_type, set_qs_kind, &
+        write_gto_basis_sets, write_qs_kind_set
    USE qs_ks_types,                     ONLY: qs_ks_env_create,&
                                               qs_ks_env_type,&
                                               set_ks_env
@@ -213,8 +217,10 @@ MODULE qs_environment
    USE semi_empirical_types,            ONLY: se_taper_create,&
                                               se_taper_type
    USE semi_empirical_utils,            ONLY: se_cutoff_compatible
-   USE skala_model_selection,           ONLY: xc_section_uses_native_skala_grid,&
-                                              xc_section_uses_skala_checkpoint
+   USE skala_model_selection,           ONLY: xc_section_uses_gauxc,&
+                                              xc_section_uses_native_skala_grid,&
+                                              xc_section_uses_skala_checkpoint,&
+                                              xc_section_uses_skala_model
    USE tblite_interface,                ONLY: tb_get_basis,&
                                               tb_init_geometry,&
                                               tb_init_wf,&
@@ -377,17 +383,18 @@ CONTAINS
       TYPE(cp_blacs_env_type), OPTIONAL, POINTER         :: blacs_env_ext
 
       CHARACTER(LEN=default_string_length)               :: basis_type
-      INTEGER                                            :: ikind, method_id, nelectron_total, &
-                                                            nkind, tddfpt_kernel
+      INTEGER                                            :: band_samples, ikind, method_id, &
+                                                            nelectron_total, nkind, tddfpt_kernel
       INTEGER, ALLOCATABLE                               :: nkp_grid(:)
-      LOGICAL :: dftb_kpoint_sym_restricted, do_active_space, do_admm_rpa, do_bse, do_debug_fdiff, &
-         do_debug_forces, do_debug_stress_tensor, do_dftb_scc, do_dftb_scc_high_l, do_ec_hfx, &
-         do_et, do_exx, do_gw, do_hfx, do_kpoints, do_linear_response, do_mp2, do_ri_hfx, &
-         do_ri_mp2, do_ri_rpa, do_ri_sos_mp2, do_tddfpt, do_tddfpt_unsupported_kpoints, &
-         do_wfc_low_scaling, do_wfc_low_scaling_kpoints, do_xtb_tblite, final_kpoint_reinit, &
-         is_identical, is_semi, kpoint_explicit, kpoint_verbose, mp2_present, my_qmmm, &
-         ot_energies, owned_kpoints, qmmm_decoupl, same_except_frac, slab_hfx, use_real_wfn, &
-         use_ref_cell
+      LOGICAL :: defer_kpoint_output, dftb_kpoint_sym_restricted, do_active_space, do_admm_rpa, &
+         do_bse, do_debug_fdiff, do_debug_forces, do_debug_stress_tensor, do_dftb_scc, &
+         do_dftb_scc_high_l, do_ec_hfx, do_et, do_exx, do_gw, do_hfx, do_kpoints, &
+         do_linear_response, do_mp2, do_ri_hfx, do_ri_mp2, do_ri_rpa, do_ri_sos_mp2, do_tddfpt, &
+         do_tddfpt_unsupported_kpoints, do_wfc_low_scaling, do_wfc_low_scaling_kpoints, &
+         do_xtb_tblite, final_kpoint_reinit, is_identical, is_semi, kpoint_explicit, &
+         kpoint_verbose, mp2_present, my_qmmm, ot_energies, owned_kpoints, qmmm_decoupl, &
+         same_except_frac, sample_bands
+      LOGICAL :: slab_hfx, use_ot, use_real_wfn, use_ref_cell
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rtmat
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: my_cell, my_cell_ref
@@ -406,9 +413,9 @@ CONTAINS
       TYPE(qs_wf_history_type), POINTER                  :: wf_history
       TYPE(rel_control_type), POINTER                    :: rel_control
       TYPE(scf_control_type), POINTER                    :: scf_control
-      TYPE(section_vals_type), POINTER :: active_space_section, dft_section, ec_hfx_section, &
-         ec_section, et_coupling_section, gw_section, hfx_section, kpoint_section, mp2_section, &
-         rpa_hfx_section, tddfpt_section, transport_section
+      TYPE(section_vals_type), POINTER :: active_space_section, bands_section, dft_section, &
+         ec_hfx_section, ec_section, et_coupling_section, gw_section, hfx_section, kpoint_section, &
+         mp2_section, rpa_hfx_section, tddfpt_section, transport_section, xc_section
 
       NULLIFY (my_cell, my_cell_ref, atomic_kind_set, particle_set, &
                qs_kind_set, kpoint_section, dft_section, ec_section, &
@@ -508,8 +515,13 @@ CONTAINS
             ! Use the production Mermin driver instead of maintaining a second sparse Gamma path.
             CALL set_kpoint_info(kpoints, kp_scheme="GAMMA")
          END IF
+         bands_section => section_vals_get_subs_vals(qs_env%input, "DFT%PRINT%BAND_STRUCTURE")
+         CALL section_vals_val_get(bands_section, "SAMPLE_IN_SCF", l_val=sample_bands)
          CALL get_kpoint_info(kpoints, verbose=kpoint_verbose)
-         IF (kpoint_verbose) CALL set_kpoint_info(kpoints, verbose=.FALSE.)
+         ! Band probes extend the full SCF mesh. Print it on the first initialization
+         ! so a second initialization for diagnostics cannot discard the probes.
+         defer_kpoint_output = kpoint_verbose .AND. .NOT. sample_bands
+         IF (defer_kpoint_output) CALL set_kpoint_info(kpoints, verbose=.FALSE.)
          do_hfx = .FALSE.
          hfx_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%HF")
          CALL section_vals_get(hfx_section, explicit=do_hfx)
@@ -612,14 +624,37 @@ CONTAINS
          CALL kpoint_initialize(kpoints, particle_set, my_cell)
       END IF
 
+      IF (owned_kpoints) THEN
+         IF (sample_bands) THEN
+            IF (.NOT. has_uspp(qs_kind_set)) CPABORT("SAMPLE_IN_SCF requires original USPP or PAW.")
+            CALL section_vals_val_get(qs_env%input, "DFT%SCF%OT%_SECTION_PARAMETERS_", l_val=use_ot)
+            xc_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC")
+            IF (.NOT. qs_env%single_point_run .OR. my_qmmm .OR. use_ot .OR. do_hfx .OR. mp2_present .OR. &
+                xc_section_uses_skala_model(xc_section) .OR. xc_section_uses_gauxc(xc_section) .OR. &
+                ANY(my_cell%perd /= 1)) THEN
+               CALL cp_abort(__LOCATION__, "SAMPLE_IN_SCF requires a periodic single-point calculation "// &
+                             "with semilocal XC and SCF diagonalization.")
+            END IF
+            IF (.NOT. kpoints%full_grid .AND. kpoints%kp_scheme /= "NONE" .AND. kpoints%kp_scheme /= "GAMMA") THEN
+               CPABORT("SAMPLE_IN_SCF requires Gamma or FULL_GRID.")
+            END IF
+            CALL kpoint_add_band_samples(kpoints, bands_section, my_cell, band_samples)
+            IF (band_samples > 0) THEN
+               CALL cp_warn(__LOCATION__, "Band sampling adds zero-weight k points to the SCF and restart mesh.")
+            END IF
+         END IF
+      END IF
+
       CALL qs_init_subsys(qs_env, para_env, subsys, my_cell, my_cell_ref, use_ref_cell, &
                           subsys_section, silent=silent, multip=multip, charge=charge)
 
       CALL get_qs_env(qs_env, dft_control=dft_control)
       final_kpoint_reinit = .FALSE.
       IF (kpoints%symmetry .AND. .NOT. kpoints%full_grid .AND. .NOT. kpoints%inversion_symmetry_only) THEN
-         ! Select the common group of the initialized PW grids before allocating k-point orbitals.
-         CALL qs_env_symmetry_grids(qs_env, kpoints%integration_grids, kpoints%angular_rotations)
+         ! PW grids are available only after qs_init_subsys. Select their common spatial group
+         ! before allocating per-k-point matrices, orbitals and distributions.
+         CALL qs_env_symmetry_grids(qs_env, kpoints%integration_grids, kpoints%angular_rotations, &
+                                    kpoints%cartesian_half_turns)
          final_kpoint_reinit = ALLOCATED(kpoints%integration_grids)
       END IF
       IF (owned_kpoints) THEN
@@ -636,13 +671,14 @@ CONTAINS
                                                           do_wfc_low_scaling, do_wfc_low_scaling_kpoints, &
                                                           do_xtb_tblite, do_dftb_scc_high_l, slab_hfx, &
                                                           restricted=dftb_kpoint_sym_restricted)
-         final_kpoint_reinit = final_kpoint_reinit .OR. dftb_kpoint_sym_restricted .OR. kpoint_verbose
+         final_kpoint_reinit = final_kpoint_reinit .OR. dftb_kpoint_sym_restricted .OR. defer_kpoint_output
       END IF
       IF (final_kpoint_reinit) THEN
          CALL kpoint_reset_initialization(kpoints)
          IF (owned_kpoints) CALL set_kpoint_info(kpoints, verbose=kpoint_verbose)
          CALL kpoint_initialize(kpoints, particle_set, my_cell)
       END IF
+      CALL qs_env_validate_xc_symmetry(qs_env, kpoints)
       IF (owned_kpoints) THEN
          dft_section => section_vals_get_subs_vals(qs_env%input, "DFT")
          CALL write_kpoint_info(kpoints, dft_section=dft_section)
@@ -924,7 +960,7 @@ CONTAINS
 
       CALL get_kpoint_info(kpoints, symmetry=kpoint_symmetry, full_grid=full_grid, &
                            inversion_symmetry_only=inversion_symmetry_only)
-      IF (.NOT. (kpoint_symmetry .AND. .NOT. full_grid .AND. .NOT. inversion_symmetry_only)) RETURN
+      IF (.NOT. (kpoint_symmetry .AND. .NOT. full_grid)) RETURN
 
       reason = unsupported_atomic_kpoint_symmetry_reason(method_id, do_gw, &
                                                          do_tddfpt, do_active_space, do_linear_response, &
@@ -936,6 +972,8 @@ CONTAINS
       IF (slab_hfx) reason = "2D four-center HFX"
       IF (LEN_TRIM(reason) == 0) RETURN
 
+      kpoints%restrict_atomic_symmetry = .TRUE.
+      IF (inversion_symmetry_only) RETURN
       CALL cp_warn(__LOCATION__, &
                    "Atomic k-point symmetry is currently not implemented for "//TRIM(reason)// &
                    "; restricting to inversion/time-reversal symmetry.")
@@ -1133,7 +1171,8 @@ CONTAINS
       INTEGER, DIMENSION(:), POINTER                     :: mo_index_range
       LOGICAL :: all_potential_present, be_silent, cneo_potential_present, do_kpoints, do_ri_hfx, &
          do_ri_mp2, do_ri_rpa, do_ri_sos_mp2, do_rpa_ri_exx, do_wfc_im_time, e1terms, &
-         has_unit_metric, lribas, mp2_present, orb_gradient, paw_atom
+         has_angular_reference, has_unit_metric, lribas, mp2_present, orb_gradient, paw_atom
+      REAL(dp), POINTER                                  :: angular_reference(:)
       REAL(KIND=dp)                                      :: alpha, ccore, ewald_rcut, fxx, maxocc, &
                                                             rc, rcut, total_zeff_corr, &
                                                             verlet_skin, zeff_correction
@@ -1226,6 +1265,19 @@ CONTAINS
 
       ! Read the input section with the Quickstep control parameters
       CALL read_qs_section(dft_control%qs_control, qs_section, cell)
+      dft_control%qs_control%upf_angular_reference_cell = cell%hmat
+      IF (ASSOCIATED(cell_ref)) dft_control%qs_control%upf_angular_reference_cell = cell_ref%hmat
+      CALL section_vals_val_get(qs_section, "UPF_ANGULAR_REFERENCE_CELL", explicit=has_angular_reference)
+      IF (has_angular_reference) THEN
+         CALL section_vals_val_get(qs_section, "UPF_ANGULAR_REFERENCE_CELL", r_vals=angular_reference)
+         ASSOCIATE (reference => dft_control%qs_control%upf_angular_reference_cell)
+            reference = RESHAPE(angular_reference, [3, 3])
+            IF (.NOT. ALL(ieee_is_finite(reference))) CPABORT("Invalid UPF angular reference lattice")
+            IF (det_3x3(reference) <= 0.0_dp) THEN
+               CPABORT("The UPF angular reference lattice must have positive volume")
+            END IF
+         END ASSOCIATE
+      END IF
 
       CALL check_gapw_low_spin_roks(dft_control, dft_section, subsys_section)
 

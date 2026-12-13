@@ -68,7 +68,7 @@ MODULE qs_integrate_potential_single
                                               qs_environment_type
    USE qs_force_types,                  ONLY: qs_force_type
    USE qs_ionic_charge,                 ONLY: ionic_charge_geometry,&
-                                              uses_augmented_gpw
+                                              use_fourier_ionic_charge
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               get_qs_kind_set,&
                                               qs_kind_type
@@ -298,12 +298,19 @@ CONTAINS
 !> \param debug_forces ...
 !> \param debug_stress ...
 !> \param iotag ...
+!> \param kind_mask Optional selection matching the collocated core field.
+!> \param force_response Optional local atomic energy gradients, leaving native forces unchanged.
+!> \param virial_response Optional local source virial, leaving native virials unchanged.
 ! **************************************************************************************************
-   SUBROUTINE integrate_rho_nlcc(rho_rspace, qs_env, debug_forces, debug_stress, iotag)
+   SUBROUTINE integrate_rho_nlcc(rho_rspace, qs_env, debug_forces, debug_stress, iotag, kind_mask, &
+                                 force_response, virial_response)
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: rho_rspace
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN), OPTIONAL                      :: debug_forces, debug_stress
       CHARACTER(LEN=*), OPTIONAL                         :: iotag
+      LOGICAL, INTENT(IN), OPTIONAL                      :: kind_mask(:)
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: force_response(:, :), &
+                                                            virial_response(3, 3)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'integrate_rho_nlcc'
 
@@ -313,8 +320,10 @@ CONTAINS
                                                             ni, npme
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: nct_nlcc
       INTEGER, DIMENSION(:), POINTER                     :: atom_list, cores
-      LOGICAL                                            :: debfor, debstr, use_virial
-      REAL(KIND=dp)                                      :: alpha, eps_rho_rspace, fconv, radius
+      LOGICAL                                            :: debfor, debstr, isolated, use_virial, &
+                                                            valid
+      REAL(KIND=dp)                                      :: alpha, cutoff, eps_rho_rspace, fconv, &
+                                                            radius
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: alpha_nlcc
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: cval_nlcc
       REAL(KIND=dp), DIMENSION(3)                        :: fodeb, force_a, force_b, ra
@@ -359,11 +368,26 @@ CONTAINS
                       force=force, virial=virial)
 
       use_virial = virial%pv_availability .AND. (.NOT. virial%pv_numer)
+      isolated = PRESENT(force_response) .OR. PRESENT(virial_response)
+      IF (PRESENT(force_response)) THEN
+         valid = ALL(SHAPE(force_response) == [3, SIZE(particle_set)])
+         CPASSERT(valid)
+         force_response = 0.0_dp
+      END IF
+      IF (PRESENT(virial_response)) THEN
+         virial_response = 0.0_dp
+         use_virial = .TRUE.
+      END IF
+      cutoff = 1.0_dp
+      ! Isolated responses use the radius of the actual calculate_rho_nlcc source.
+      IF (isolated) cutoff = 0.0_dp
       !debug
       debfor = .FALSE.
       IF (PRESENT(debug_forces)) debfor = debug_forces
       debstr = .FALSE.
       IF (PRESENT(debug_stress)) debstr = debug_stress
+      valid = .NOT. isolated .OR. (.NOT. debfor .AND. .NOT. debstr)
+      CPASSERT(valid)
       debstr = debstr .AND. use_virial
       IF (debstr) THEN
          fconv = 1.0E-9_dp*pascal/cell%deth
@@ -380,9 +404,13 @@ CONTAINS
       IF (debstr) stdeb = virial%pv_nlcc
 
       eps_rho_rspace = dft_control%qs_control%eps_rho_rspace
-
+      IF (PRESENT(kind_mask)) THEN
+         CPASSERT(SIZE(kind_mask) == SIZE(atomic_kind_set))
+      END IF
       DO ikind = 1, SIZE(atomic_kind_set)
-
+         IF (PRESENT(kind_mask)) THEN
+            IF (.NOT. kind_mask(ikind)) CYCLE
+         END IF
          CALL get_atomic_kind(atomic_kind_set(ikind), natom=natom, atom_list=atom_list)
          CALL get_nlcc_gaussians(qs_kind_set(ikind), alpha_nlcc, nct_nlcc, cval_nlcc)
          nexp_nlcc = SIZE(alpha_nlcc)
@@ -488,7 +516,7 @@ CONTAINS
                                                  ra=ra, rb=ra, rp=ra, &
                                                  zetp=1/(2*alpha**2), eps=eps_rho_rspace, &
                                                  pab=pab, o1=0, o2=0, &  ! without map_consistent
-                                                 prefactor=1.0_dp, cutoff=1.0_dp)
+                                                 prefactor=1.0_dp, cutoff=cutoff)
 
                CALL integrate_pgf_product(ni, 1/(2*alpha**2), 0, &
                                           0, 0.0_dp, 0, ra, [0.0_dp, 0.0_dp, 0.0_dp], &
@@ -498,10 +526,15 @@ CONTAINS
                                           force_b=force_b, use_virial=use_virial, my_virial_a=my_virial_a, &
                                           my_virial_b=my_virial_b, use_subpatch=.TRUE., subpatch_pattern=0)
 
-               force(ikind)%gth_nlcc(:, iatom) = &
-                  force(ikind)%gth_nlcc(:, iatom) + force_a(:)*rho_rspace%pw_grid%dvol
-
-               IF (use_virial) THEN
+               IF (PRESENT(force_response)) THEN
+                  force_response(:, atom_a) = force_response(:, atom_a) + force_a*rho_rspace%pw_grid%dvol
+               ELSE IF (.NOT. isolated) THEN
+                  force(ikind)%gth_nlcc(:, iatom) = &
+                     force(ikind)%gth_nlcc(:, iatom) + force_a(:)*rho_rspace%pw_grid%dvol
+               END IF
+               IF (PRESENT(virial_response)) THEN
+                  virial_response = virial_response + my_virial_a*rho_rspace%pw_grid%dvol
+               ELSE IF (use_virial .AND. .NOT. isolated) THEN
                   virial%pv_nlcc = virial%pv_nlcc + my_virial_a*rho_rspace%pw_grid%dvol
                   virial%pv_virial = virial%pv_virial + my_virial_a*rho_rspace%pw_grid%dvol
                END IF
@@ -537,21 +570,29 @@ CONTAINS
 !> \param v_rspace ...
 !> \param qs_env ...
 !> \param atecc ...
-!> \param calpha optional Gaussian exponents per kind replacing the core charge exponents
-!> \param ccore optional Gaussian coefficients per kind replacing the core charge coefficients
+!> \param force_response Optional local atomic energy gradients instead of native force accumulation.
+!> \param virial_response Optional local grid virial instead of native virial accumulation.
+!> \param only_nopaw Optional kind selection. False includes every native Gaussian ionic charge.
+!> \param calpha Optional Gaussian exponents per kind replacing the core charge exponents.
+!> \param ccore Optional Gaussian coefficients per kind replacing the core charge coefficients.
 ! **************************************************************************************************
-   SUBROUTINE integrate_v_core_rspace(v_rspace, qs_env, atecc, calpha, ccore)
+   SUBROUTINE integrate_v_core_rspace(v_rspace, qs_env, atecc, force_response, virial_response, only_nopaw, calpha, ccore)
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: v_rspace
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      REAL(KIND=dp), DIMENSION(:), OPTIONAL              :: atecc, calpha, ccore
+      REAL(KIND=dp), DIMENSION(:), OPTIONAL              :: atecc
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: force_response(:, :), &
+                                                            virial_response(3, 3)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: only_nopaw
+      REAL(KIND=dp), DIMENSION(:), OPTIONAL              :: calpha, ccore
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'integrate_v_core_rspace'
 
       INTEGER                                            :: atom_a, handle, iatom, ikind, j, natom, &
                                                             natom_of_kind, npme
       INTEGER, DIMENSION(:), POINTER                     :: atom_list, cores
-      LOGICAL                                            :: paw_atom, skip_fcore, use_virial
-      REAL(KIND=dp)                                      :: alpha_core_charge, ccore_charge, &
+      LOGICAL                                            :: isolated, my_only_nopaw, paw_atom, &
+                                                            skip_fcore, use_virial
+      REAL(KIND=dp)                                      :: alpha_core_charge, ccore_charge, cutoff, &
                                                             eps_rho_rspace, radius
       REAL(KIND=dp), DIMENSION(3)                        :: force_a, force_b, ra
       REAL(KIND=dp), DIMENSION(3, 3)                     :: my_virial_a, my_virial_b
@@ -574,18 +615,27 @@ CONTAINS
       END IF
 
       CALL get_qs_env(qs_env=qs_env, dft_control=dft_control, qs_kind_set=qs_kind_set)
-      IF (.NOT. PRESENT(calpha) .AND. uses_augmented_gpw(dft_control%qs_control, qs_kind_set)) THEN
-         CALL integrate_core_fourier(v_rspace, qs_env, atecc)
+      IF (.NOT. PRESENT(calpha) .AND. use_fourier_ionic_charge(dft_control%qs_control, qs_kind_set)) THEN
+         CALL integrate_core_fourier(v_rspace, qs_env, atecc, force_response, virial_response)
          CALL timestop(handle)
          RETURN
       END IF
 
-      !If gapw, check for gpw kinds. This filtering applies to the core charges only;
-      !user defined Gaussians (calpha/ccore) are always integrated
+      isolated = PRESENT(force_response) .OR. PRESENT(virial_response)
+      cutoff = 1.0_dp
+      ! Isolated responses differentiate the actual calculate_rho_core collocation radius.
+      IF (isolated) cutoff = 0.0_dp
+      my_only_nopaw = .TRUE.
+      IF (PRESENT(only_nopaw)) my_only_nopaw = only_nopaw
+      IF (PRESENT(force_response)) force_response = 0.0_dp
+      IF (PRESENT(virial_response)) virial_response = 0.0_dp
+
+      !If gapw, check for gpw kinds
       skip_fcore = .FALSE.
       IF (dft_control%qs_control%gapw .AND. (.NOT. PRESENT(calpha))) THEN
          IF (.NOT. dft_control%qs_control%gapw_control%nopaw_as_gpw) skip_fcore = .TRUE.
       END IF
+      IF (.NOT. my_only_nopaw) skip_fcore = .FALSE.
 
       IF (.NOT. skip_fcore) THEN
          NULLIFY (pw_env)
@@ -611,11 +661,15 @@ CONTAINS
 
          ! atomic energy contributions
          natom = SIZE(particle_set)
-         IF (ASSOCIATED(atprop)) THEN
+         IF (PRESENT(force_response)) THEN
+            CPASSERT(ALL(SHAPE(force_response) == [3, natom]))
+         END IF
+         IF (ASSOCIATED(atprop) .AND. .NOT. isolated .AND. (.NOT. PRESENT(calpha))) THEN
             CALL atprop_array_init(atprop%ateb, natom)
          END IF
 
          use_virial = virial%pv_availability .AND. (.NOT. virial%pv_numer)
+         IF (PRESENT(virial_response)) use_virial = .TRUE.
 
          eps_rho_rspace = dft_control%qs_control%eps_rho_rspace
 
@@ -624,7 +678,7 @@ CONTAINS
             CALL get_atomic_kind(atomic_kind_set(ikind), natom=natom_of_kind, atom_list=atom_list)
             CALL get_qs_kind(qs_kind_set(ikind), paw_atom=paw_atom)
 
-            IF (dft_control%qs_control%gapw .AND. paw_atom .AND. (.NOT. PRESENT(calpha))) CYCLE
+            IF (my_only_nopaw .AND. dft_control%qs_control%gapw .AND. paw_atom .AND. (.NOT. PRESENT(calpha))) CYCLE
 
             IF (PRESENT(calpha)) THEN
                ! User defined Gaussians (e.g. the SCCS core fill) instead of the core charges
@@ -674,7 +728,7 @@ CONTAINS
                                                  ra=ra, rb=ra, rp=ra, &
                                                  zetp=alpha_core_charge, eps=eps_rho_rspace, &
                                                  pab=pab, o1=0, o2=0, &  ! without map_consistent
-                                                 prefactor=1.0_dp, cutoff=1.0_dp)
+                                                 prefactor=1.0_dp, cutoff=cutoff)
 
                CALL integrate_pgf_product(0, alpha_core_charge, 0, &
                                           0, 0.0_dp, 0, ra, [0.0_dp, 0.0_dp, 0.0_dp], &
@@ -684,14 +738,18 @@ CONTAINS
                                           force_b=force_b, use_virial=use_virial, my_virial_a=my_virial_a, &
                                           my_virial_b=my_virial_b, use_subpatch=.TRUE., subpatch_pattern=0)
 
-               IF (ASSOCIATED(force)) THEN
+               IF (PRESENT(force_response)) THEN
+                  force_response(:, atom_a) = force_response(:, atom_a) + force_a
+               ELSE IF (ASSOCIATED(force) .AND. .NOT. isolated) THEN
                   force(ikind)%rho_core(:, iatom) = force(ikind)%rho_core(:, iatom) + force_a(:)
                END IF
-               IF (use_virial) THEN
+               IF (PRESENT(virial_response)) THEN
+                  virial_response = virial_response + my_virial_a
+               ELSE IF (use_virial .AND. .NOT. isolated) THEN
                   virial%pv_ehartree = virial%pv_ehartree + my_virial_a
                   virial%pv_virial = virial%pv_virial + my_virial_a
                END IF
-               IF (ASSOCIATED(atprop) .AND. (.NOT. PRESENT(calpha))) THEN
+               IF (ASSOCIATED(atprop) .AND. .NOT. isolated .AND. (.NOT. PRESENT(calpha))) THEN
                   atprop%ateb(atom_a) = atprop%ateb(atom_a) + 0.5_dp*hab(1, 1)*pab(1, 1)
                END IF
                IF (PRESENT(atecc)) THEN
@@ -711,18 +769,23 @@ CONTAINS
    END SUBROUTINE integrate_v_core_rspace
 
 ! **************************************************************************************************
-!> \brief Apply the transpose of the Fourier projection to the ionic energies, forces and virial.
-!> \param v_rspace Volume-weighted potential.
-!> \param qs_env Quickstep environment.
-!> \param atecc Optional per-atom energies.
+!> \brief Apply the transpose of the Fourier ionic source to the native potential.
+!> \param v_rspace Real potential already multiplied by the grid volume element.
+!> \param qs_env Current Quickstep geometry and force owners.
+!> \param atecc Optional atomic energy contributions.
+!> \param force_response Optional local atomic energy gradients.
+!> \param virial_response Optional local source virial.
 ! **************************************************************************************************
-   SUBROUTINE integrate_core_fourier(v_rspace, qs_env, atecc)
+   SUBROUTINE integrate_core_fourier(v_rspace, qs_env, atecc, force_response, virial_response)
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: v_rspace
       TYPE(qs_environment_type), POINTER                 :: qs_env
       REAL(dp), INTENT(INOUT), OPTIONAL                  :: atecc(:)
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: force_response(:, :), &
+                                                            virial_response(3, 3)
 
       INTEGER                                            :: atom, iatom, ikind, natom
       INTEGER, ALLOCATABLE                               :: atom_of_kind(:), kind_of(:)
+      LOGICAL                                            :: isolated
       REAL(dp)                                           :: source_virial(3, 3)
       REAL(dp), ALLOCATABLE                              :: energies(:), gradients(:, :)
       TYPE(atomic_kind_type), POINTER                    :: atomic_kinds(:)
@@ -737,7 +800,13 @@ CONTAINS
       CALL get_qs_env(qs_env, atomic_kind_set=atomic_kinds, qs_kind_set=kinds, particle_set=atoms, &
                       para_env=para_env, force=force, virial=virial, atprop=atprop)
       natom = SIZE(atoms)
-      IF (ASSOCIATED(atprop)) CALL atprop_array_init(atprop%ateb, natom)
+      IF (PRESENT(force_response)) THEN
+         CPASSERT(ALL(SHAPE(force_response) == [3, natom]))
+         force_response = 0.0_dp
+      END IF
+      IF (PRESENT(virial_response)) virial_response = 0.0_dp
+      isolated = PRESENT(force_response) .OR. PRESENT(virial_response)
+      IF (ASSOCIATED(atprop) .AND. .NOT. isolated) CALL atprop_array_init(atprop%ateb, natom)
       IF (v_rspace%pw_grid%para%mode == PW_MODE_LOCAL .AND. .NOT. para_env%is_source()) RETURN
 
       CALL potential%create(v_rspace%pw_grid)
@@ -747,7 +816,10 @@ CONTAINS
       CALL ionic_charge_geometry(atoms, kinds, potential, gradients, source_virial, energies)
       CALL potential%release()
       gradients = -gradients
+      IF (PRESENT(force_response)) force_response = gradients
+      IF (PRESENT(virial_response)) virial_response = source_virial
       IF (PRESENT(atecc)) atecc(:natom) = atecc(:natom) + 0.5_dp*energies
+      IF (isolated) RETURN
 
       IF (ASSOCIATED(atprop)) atprop%ateb(:) = atprop%ateb + 0.5_dp*energies
       IF (ASSOCIATED(force)) THEN

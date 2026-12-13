@@ -116,6 +116,7 @@ MODULE qs_scf_post_gpw
    USE nlo,                             ONLY: run_nlo
    USE orbital_pointers,                ONLY: indso
    USE particle_list_types,             ONLY: particle_list_type
+   USE particle_methods,                ONLY: get_particle_set
    USE particle_types,                  ONLY: particle_type
    USE physcon,                         ONLY: a_bohr,&
                                               angstrom,&
@@ -165,7 +166,9 @@ MODULE qs_scf_post_gpw
    USE qs_grid_atom,                    ONLY: grid_atom_type
    USE qs_integral_utils,               ONLY: basis_set_list_setup
    USE qs_kind_types,                   ONLY: get_qs_kind,&
+                                              get_qs_kind_set,&
                                               qs_kind_type
+   USE qs_kpoint_density_state,         ONLY: kpoint_density_state_active
    USE qs_ks_methods,                   ONLY: calc_rho_tot_gspace,&
                                               qs_ks_update_qs_env
    USE qs_ks_types,                     ONLY: qs_ks_did_change
@@ -223,7 +226,9 @@ MODULE qs_scf_post_gpw
    USE qs_spectral_localizer,           ONLY: qs_scf_post_localizer
    USE qs_subsys_types,                 ONLY: qs_subsys_get,&
                                               qs_subsys_type
-   USE qs_upf_inverse_coulomb,          ONLY: qs_upf_inverse_coulomb_density
+   USE qs_upf_inverse_coulomb,          ONLY: qs_upf_inverse_coulomb_density,&
+                                              qs_upf_inverse_electronic_density
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_mulliken
    USE qs_wannier90,                    ONLY: wannier90_interface
    USE s_square_methods,                ONLY: compute_s_square,&
                                               compute_s_square_kp
@@ -1313,7 +1318,7 @@ CONTAINS
       NULLIFY (ks_rmpv, matrix_s, scf_control, dft_control, admm_env, para_env, blacs_env, mos)
       CALL get_qs_env(qs_env, &
                       matrix_ks=ks_rmpv, &
-                      matrix_s=matrix_s, &
+                      matrix_metric=matrix_s, &
                       scf_control=scf_control, &
                       dft_control=dft_control, &
                       admm_env=admm_env, &
@@ -2335,7 +2340,7 @@ CONTAINS
                                                             nlumo_required, nlumos, output_unit
       LOGICAL                                            :: defer_molden, do_curve, do_dos, &
                                                             do_kpoints, do_pdos, do_projected_dos, &
-                                                            explicit, scf_virtuals
+                                                            explicit, original_upf, scf_virtuals
       REAL(KIND=dp)                                      :: s_square, s_square_ideal, &
                                                             total_abs_spin_dens, total_spin_dens
       REAL(KIND=dp), DIMENSION(:), POINTER               :: mo_eigenvalues
@@ -2355,6 +2360,7 @@ CONTAINS
       TYPE(molecule_type), POINTER                       :: molecule_set(:)
       TYPE(particle_list_type), POINTER                  :: particles
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
+      TYPE(pw_c1d_gs_type), ALLOCATABLE                  :: physical_density_g(:)
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_pool_p_type), DIMENSION(:), POINTER        :: pw_pools
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
@@ -2598,19 +2604,30 @@ CONTAINS
       IF (dft_control%nspins == 2) THEN
          total_spin_dens = 0.0_dp
          total_abs_spin_dens = 0.0_dp
-         IF (dft_control%qs_control%gapw) THEN
-            CALL get_qs_env(qs_env, qs_charges=qs_charges)
-            total_spin_dens = qs_charges%total_rho_hard_spin - &
-                              qs_charges%total_rho_soft_spin
-            total_abs_spin_dens = qs_charges%total_rho_hard_abs_spin - &
-                                  qs_charges%total_rho_soft_abs_spin
-         END IF
-         CALL get_qs_env(qs_env, mos=mos)
-         CALL get_qs_env(qs_env=qs_env, pw_env=pw_env)
+         CALL get_qs_env(qs_env, mos=mos, pw_env=pw_env)
          CALL pw_env_get(pw_env, auxbas_pw_pool=auxbas_pw_pool, &
                          pw_pools=pw_pools)
          CALL auxbas_pw_pool%create_pw(wf_r)
-         CALL pw_axpy(wf_r, rho_r(1), rho_r(2), alpha=-1._dp)
+         CALL qs_upf_inverse_electronic_density(qs_env, physical_density_g, original_upf)
+         IF (original_upf) THEN
+            ! Subtract the reconstructed spin fields before taking the absolute value.
+            CALL pw_axpy(physical_density_g(2), physical_density_g(1), alpha=-1.0_dp)
+            CALL pw_transfer(physical_density_g(1), wf_r)
+            DO ispin = 1, SIZE(physical_density_g)
+               CALL physical_density_g(ispin)%release()
+            END DO
+            DEALLOCATE (physical_density_g)
+         ELSE
+            IF (dft_control%qs_control%gapw) THEN
+               CALL get_qs_env(qs_env, qs_charges=qs_charges)
+               total_spin_dens = qs_charges%total_rho_hard_spin - &
+                                 qs_charges%total_rho_soft_spin
+               total_abs_spin_dens = qs_charges%total_rho_hard_abs_spin - &
+                                     qs_charges%total_rho_soft_abs_spin
+            END IF
+            CALL pw_copy(rho_r(1), wf_r)
+            CALL pw_axpy(rho_r(2), wf_r, alpha=-1.0_dp)
+         END IF
          total_spin_dens = total_spin_dens + pw_integrate_function(wf_r)
          IF (output_unit > 0) WRITE (UNIT=output_unit, FMT='(/,(T3,A,T61,F20.10))') &
             "Integrated spin density: ", total_spin_dens
@@ -2621,10 +2638,11 @@ CONTAINS
          !
          ! S**2 estimation
          IF (do_kpoints) THEN
-            CALL get_qs_env(qs_env=qs_env, matrix_s_kp=matrix_s_kp, kpoints=kpoints)
+            ! Use the physical USPP/PAW charge metric for the spin overlaps.
+            CALL get_qs_env(qs_env=qs_env, matrix_metric_kp=matrix_s_kp, kpoints=kpoints)
             CALL compute_s_square_kp(mos, kpoints, matrix_s_kp, s_square, s_square_ideal)
          ELSE
-            CALL get_qs_env(qs_env=qs_env, matrix_s=matrix_s)
+            CALL get_qs_env(qs_env=qs_env, matrix_metric=matrix_s)
             CALL compute_s_square(mos, matrix_s, s_square, s_square_ideal)
          END IF
          IF (dft_control%relax_multiplicity > 0.0_dp) THEN
@@ -2663,10 +2681,10 @@ CONTAINS
       REAL(KIND=dp)                                      :: norm_factor, q_max, rho_hard, rho_soft, &
                                                             rho_total, rho_total_rspace, udvol, &
                                                             volume
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: zcharge
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: total_zcharge, zcharge
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: bfun
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: aedens, ccdens, ppdens
-      REAL(KIND=dp), DIMENSION(3)                        :: checksum_hr, dr
+      REAL(KIND=dp), DIMENSION(3)                        :: checksum_hr
       REAL(KIND=dp), DIMENSION(:), POINTER               :: my_Q0
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(atomic_kind_type), POINTER                    :: atomic_kind
@@ -2689,6 +2707,7 @@ CONTAINS
       TYPE(pw_pool_p_type), DIMENSION(:), POINTER        :: pw_pools
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
       TYPE(pw_r3d_rs_type)                               :: aux_r, rho_elec_rspace, wf_r
+      TYPE(pw_r3d_rs_type), ALLOCATABLE                  :: physical_density(:)
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
       TYPE(pw_r3d_rs_type), POINTER                      :: mb_rho, v_hartree_rspace, vee
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
@@ -2930,9 +2949,42 @@ CONTAINS
                                               e_density_section%absolute_section_key)
 
          END IF
-         IF (dft_control%qs_control%gapw .AND. print_density == "TOTAL_DENSITY") THEN
-            ! total density in g-space not implemented for k-points
-            CPASSERT(.NOT. do_kpoints)
+         IF (print_density == "TOTAL_DENSITY" .AND. .NOT. xrd_interface) THEN
+            BLOCK
+               INTEGER :: z
+               LOGICAL :: original_upf
+               TYPE(pw_c1d_gs_type), ALLOCATABLE :: density_g(:)
+
+               CALL qs_upf_inverse_electronic_density(qs_env, density_g, original_upf)
+               IF (original_upf) THEN
+                  IF (.NOT. ALLOCATED(total_zcharge)) ALLOCATE (total_zcharge, MOLD=zcharge)
+                  total_zcharge(:) = zcharge
+                  ! Only PAW supplies frozen-core electrons in this export.
+                  DO ikind = 1, nkind
+                     qs_kind => qs_kind_set(ikind)
+                     IF (qs_kind%ghost) CYCLE
+                     IF (.NOT. ASSOCIATED(qs_kind%sgp_potential)) CYCLE
+                     IF (.NOT. ALLOCATED(qs_kind%sgp_potential%upf_data)) CYCLE
+                     IF (.NOT. qs_kind%sgp_potential%upf_data%is_paw) CYCLE
+                     CALL get_atomic_kind(atomic_kind_set(ikind), z=z)
+                     total_zcharge(atomic_kind_set(ikind)%atom_list) = REAL(z, dp)
+                  END DO
+                  ALLOCATE (physical_density(SIZE(density_g)))
+                  DO ispin = 1, SIZE(density_g)
+                     CALL physical_density(ispin)%create(density_g(ispin)%pw_grid)
+                     CALL pw_transfer(density_g(ispin), physical_density(ispin))
+                     CALL density_g(ispin)%release()
+                  END DO
+               END IF
+            END BLOCK
+         ELSE IF (dft_control%qs_control%gapw .AND. print_density == "TOTAL_HARD_APPROX") THEN
+            CALL get_qs_env(qs_env, rho0_mpole=rho0_mpole)
+            CALL qs_upf_inverse_coulomb_density(qs_env, physical_density, monopole_exponent=rho0_mpole%zet0_h)
+         END IF
+         IF (print_density == "TOTAL_DENSITY" .AND. &
+             (dft_control%qs_control%gapw .OR. ALLOCATED(physical_density))) THEN
+            IF (.NOT. ALLOCATED(total_zcharge)) ALLOCATE (total_zcharge, SOURCE=zcharge)
+            ! Native GAPW atom coefficients already contain the Bloch density image sum.
             ! Print total electronic density
             CALL get_qs_env(qs_env=qs_env, &
                             pw_env=pw_env)
@@ -2944,23 +2996,31 @@ CONTAINS
             CALL auxbas_pw_pool%create_pw(pw=rho_elec_gspace)
             CALL pw_zero(rho_elec_gspace)
             CALL get_pw_grid_info(pw_grid=rho_elec_gspace%pw_grid, &
-                                  dr=dr, &
                                   vol=volume)
-            q_max = SQRT(SUM((pi/dr(:))**2))
-            CALL calculate_rhotot_elec_gspace(qs_env=qs_env, &
-                                              auxbas_pw_pool=auxbas_pw_pool, &
-                                              rhotot_elec_gspace=rho_elec_gspace, &
-                                              q_max=q_max, &
-                                              rho_hard=rho_hard, &
-                                              rho_soft=rho_soft)
-            rho_total = rho_hard + rho_soft
-            CALL get_pw_grid_info(pw_grid=rho_elec_gspace%pw_grid, &
-                                  vol=volume)
-            ! rhotot pw coefficients are by default scaled by grid volume
-            ! need to undo this to get proper charge from printed cube
-            CALL pw_scale(rho_elec_gspace, 1.0_dp/volume)
+            ! Include every reciprocal vector, also for a sheared cell.
+            q_max = SQRT(MAX(0.0_dp, MAXVAL(rho_elec_gspace%pw_grid%gsq)))
+            CALL rho_elec_gspace%pw_grid%para%group%max(q_max)
+            q_max = NEAREST(q_max, 1.0_dp)
+            IF (ALLOCATED(physical_density)) THEN
+               CALL combine_density_spins(rho_r, physical_density, rho_elec_rspace, rho_soft, rho_hard)
+               rho_total = rho_soft + rho_hard
+            ELSE
+               CALL calculate_rhotot_elec_gspace(qs_env=qs_env, &
+                                                 auxbas_pw_pool=auxbas_pw_pool, &
+                                                 rhotot_elec_gspace=rho_elec_gspace, &
+                                                 q_max=q_max, &
+                                                 rho_hard=rho_hard, &
+                                                 rho_soft=rho_soft, &
+                                                 allow_nonorthorhombic=.TRUE.)
+               rho_total = rho_hard + rho_soft
+               CALL get_pw_grid_info(pw_grid=rho_elec_gspace%pw_grid, &
+                                     vol=volume)
+               ! rhotot pw coefficients are by default scaled by grid volume
+               ! need to undo this to get proper charge from printed cube
+               CALL pw_scale(rho_elec_gspace, 1.0_dp/volume)
 
-            CALL pw_transfer(rho_elec_gspace, rho_elec_rspace)
+               CALL pw_transfer(rho_elec_gspace, rho_elec_rspace)
+            END IF
             rho_total_rspace = pw_integrate_function(rho_elec_rspace, isign=-1)
             filename = "TOTAL_ELECTRON_DENSITY"
             mpi_io = .TRUE.
@@ -2994,7 +3054,7 @@ CONTAINS
                   "Total electronic charge (R-space):", rho_total_rspace
             END IF
             CALL e_density_section%write_pw(rho_elec_rspace, unit_nr, "TOTAL ELECTRON DENSITY", &
-                                            particles=particles, zeff=zcharge, &
+                                            particles=particles, zeff=total_zcharge, &
                               stride=section_get_ivals(dft_section, e_density_section%concat_to_relative("%STRIDE")), mpi_io=mpi_io)
             CALL e_density_section%print_key_finished_output(unit_nr, logger, input, &
                                                              e_density_section%absolute_section_key, mpi_io=mpi_io)
@@ -3002,20 +3062,27 @@ CONTAINS
             IF (dft_control%nspins > 1) THEN
                CALL pw_zero(rho_elec_gspace)
                CALL pw_zero(rho_elec_rspace)
-               CALL calculate_rhotot_elec_gspace(qs_env=qs_env, &
-                                                 auxbas_pw_pool=auxbas_pw_pool, &
-                                                 rhotot_elec_gspace=rho_elec_gspace, &
-                                                 q_max=q_max, &
-                                                 rho_hard=rho_hard, &
-                                                 rho_soft=rho_soft, &
-                                                 fsign=-1.0_dp)
-               rho_total = rho_hard + rho_soft
+               IF (ALLOCATED(physical_density)) THEN
+                  CALL combine_density_spins(rho_r, physical_density, rho_elec_rspace, rho_soft, rho_hard, &
+                                             spin_difference=.TRUE.)
+                  rho_total = rho_soft + rho_hard
+               ELSE
+                  CALL calculate_rhotot_elec_gspace(qs_env=qs_env, &
+                                                    auxbas_pw_pool=auxbas_pw_pool, &
+                                                    rhotot_elec_gspace=rho_elec_gspace, &
+                                                    q_max=q_max, &
+                                                    rho_hard=rho_hard, &
+                                                    rho_soft=rho_soft, &
+                                                    fsign=-1.0_dp, &
+                                                    allow_nonorthorhombic=.TRUE.)
+                  rho_total = rho_hard + rho_soft
 
-               ! rhotot pw coefficients are by default scaled by grid volume
-               ! need to undo this to get proper charge from printed cube
-               CALL pw_scale(rho_elec_gspace, 1.0_dp/volume)
+                  ! rhotot pw coefficients are by default scaled by grid volume
+                  ! need to undo this to get proper charge from printed cube
+                  CALL pw_scale(rho_elec_gspace, 1.0_dp/volume)
 
-               CALL pw_transfer(rho_elec_gspace, rho_elec_rspace)
+                  CALL pw_transfer(rho_elec_gspace, rho_elec_rspace)
+               END IF
                rho_total_rspace = pw_integrate_function(rho_elec_rspace, isign=-1)
                filename = "TOTAL_SPIN_DENSITY"
                mpi_io = .TRUE.
@@ -3049,7 +3116,7 @@ CONTAINS
                      "Total spin density (R-space)           :", rho_total_rspace
                END IF
                CALL e_density_section%write_pw(rho_elec_rspace, unit_nr, "TOTAL SPIN DENSITY", &
-                                               particles=particles, zeff=zcharge, &
+                                               particles=particles, zeff=total_zcharge, &
                               stride=section_get_ivals(dft_section, e_density_section%concat_to_relative("%STRIDE")), mpi_io=mpi_io)
                CALL e_density_section%print_key_finished_output(unit_nr, logger, input, &
                                                                 e_density_section%absolute_section_key, mpi_io=mpi_io)
@@ -3170,23 +3237,27 @@ CONTAINS
             ALLOCATE (my_Q0(natom))
             my_Q0 = 0.0_dp
 
-            ! (eta/pi)**3: normalization for 3d gaussian of form exp(-eta*r**2)
-            norm_factor = SQRT((rho0_mpole%zet0_h/pi)**3)
+            IF (ALLOCATED(physical_density)) THEN
+               CALL combine_density_spins(rho_r, physical_density, rho_elec_rspace, rho_soft, rho_hard)
+            ELSE
+               ! (eta/pi)**3: normalization for 3d gaussian of form exp(-eta*r**2)
+               norm_factor = SQRT((rho0_mpole%zet0_h/pi)**3)
 
-            ! store hard part of electronic density in array
-            DO iat = 1, natom
-               my_Q0(iat) = SUM(rho0_mpole%mp_rho(iat)%Q0(1:dft_control%nspins))*norm_factor
-            END DO
-            ! multiply coeff with gaussian and put on realspace grid
-            ! coeff is the gaussian prefactor, eta the gaussian exponent
-            CALL calculate_rho_resp_all(rho_elec_rspace, coeff=my_Q0, natom=natom, eta=rho0_mpole%zet0_h, qs_env=qs_env)
-            rho_hard = pw_integrate_function(rho_elec_rspace, isign=-1)
+               ! store hard part of electronic density in array
+               DO iat = 1, natom
+                  my_Q0(iat) = SUM(rho0_mpole%mp_rho(iat)%Q0(1:dft_control%nspins))*norm_factor
+               END DO
+               ! multiply coeff with gaussian and put on realspace grid
+               ! coeff is the gaussian prefactor, eta the gaussian exponent
+               CALL calculate_rho_resp_all(rho_elec_rspace, coeff=my_Q0, natom=natom, eta=rho0_mpole%zet0_h, qs_env=qs_env)
+               rho_hard = pw_integrate_function(rho_elec_rspace, isign=-1)
 
-            rho_soft = 0.0_dp
-            DO ispin = 1, dft_control%nspins
-               CALL pw_axpy(rho_r(ispin), rho_elec_rspace)
-               rho_soft = rho_soft + pw_integrate_function(rho_r(ispin), isign=-1)
-            END DO
+               rho_soft = 0.0_dp
+               DO ispin = 1, dft_control%nspins
+                  CALL pw_axpy(rho_r(ispin), rho_elec_rspace)
+                  rho_soft = rho_soft + pw_integrate_function(rho_r(ispin), isign=-1)
+               END DO
+            END IF
 
             rho_total_rspace = rho_soft + rho_hard
 
@@ -3227,17 +3298,22 @@ CONTAINS
 
             !------------
             IF (dft_control%nspins > 1) THEN
-            DO iat = 1, natom
-               my_Q0(iat) = (rho0_mpole%mp_rho(iat)%Q0(1) - rho0_mpole%mp_rho(iat)%Q0(2))*norm_factor
-            END DO
-            CALL pw_zero(rho_elec_rspace)
-            CALL calculate_rho_resp_all(rho_elec_rspace, coeff=my_Q0, natom=natom, eta=rho0_mpole%zet0_h, qs_env=qs_env)
-            rho_hard = pw_integrate_function(rho_elec_rspace, isign=-1)
+            IF (ALLOCATED(physical_density)) THEN
+               CALL combine_density_spins(rho_r, physical_density, rho_elec_rspace, rho_soft, rho_hard, &
+                                          spin_difference=.TRUE.)
+            ELSE
+               DO iat = 1, natom
+                  my_Q0(iat) = (rho0_mpole%mp_rho(iat)%Q0(1) - rho0_mpole%mp_rho(iat)%Q0(2))*norm_factor
+               END DO
+               CALL pw_zero(rho_elec_rspace)
+               CALL calculate_rho_resp_all(rho_elec_rspace, coeff=my_Q0, natom=natom, eta=rho0_mpole%zet0_h, qs_env=qs_env)
+               rho_hard = pw_integrate_function(rho_elec_rspace, isign=-1)
 
-            CALL pw_axpy(rho_r(1), rho_elec_rspace)
-            CALL pw_axpy(rho_r(2), rho_elec_rspace, alpha=-1.0_dp)
-            rho_soft = pw_integrate_function(rho_r(1), isign=-1) &
-                       - pw_integrate_function(rho_r(2), isign=-1)
+               CALL pw_axpy(rho_r(1), rho_elec_rspace)
+               CALL pw_axpy(rho_r(2), rho_elec_rspace, alpha=-1.0_dp)
+               rho_soft = pw_integrate_function(rho_r(1), isign=-1) &
+                          - pw_integrate_function(rho_r(2), isign=-1)
+            END IF
 
             rho_total_rspace = rho_soft + rho_hard
 
@@ -3279,6 +3355,12 @@ CONTAINS
             CALL auxbas_pw_pool%give_back_pw(rho_elec_rspace)
             DEALLOCATE (my_Q0)
          END IF ! print_density
+         IF (ALLOCATED(physical_density)) THEN
+            DO ispin = 1, SIZE(physical_density)
+               CALL physical_density(ispin)%release()
+            END DO
+            DEALLOCATE (physical_density)
+         END IF
       END IF ! print key
 
       IF (BTEST(cp_print_key_should_output(logger%iter_info, &
@@ -3692,6 +3774,41 @@ CONTAINS
    END SUBROUTINE write_mo_free_results
 
 ! **************************************************************************************************
+!> \brief Combine complete spin fields and report their signed soft and center charges.
+!> \param soft Native soft spin fields, without the center densities.
+!> \param complete Matching complete or Gaussian-monopole-approximated spin fields.
+!> \param density Overwritten sum or magnetization on the same output grid.
+!> \param soft_charge Signed electronic charge in the native soft contribution.
+!> \param center_charge Signed electronic charge of the included centers.
+!> \param spin_difference Subtract the beta field instead of adding it, default false.
+! **************************************************************************************************
+   SUBROUTINE combine_density_spins(soft, complete, density, soft_charge, center_charge, spin_difference)
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: soft(:), complete(:)
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density
+      REAL(dp), INTENT(OUT)                              :: soft_charge, center_charge
+      LOGICAL, INTENT(IN), OPTIONAL                      :: spin_difference
+
+      INTEGER                                            :: spin
+      REAL(dp)                                           :: sign
+
+      CPASSERT(SIZE(soft) == SIZE(complete))
+      CALL pw_zero(density)
+      soft_charge = 0.0_dp
+      DO spin = 1, SIZE(complete)
+         sign = 1.0_dp
+         IF (PRESENT(spin_difference)) THEN
+            IF (spin_difference) THEN
+               CPASSERT(SIZE(complete) == 2)
+               IF (spin == 2) sign = -1.0_dp
+            END IF
+         END IF
+         CALL pw_axpy(complete(spin), density, alpha=sign)
+         soft_charge = soft_charge + sign*pw_integrate_function(soft(spin), isign=-1)
+      END DO
+      center_charge = pw_integrate_function(density, isign=-1) - soft_charge
+   END SUBROUTINE combine_density_spins
+
+! **************************************************************************************************
 !> \brief Calculates Hirshfeld charges
 !> \param qs_env the qs_env where to calculate the charges
 !> \param input_section the input section for Hirshfeld charges
@@ -3702,11 +3819,13 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: input_section
       INTEGER, INTENT(IN)                                :: unit_nr
 
-      INTEGER                                            :: i, iat, ikind, natom, nkind, nspin, &
+      INTEGER                                            :: i, iat, ikind, nao, natom, nkind, nspin, &
                                                             radius_type, refc, shapef
+      INTEGER, ALLOCATABLE                               :: first_ao(:), last_ao(:)
       INTEGER, DIMENSION(:), POINTER                     :: atom_list
       LOGICAL                                            :: do_radius, do_sc, paw_atom
       REAL(KIND=dp)                                      :: zeff
+      REAL(KIND=dp), ALLOCATABLE                         :: populations(:, :)
       REAL(KIND=dp), DIMENSION(:), POINTER               :: radii
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: charges
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
@@ -3714,6 +3833,7 @@ CONTAINS
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_p, matrix_s
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(hirshfeld_type), POINTER                      :: hirshfeld_env
+      TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(mpole_rho_atom), DIMENSION(:), POINTER        :: mp_rho
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
@@ -3768,8 +3888,21 @@ CONTAINS
             END DO
          END DO
       CASE (ref_charge_mulliken)
-         CALL get_qs_env(qs_env, matrix_s_kp=matrix_s, para_env=para_env)
-         CALL mulliken_charges(matrix_p, matrix_s, para_env, charges)
+         CALL get_qs_env(qs_env, kpoints=kpoints, para_env=para_env)
+         IF (kpoint_density_state_active(kpoints)) THEN
+            CALL get_qs_env(qs_env, particle_set=particle_set)
+            CALL get_qs_kind_set(qs_kind_set, nsgf=nao)
+            ALLOCATE (populations(nao, nspin), first_ao(natom), last_ao(natom))
+            CALL get_particle_set(particle_set, qs_kind_set, first_sgf=first_ao, last_sgf=last_ao)
+            CALL qs_upf_inverse_scf_mulliken(qs_env%ks_env, populations)
+            DO iat = 1, natom
+               charges(iat, :) = SUM(populations(first_ao(iat):last_ao(iat), :), DIM=1)
+            END DO
+            CALL para_env%sum(charges)
+         ELSE
+            CALL get_qs_env(qs_env, matrix_metric_kp=matrix_s)
+            CALL mulliken_charges(matrix_p, matrix_s, para_env, charges)
+         END IF
          DO iat = 1, natom
             hirshfeld_env%charges(iat) = SUM(charges(iat, :))
          END DO
@@ -3800,12 +3933,13 @@ CONTAINS
             END IF
          END DO
       END IF
-      !
       IF (ALLOCATED(physical_density)) THEN
          DO i = 1, SIZE(physical_density)
             CALL physical_density(i)%release()
          END DO
+         DEALLOCATE (physical_density)
       END IF
+      !
       IF (unit_nr > 0) THEN
          CALL write_hirshfeld_charges(charges, hirshfeld_env, particle_set, &
                                       qs_kind_set, unit_nr)

@@ -69,6 +69,7 @@ MODULE hfx_ri
                                               hfx_ri_init,&
                                               hfx_ri_release,&
                                               hfx_ri_type
+   USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE input_constants,                 ONLY: hfx_ri_do_2c_cholesky,&
                                               hfx_ri_do_2c_diag,&
                                               hfx_ri_do_2c_iter
@@ -82,6 +83,8 @@ MODULE hfx_ri
    USE kinds,                           ONLY: default_string_length,&
                                               dp,&
                                               int_8
+   USE kpoint_types,                    ONLY: get_kpoint_info,&
+                                              kpoint_type
    USE machine,                         ONLY: m_walltime
    USE message_passing,                 ONLY: mp_cart_type,&
                                               mp_comm_type,&
@@ -95,7 +98,8 @@ MODULE hfx_ri
    USE qs_integral_utils,               ONLY: basis_set_list_setup
    USE qs_interactions,                 ONLY: init_interaction_radii_orb_basis
    USE qs_kind_types,                   ONLY: qs_kind_type
-   USE qs_ks_types,                     ONLY: qs_ks_env_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
    USE qs_mo_types,                     ONLY: get_mo_set,&
                                               mo_set_type
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type,&
@@ -103,8 +107,9 @@ MODULE hfx_ri
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
    USE qs_tensors,                      ONLY: &
-        build_2c_derivatives, build_2c_integrals, build_2c_neighbor_lists, build_3c_derivatives, &
-        build_3c_integrals, build_3c_neighbor_lists, calc_2c_virial, calc_3c_virial, &
+        build_2c_derivatives, build_2c_integrals, build_2c_neighbor_lists, &
+        build_2c_neighbor_lists_in_range, build_3c_derivatives, build_3c_integrals, &
+        build_3c_neighbor_lists, build_3c_neighbor_lists_in_range, calc_2c_virial, calc_3c_virial, &
         compress_tensor, decompress_tensor, get_tensor_occupancy, neighbor_list_3c_destroy
    USE qs_tensors_types,                ONLY: create_2c_tensor,&
                                               create_3c_tensor,&
@@ -113,7 +118,19 @@ MODULE hfx_ri
                                               distribution_3d_type,&
                                               neighbor_list_3c_type,&
                                               split_block_sizes
+   USE qs_upf_inverse,                  ONLY: qs_upf_inverse_projection_adjoint,&
+                                              qs_upf_inverse_projection_contract
+   USE qs_upf_inverse_basis,            ONLY: qs_upf_inverse_basis_select
+   USE qs_upf_inverse_hfx,              ONLY: qs_upf_inverse_hfx_gamma_images,&
+                                              qs_upf_inverse_hfx_lattice_centers,&
+                                              qs_upf_inverse_hfx_lattice_tensor,&
+                                              qs_upf_inverse_hfx_tensor,&
+                                              qs_upf_inverse_hfx_tensor_adjoint
+   USE qs_upf_inverse_lattice,          ONLY: qs_upf_inverse_lattice_prepare
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type,&
+                                              qs_upf_inverse_type
    USE string_utilities,                ONLY: uppercase
+   USE uspp_augmentation,               ONLY: uspp_augmentation_type
    USE util,                            ONLY: sort
    USE virial_types,                    ONLY: virial_type
 #include "./base/base_uses.f90"
@@ -464,7 +481,8 @@ CONTAINS
          sizes_RI_ext_split, starts_array_mc_block_int, starts_array_mc_int
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_bsize, row_bsize
       INTEGER, DIMENSION(3)                              :: pcoord, pdims
-      LOGICAL                                            :: converged, do_kpoints_prv
+      LOGICAL                                            :: converged, do_kpoints_prv, &
+                                                            inverse_transition
       REAL(dp)                                           :: max_ev, min_ev, occ, RI_range
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_distribution_type)                      :: dbcsr_dist
@@ -486,6 +504,7 @@ CONTAINS
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
 
       CALL timeset(routineN, handle)
       NULLIFY (col_bsize, row_bsize, dist_2d, nl_2c_pot, nl_2c_RI, &
@@ -502,6 +521,8 @@ CONTAINS
          nimg = ri_data%nimg
          RI_range = ri_data%kp_RI_range
       END IF
+      inverse_transition = .FALSE.
+      IF (do_kpoints_prv) inverse_transition = qs_upf_inverse_basis_select(qs_env, ri_data%orb_basis_type, inverse)
 
       ALLOCATE (sizes_RI(natom), sizes_AO(natom))
       ALLOCATE (basis_set_RI(nkind), basis_set_AO(nkind))
@@ -575,6 +596,8 @@ CONTAINS
             CALL dbt_copy(t_3c_int(1, 1), t_3c_tmp)
             CALL dbt_copy(t_3c_tmp, t_3c_int(1, 1), order=[1, 3, 2], summation=.TRUE., move_data=.TRUE.)
 
+            CALL inverse_3c_integrals(qs_env, ri_data, basis_set_RI, particle_set, qs_kind_set, t_3c_int(1, 1))
+
             ! For RI-RHO filter_eps_storage is reserved for screening tensor contracted with RI-metric
             ! with RI metric but not to bare integral tensor
             CALL dbt_filter(t_3c_int(1, 1), ri_data%filter_eps)
@@ -628,8 +651,16 @@ CONTAINS
          DEALLOCATE (dist_RI, dist_AO_1, dist_AO_2)
 
          ! create 3c tensor for storage of ints
-         CALL build_3c_neighbor_lists(nl_3c, basis_set_AO, basis_set_AO, basis_set_RI, dist_3d, ri_data%ri_metric, &
-                                      "HFX_3c_nl", qs_env, op_pos=2, sym_ij=.FALSE., own_dist=.TRUE.)
+         IF (inverse_transition) THEN
+            ! The AO pair spans at most 2*RI_range and the auxiliary site
+            ! is within RI_range of its first AO center.
+            CALL build_3c_neighbor_lists_in_range(nl_3c, basis_set_AO, basis_set_AO, basis_set_RI, dist_3d, &
+                                                  ri_data%ri_metric, "HFX_3c_nl", qs_env, op_pos=2, sym_ij=.FALSE., &
+                                                  own_dist=.TRUE., max_jk_distance=3.0_dp*RI_range)
+         ELSE
+            CALL build_3c_neighbor_lists(nl_3c, basis_set_AO, basis_set_AO, basis_set_RI, dist_3d, ri_data%ri_metric, &
+                                         "HFX_3c_nl", qs_env, op_pos=2, sym_ij=.FALSE., own_dist=.TRUE.)
+         END IF
 
          CALL create_3c_tensor(t_3c_int(1, 1), dist_RI, dist_AO_1, dist_AO_2, ri_data%pgrid, &
                                sizes_RI_ext_split, ri_data%bsizes_AO_split, ri_data%bsizes_AO_split, &
@@ -666,6 +697,7 @@ CONTAINS
          DEALLOCATE (t_3c_int_batched)
          CALL neighbor_list_3c_destroy(nl_3c)
          CALL dbt_destroy(t_3c_tmp)
+         CALL inverse_3c_lattice_integrals(qs_env, ri_data, basis_set_RI, particle_set, qs_kind_set, t_3c_int(1, :))
       END IF
       CALL dbt_pgrid_destroy(pgrid)
 
@@ -703,9 +735,15 @@ CONTAINS
       CALL release_neighbor_list_sets(nl_2c_pot)
 
       IF (.NOT. ri_data%same_op) THEN
-         CALL build_2c_neighbor_lists(nl_2c_RI, basis_set_RI, basis_set_RI, ri_data%ri_metric, &
-                                      "HFX_2c_nl_RI", qs_env, sym_ij=.NOT. do_kpoints_prv, &
-                                      dist_2d=dist_2d)
+         IF (inverse_transition) THEN
+            ! Two auxiliaries in the same local fitting domain are at most 2*RI_range apart.
+            CALL build_2c_neighbor_lists_in_range(nl_2c_RI, basis_set_RI, basis_set_RI, ri_data%ri_metric, &
+                                                  "HFX_2c_nl_RI", qs_env, sym_ij=.FALSE., dist_2d=dist_2d, &
+                                                  max_distance=2.0_dp*RI_range)
+         ELSE
+            CALL build_2c_neighbor_lists(nl_2c_RI, basis_set_RI, basis_set_RI, ri_data%ri_metric, &
+                                         "HFX_2c_nl_RI", qs_env, sym_ij=.NOT. do_kpoints_prv, dist_2d=dist_2d)
+         END IF
 
          CALL build_2c_integrals(t_2c_int_RI, ri_data%filter_eps_2c, qs_env, nl_2c_RI, basis_set_RI, basis_set_RI, &
                                  ri_data%ri_metric, do_kpoints=do_kpoints_prv, do_hfx_kpoints=do_kpoints_prv)
@@ -763,6 +801,277 @@ CONTAINS
 
       CALL timestop(handle)
    END SUBROUTINE hfx_ri_pre_scf_calc_tensors
+
+! **************************************************************************************************
+!> \brief Add original USPP transition corrections to the native isolated Coulomb RI tensor.
+!>        Gaussian AO pairs have already been desymmetrized. Corrections may create additional
+!>        blocks and are included before the native combined tensor is filtered. The native
+!>        auxiliary metric and exchange contraction remain unchanged.
+!> \param qs_env Native primary and auxiliary original-UPF basis owners.
+!> \param ri_data Native RI basis and metric selection.
+!> \param basis_set_RI Auxiliary Gaussian bases indexed by kind.
+!> \param atoms Native atom and auxiliary-center positions.
+!> \param kinds Original UPF data and atomic quadrature selection.
+!> \param integrals Native (RI,AO,AO) tensor, with its original split blocks and distribution.
+! **************************************************************************************************
+   SUBROUTINE inverse_3c_integrals(qs_env, ri_data, basis_set_RI, atoms, kinds, integrals)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(hfx_ri_type), INTENT(IN)                      :: ri_data
+      TYPE(gto_basis_set_p_type), INTENT(IN)             :: basis_set_RI(:)
+      TYPE(particle_type), INTENT(IN)                    :: atoms(:)
+      TYPE(qs_kind_type), INTENT(IN)                     :: kinds(:)
+      TYPE(dbt_type), INTENT(INOUT)                      :: integrals
+
+      COMPLEX(dp), ALLOCATABLE                           :: factors(:)
+      INTEGER                                            :: atom, kind
+      INTEGER, ALLOCATABLE                               :: auxiliary_images(:, :)
+      REAL(dp), ALLOCATABLE                              :: positions(:, :)
+      TYPE(gto_basis_set_p_type), ALLOCATABLE            :: bases(:)
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+
+      IF (.NOT. qs_upf_inverse_basis_select(qs_env, ri_data%orb_basis_type, inverse)) RETURN
+      CPASSERT(.NOT. ASSOCIATED(inverse%bloch%kpoints))
+      CPASSERT(ri_data%flavor == ri_pmat)
+      IF (ALL(inverse%frame%ao%periodicity == 0)) THEN
+         CPASSERT(ALL(inverse%frame%ao%images == 0))
+      END IF
+      ALLOCATE (bases(SIZE(atoms)), positions(3, SIZE(atoms)), factors(SIZE(atoms)))
+      DO atom = 1, SIZE(atoms)
+         kind = atoms(atom)%atomic_kind%kind_number
+         bases(atom)%gto_basis_set => basis_set_RI(kind)%gto_basis_set
+         positions(:, atom) = atoms(atom)%r
+      END DO
+      factors = CMPLX(1.0_dp, 0.0_dp, dp)
+      IF (ANY(inverse%frame%ao%periodicity /= 0)) THEN
+         CALL qs_upf_inverse_hfx_gamma_images(inverse%frame%ao, kinds, inverse%augmentation%kinds, bases, &
+                                              ri_data%ri_metric, auxiliary_images)
+      END IF
+      ! A reference-cell center is integrated once over its original radial support.
+      ! The summed auxiliary field folds all its translated contributions into this integral.
+      CALL qs_upf_inverse_hfx_tensor(inverse%frame%ao, inverse%frame%ao, kinds, inverse%augmentation%kinds, &
+                                     bases, positions, factors, RESHAPE([0, 0, 0], [3, 1]), integrals, &
+                                     metric=ri_data%ri_metric, auxiliary_images=auxiliary_images)
+   END SUBROUTINE inverse_3c_integrals
+
+! **************************************************************************************************
+!> \brief Add original transition integrals in the native physical AO and RI image ordering.
+!>        This precedes image reordering and the per-atom local RI inverse. The unfiltered
+!>        correction can create blocks absent from ordinary Gaussian three-center integrals.
+!> \param qs_env ...
+!> \param ri_data ...
+!> \param basis_set_RI ...
+!> \param atoms ...
+!> \param kinds ...
+!> \param integrals ...
+! **************************************************************************************************
+   SUBROUTINE inverse_3c_lattice_integrals(qs_env, ri_data, basis_set_RI, atoms, kinds, integrals)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(hfx_ri_type), INTENT(IN)                      :: ri_data
+      TYPE(gto_basis_set_p_type), INTENT(IN)             :: basis_set_RI(:)
+      TYPE(particle_type), INTENT(IN)                    :: atoms(:)
+      TYPE(qs_kind_type), INTENT(IN)                     :: kinds(:)
+      TYPE(dbt_type), INTENT(INOUT)                      :: integrals(:)
+
+      COMPLEX(dp), POINTER                               :: coefficients(:, :, :)
+      INTEGER                                            :: atom, info, kind
+      INTEGER, ALLOCATABLE                               :: center_images(:, :)
+      INTEGER, POINTER                                   :: cells(:, :), coefficient_images(:, :)
+      TYPE(dft_control_type), POINTER                    :: control
+      TYPE(gto_basis_set_p_type), ALLOCATABLE            :: bases(:)
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+      TYPE(qs_upf_inverse_type), POINTER                 :: frame
+      TYPE(uspp_augmentation_type), POINTER              :: augmentation(:)
+
+      CALL get_qs_env(qs_env, ks_env=ks_env, kpoints=kpoints)
+      CALL get_ks_env(ks_env, dft_control=control)
+      IF (.NOT. qs_upf_inverse_basis_select(qs_env, ri_data%orb_basis_type, inverse)) RETURN
+      CPASSERT(ASSOCIATED(kpoints))
+      IF (ASSOCIATED(inverse%bloch%kpoints)) THEN
+         CPASSERT(SIZE(inverse%bloch%frames) > 0)
+         frame => inverse%bloch%frames(1)%ao
+         augmentation => inverse%bloch%augmentation%kinds
+      ELSE
+         frame => inverse%frame%ao
+         augmentation => inverse%augmentation%kinds
+      END IF
+      CPASSERT(ri_data%flavor == ri_pmat)
+      CALL get_kpoint_info(kpoints, index_to_cell=cells)
+      CPASSERT(ri_data%nimg == SIZE(integrals) .AND. ri_data%nimg <= SIZE(cells, 2))
+      CPASSERT(SIZE(ri_data%RI_cell_to_img) == ri_data%ncell_RI)
+      CPASSERT(ALL(ri_data%RI_cell_to_img > 0) .AND. ALL(ri_data%RI_cell_to_img <= SIZE(cells, 2)))
+      ALLOCATE (bases(SIZE(atoms)))
+      DO atom = 1, SIZE(atoms)
+         kind = atoms(atom)%atomic_kind%kind_number
+         bases(atom)%gto_basis_set => basis_set_RI(kind)%gto_basis_set
+      END DO
+      NULLIFY (coefficient_images, coefficients)
+      IF (frame%atom_local) THEN
+         ALLOCATE (center_images, SOURCE=frame%images)
+      ELSE
+         IF (.NOT. inverse%lattice%ready) THEN
+            CALL qs_upf_inverse_lattice_prepare(frame, inverse%lattice, control%qs_control%eps_ppnl, info)
+            SELECT CASE (info)
+            CASE (1, 2)
+               CPABORT("Coupled physical inverse RI coefficients could not be solved")
+            CASE (3)
+               CPABORT("The uniform inverse RI coefficient bound is inconclusive")
+            CASE (4)
+               CPABORT("The physical inverse RI coefficient domain needs further expansion")
+            END SELECT
+            CPASSERT(info == 0 .AND. inverse%lattice%ready)
+         END IF
+         coefficient_images => inverse%lattice%inverse%images
+         coefficients => inverse%lattice%coefficients
+         CALL qs_upf_inverse_hfx_lattice_centers(coefficient_images, cells(:, 1:ri_data%nimg), center_images)
+      END IF
+      CALL qs_upf_inverse_hfx_lattice_tensor(frame, kinds, augmentation, bases, &
+                                             cells(:, ri_data%RI_cell_to_img), cells(:, 1:ri_data%nimg), &
+                                             center_images, integrals, metric=ri_data%ri_metric, &
+                                             coefficient_images=coefficient_images, coupled_coefficients=coefficients, &
+                                             native_cell_shifts=inverse%bloch%native_cell_shifts)
+   END SUBROUTINE inverse_3c_lattice_integrals
+
+! **************************************************************************************************
+!> \brief Add original inverse transition-charge derivatives to native RI forces and virial.
+!>        Contract the full RI energy derivative, including exchange and spin factors, with both
+!>        the defining inverse and explicit augmentation responses. Gaussian and fitting-metric
+!>        derivatives remain native. Replicated gradients enter the final force reduction once.
+!> \param qs_env Native force arrays and the current original inverse frame.
+!> \param ri_data Native fitting interaction and RI controls.
+!> \param basis_set_RI Auxiliary Gaussian bases indexed by kind.
+!> \param atoms Native atoms and auxiliary centers.
+!> \param kinds Original radial data and atomic quadrature controls.
+!> \param covector Complete native energy derivative in (RI,AO,AO) order.
+!> \param use_virial Include affine cell response with the defining inverse measure retained.
+!> \param force Selected native or independently owned force accumulators.
+!> \param fock_virial Selected local dE/dstrain accumulator.
+! **************************************************************************************************
+   SUBROUTINE inverse_3c_forces(qs_env, ri_data, basis_set_RI, atoms, kinds, covector, use_virial, force, fock_virial)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(hfx_ri_type), INTENT(IN)                      :: ri_data
+      TYPE(gto_basis_set_p_type), INTENT(IN)             :: basis_set_RI(:)
+      TYPE(particle_type), INTENT(IN)                    :: atoms(:)
+      TYPE(qs_kind_type), INTENT(IN)                     :: kinds(:)
+      TYPE(dbt_type), INTENT(INOUT)                      :: covector
+      LOGICAL, INTENT(IN)                                :: use_virial
+      TYPE(qs_force_type), INTENT(INOUT)                 :: force(:)
+      REAL(dp), INTENT(INOUT)                            :: fock_virial(3, 3)
+
+      COMPLEX(dp), ALLOCATABLE                           :: beta_delta(:, :), beta_gaussian(:, :), &
+                                                            factors(:), left(:, :), right(:, :)
+      INTEGER                                            :: atom, axis, column, kind
+      INTEGER, ALLOCATABLE                               :: atom_of_kind(:), auxiliary_images(:, :), &
+                                                            kind_of(:)
+      LOGICAL                                            :: periodic
+      REAL(dp)                                           :: cell_response(3, 3), &
+                                                            explicit_cell(3, 3), &
+                                                            explicit_response, &
+                                                            inverse_virial(3, 3), &
+                                                            projection_response
+      REAL(dp), ALLOCATABLE :: atom_response(:, :), explicit_atoms(:, :), &
+         explicit_auxiliary(:, :), point_response(:, :), positions(:, :), weights_response(:)
+      TYPE(atomic_kind_type), POINTER                    :: atomic_kinds(:)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(gto_basis_set_p_type), ALLOCATABLE            :: bases(:)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
+
+      CALL get_qs_env(qs_env, ks_env=ks_env, para_env=para_env, atomic_kind_set=atomic_kinds, cell=cell)
+      BLOCK
+         LOGICAL :: active
+         active = qs_upf_inverse_basis_select(qs_env, ri_data%orb_basis_type, inverse)
+         CPASSERT(active)
+      END BLOCK
+      CPASSERT(.NOT. ASSOCIATED(inverse%bloch%kpoints))
+      periodic = ANY(inverse%frame%ao%periodicity /= 0)
+      IF (.NOT. periodic) THEN
+         CPASSERT(ALL(inverse%frame%ao%images == 0))
+      END IF
+      CALL get_atomic_kind_set(atomic_kinds, atom_of_kind=atom_of_kind, kind_of=kind_of)
+      ALLOCATE (bases(SIZE(atoms)), positions(3, SIZE(atoms)), factors(SIZE(atoms)), &
+                atom_response(3, SIZE(atoms)), explicit_atoms(3, SIZE(atoms)), explicit_auxiliary(3, SIZE(atoms)))
+      ALLOCATE (left, MOLD=inverse%frame%ao%coefficients)
+      ALLOCATE (right, MOLD=inverse%frame%ao%coefficients)
+      ALLOCATE (point_response, MOLD=inverse%frame%ao%points)
+      ALLOCATE (weights_response, MOLD=inverse%frame%ao%weights)
+      DO atom = 1, SIZE(atoms)
+         bases(atom)%gto_basis_set => basis_set_RI(kind_of(atom))%gto_basis_set
+         positions(:, atom) = atoms(atom)%r
+      END DO
+      factors = CMPLX(1.0_dp, 0.0_dp, dp)
+      IF (periodic) THEN
+         CALL qs_upf_inverse_hfx_gamma_images(inverse%frame%ao, kinds, inverse%augmentation%kinds, bases, &
+                                              ri_data%ri_metric, auxiliary_images)
+      END IF
+      point_response = 0.0_dp
+      weights_response = 0.0_dp
+      inverse_virial = 0.0_dp
+      CALL qs_upf_inverse_hfx_tensor_adjoint(inverse%frame%ao, inverse%frame%ao, kinds, inverse%augmentation%kinds, &
+                                             bases, positions, factors, RESHAPE([0, 0, 0], [3, 1]), covector, left, right, &
+                                             metric=ri_data%ri_metric, auxiliary_images=auxiliary_images, &
+                                             atom_geometry=explicit_atoms, cell_geometry=explicit_cell, &
+                                             auxiliary_geometry=explicit_auxiliary)
+      ! All Cartesian and lattice derivatives reuse the same radial and auxiliary fields.
+      ! The RI Gaussian centers follow their native atoms. The defining W response is added below.
+      explicit_atoms(:, :) = explicit_atoms + explicit_auxiliary
+      left(:, :) = left + right
+      CALL qs_upf_inverse_projection_adjoint(inverse%frame%ao, left, beta_gaussian, beta_delta)
+      DO atom = 1, SIZE(atoms)
+         kind = kind_of(atom)
+         DO axis = 1, 3
+            atom_response = 0.0_dp
+            atom_response(axis, atom) = 1.0_dp
+            explicit_response = explicit_atoms(axis, atom)
+            CALL qs_upf_inverse_projection_contract(inverse%frame%ao, beta_gaussian, beta_delta, point_response, &
+                                                    atom_response, SPREAD([0.0_dp, 0.0_dp, 0.0_dp], 2, 3), &
+                                                    [0.0_dp, 0.0_dp, 0.0_dp], weights_response, projection_response)
+            IF (use_virial .AND. .NOT. periodic) THEN
+               ! With zero images, the original Cartesian radial rule has no explicit lattice
+               ! response. Its affine derivative follows from all moving centers. Analytic
+               ! atom-local projection overlaps have the same property.
+               inverse_virial(axis, :) = inverse_virial(axis, :) + explicit_response*positions(:, atom)
+               IF (inverse%frame%ao%atom_local) THEN
+                  inverse_virial(axis, :) = inverse_virial(axis, :) + projection_response*positions(:, atom)
+               END IF
+            END IF
+            IF (para_env%mepos == 0) THEN
+               force(kind)%fock_4c(axis, atom_of_kind(atom)) = force(kind)%fock_4c(axis, atom_of_kind(atom)) &
+                                                               + explicit_response + projection_response
+            END IF
+         END DO
+      END DO
+      IF (use_virial .AND. (periodic .OR. .NOT. inverse%frame%ao%atom_local)) THEN
+         DO column = 1, 3
+            DO axis = 1, 3
+               ! The original radial integration offsets remain Cartesian. The defining grid
+               ! and its measure strain with the cell, as do the atomic and auxiliary centers.
+               cell_response = 0.0_dp
+               cell_response(axis, :) = cell%hmat(column, :)
+               atom_response = 0.0_dp
+               atom_response(axis, :) = positions(column, :)
+               point_response = 0.0_dp
+               point_response(axis, :) = inverse%frame%ao%points(column, :)
+               weights_response = 0.0_dp
+               IF (axis == column) weights_response(:) = inverse%frame%ao%weights
+               IF (periodic) THEN
+                  explicit_response = SUM(explicit_atoms(axis, :)*positions(column, :)) &
+                                      + SUM(explicit_cell(axis, :)*cell%hmat(column, :))
+                  inverse_virial(axis, column) = inverse_virial(axis, column) + explicit_response
+               END IF
+               CALL qs_upf_inverse_projection_contract(inverse%frame%ao, beta_gaussian, beta_delta, point_response, &
+                                                       atom_response, cell_response, [0.0_dp, 0.0_dp, 0.0_dp], &
+                                                       weights_response, projection_response)
+               inverse_virial(axis, column) = inverse_virial(axis, column) + projection_response
+            END DO
+         END DO
+      END IF
+      ! Native HFX stores dE/dstrain here. hfx_exx subtracts this tensor from the
+      ! pressure-positive virial together with the Gaussian and metric contributions.
+      IF (use_virial .AND. para_env%mepos == 0) fock_virial(:, :) = fock_virial + inverse_virial
+   END SUBROUTINE inverse_3c_forces
 
 ! **************************************************************************************************
 !> \brief Pre-SCF steps in rho flavor of RI HFX
@@ -1035,9 +1344,12 @@ CONTAINS
 !> \param geometry_did_change ...
 !> \param nspins ...
 !> \param hf_fraction ...
+!> \param response Optional fixed-geometry linear density response in RI-RHO.
+!>        Reuses the integrals with owned temporary density and exchange tensors.
+!>        Does not replace the accepted SCF histories or compressed integrals.
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_update_ks(qs_env, ri_data, ks_matrix, ehfx, mos, rho_ao, &
-                               geometry_did_change, nspins, hf_fraction)
+                               geometry_did_change, nspins, hf_fraction, response)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(hfx_ri_type), INTENT(INOUT)                   :: ri_data
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: ks_matrix
@@ -1048,6 +1360,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: geometry_did_change
       INTEGER, INTENT(IN)                                :: nspins
       REAL(KIND=dp), INTENT(IN)                          :: hf_fraction
+      LOGICAL, INTENT(IN), OPTIONAL                      :: response
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'hfx_ri_update_ks'
 
@@ -1055,7 +1368,7 @@ CONTAINS
       INTEGER                                            :: handle, handle2, i, ispin, j
       INTEGER(int_8)                                     :: nblks
       INTEGER, DIMENSION(2)                              :: homo
-      LOGICAL                                            :: is_antisymmetric
+      LOGICAL                                            :: is_antisymmetric, linear_response
       REAL(dp)                                           :: etmp, fac
       REAL(KIND=dp), DIMENSION(:), POINTER               :: mo_eigenvalues
       TYPE(cp_fm_type), POINTER                          :: mo_coeff
@@ -1065,6 +1378,14 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
       CALL timeset(routineN, handle)
+
+      linear_response = .FALSE.
+      IF (PRESENT(response)) linear_response = response
+      IF (linear_response) THEN
+         CPASSERT(.NOT. geometry_did_change)
+         CPASSERT(.NOT. PRESENT(mos))
+         CPASSERT(ri_data%flavor == ri_pmat)
+      END IF
 
       IF (nspins == 1) THEN
          fac = 0.5_dp*hf_fraction
@@ -1135,13 +1456,13 @@ CONTAINS
          DO ispin = 1, SIZE(my_rho_ao, 1)
             nblks = dbcsr_get_num_blocks(my_rho_ao(ispin, 1)%matrix)
             CALL para_env%sum(nblks)
-            IF (nblks == 0) THEN
+            IF (nblks == 0 .AND. .NOT. linear_response) THEN
                CPABORT("received empty density matrix")
             END IF
          END DO
 
          CALL hfx_ri_update_ks_pmat(qs_env, ri_data, my_ks_matrix, my_rho_ao, &
-                                    geometry_did_change, nspins, fac)
+                                    geometry_did_change, nspins, fac, response=linear_response)
 
       END SELECT
 
@@ -1538,15 +1859,17 @@ CONTAINS
 !> \param geometry_did_change ...
 !> \param nspins ...
 !> \param fac ...
+!> \param response Use temporary tensors without changing the accepted density/exchange histories.
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_update_ks_Pmat(qs_env, ri_data, ks_matrix, rho_ao, &
-                                    geometry_did_change, nspins, fac)
+                                    geometry_did_change, nspins, fac, response)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(hfx_ri_type), INTENT(INOUT)                   :: ri_data
+      TYPE(hfx_ri_type), INTENT(INOUT), TARGET           :: ri_data
       TYPE(dbcsr_p_type), DIMENSION(:, :)                :: ks_matrix, rho_ao
       LOGICAL, INTENT(IN)                                :: geometry_did_change
       INTEGER, INTENT(IN)                                :: nspins
       REAL(dp), INTENT(IN)                               :: fac
+      LOGICAL, INTENT(IN)                                :: response
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'hfx_ri_update_ks_Pmat'
 
@@ -1560,11 +1883,18 @@ CONTAINS
       INTEGER, DIMENSION(2, 1)                           :: bounds_i
       INTEGER, DIMENSION(2, 2)                           :: bounds_ij, bounds_j
       INTEGER, DIMENSION(3)                              :: dims_3c
+      LOGICAL                                            :: use_delta_p
       REAL(dp)                                           :: memory_3c, occ, occ_3c, occ_3c_1, &
                                                             occ_3c_2, occ_ks, occ_rho, t1, t2, &
                                                             unused
       TYPE(dbt_type)                                     :: ks_t, ks_tmp, rho_ao_tmp, t_3c_1, &
                                                             t_3c_3, tensor_old
+      TYPE(dbt_type), ALLOCATABLE, TARGET                :: density_response(:, :), &
+                                                            exchange_response(:, :)
+      TYPE(dbt_type), POINTER                            :: density_history(:, :), &
+                                                            exchange_history(:, :), &
+                                                            integral_current
+      TYPE(dbt_type), TARGET                             :: integral_response
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
       IF (.NOT. fac > EPSILON(0.0_dp)) RETURN
@@ -1579,6 +1909,8 @@ CONTAINS
 
       CALL get_qs_env(qs_env, para_env=para_env)
 
+      CALL section_vals_val_get(ri_data%ri_section, "KP_USE_DELTA_P", l_val=use_delta_p)
+
       CPASSERT(SIZE(ks_matrix, 2) == 1)
 
       IF (geometry_did_change) THEN
@@ -1587,6 +1919,26 @@ CONTAINS
             CALL dbt_scale(ri_data%rho_ao_t(ispin, 1), 0.0_dp)
             CALL dbt_scale(ri_data%ks_t(ispin, 1), 0.0_dp)
          END DO
+      END IF
+
+      IF (response) THEN
+         CPASSERT(.NOT. geometry_did_change)
+         CPASSERT(ALLOCATED(ri_data%rho_ao_t))
+         CPASSERT(ALLOCATED(ri_data%ks_t))
+         ALLOCATE (density_response(nspins, 1), exchange_response(nspins, 1))
+         DO ispin = 1, nspins
+            CALL dbt_create(ri_data%rho_ao_t(ispin, 1), density_response(ispin, 1))
+            CALL dbt_create(ri_data%ks_t(ispin, 1), exchange_response(ispin, 1))
+         END DO
+         CALL dbt_create(ri_data%t_3c_int_ctr_1(1, 1), integral_response)
+         density_history => density_response
+         exchange_history => exchange_response
+         integral_current => integral_response
+         use_delta_p = .FALSE.
+      ELSE
+         density_history => ri_data%rho_ao_t
+         exchange_history => ri_data%ks_t
+         integral_current => ri_data%t_3c_int_ctr_1(1, 1)
       END IF
 
       nblks = dbt_get_num_blocks_total(ri_data%t_3c_int_ctr_2(1, 1))
@@ -1606,7 +1958,7 @@ CONTAINS
       DEALLOCATE (dist1, dist2)
 
       CALL dbt_create(ri_data%t_3c_int_ctr_2(1, 1), t_3c_1)
-      CALL dbt_create(ri_data%t_3c_int_ctr_1(1, 1), t_3c_3)
+      CALL dbt_create(integral_current, t_3c_3)
 
       CALL para_env%sync()
       t1 = m_walltime()
@@ -1634,23 +1986,28 @@ CONTAINS
 
          CALL dbt_copy_matrix_to_tensor(rho_ao(ispin, 1)%matrix, rho_ao_tmp)
 
-         ! We work with Delta P, the difference between the previous and current SCF
-         ! density matrices, to increase sparsity. For low-spin ROKS, consecutive calls
-         ! may correspond to different spin configurations within the same SCF iteration.
-         CALL dbt_scale(ri_data%rho_ao_t(ispin, 1), -1.0_dp)
-         CALL dbt_copy(rho_ao_tmp, ri_data%rho_ao_t(ispin, 1), summation=.TRUE., move_data=.TRUE.)
+         ! For low-spin ROKS, consecutive calls can use different spin configurations within one SCF iteration.
+         ! Incremental updates can discard small density changes through tensor screening.
+         ! Rebuild both the density and exchange matrix when full-density updates are requested.
+         IF (use_delta_p) THEN
+            CALL dbt_scale(density_history(ispin, 1), -1.0_dp)
+         ELSE
+            CALL dbt_scale(density_history(ispin, 1), 0.0_dp)
+            CALL dbt_scale(exchange_history(ispin, 1), 0.0_dp)
+         END IF
+         CALL dbt_copy(rho_ao_tmp, density_history(ispin, 1), summation=.TRUE., move_data=.TRUE.)
 
-         CALL get_tensor_occupancy(ri_data%rho_ao_t(ispin, 1), nze_rho, occ_rho)
+         CALL get_tensor_occupancy(density_history(ispin, 1), nze_rho, occ_rho)
 
-         CALL dbt_batched_contract_init(ri_data%t_3c_int_ctr_1(1, 1), batch_range_1=batch_ranges_AO, &
+         CALL dbt_batched_contract_init(integral_current, batch_range_1=batch_ranges_AO, &
                                         batch_range_2=batch_ranges_RI)
          CALL dbt_batched_contract_init(t_3c_3, batch_range_1=batch_ranges_AO, batch_range_2=batch_ranges_RI)
 
-         CALL dbt_create(ri_data%t_3c_int_ctr_1(1, 1), tensor_old)
+         CALL dbt_create(integral_current, tensor_old)
 
          DO i_mem = 1, n_mem
 
-            CALL dbt_batched_contract_init(ri_data%rho_ao_t(ispin, 1))
+            CALL dbt_batched_contract_init(density_history(ispin, 1))
             CALL dbt_batched_contract_init(ri_data%t_3c_int_ctr_2(1, 1), batch_range_2=batch_ranges_RI, &
                                            batch_range_3=batch_ranges_AO)
             CALL dbt_batched_contract_init(t_3c_1, batch_range_2=batch_ranges_RI, batch_range_3=batch_ranges_AO)
@@ -1663,7 +2020,7 @@ CONTAINS
                bounds_j(:, 1) = [1, dims_3c(1)]
                bounds_j(:, 2) = [ri_data%starts_array_RI_mem(j_mem), ri_data%ends_array_RI_mem(j_mem)]
 
-               CALL dbt_contract(1.0_dp, ri_data%rho_ao_t(ispin, 1), ri_data%t_3c_int_ctr_2(1, 1), &
+               CALL dbt_contract(1.0_dp, density_history(ispin, 1), ri_data%t_3c_int_ctr_2(1, 1), &
                                  0.0_dp, t_3c_1, &
                                  contract_1=[2], notcontract_1=[1], &
                                  contract_2=[3], notcontract_2=[1, 2], &
@@ -1691,14 +2048,14 @@ CONTAINS
                CALL decompress_tensor(tensor_old, ri_data%blk_indices(i_mem, j_mem)%ind, &
                                       ri_data%store_3c(i_mem, j_mem), ri_data%filter_eps_storage)
 
-               CALL dbt_copy(tensor_old, ri_data%t_3c_int_ctr_1(1, 1), move_data=.TRUE.)
+               CALL dbt_copy(tensor_old, integral_current, move_data=.TRUE.)
 
-               CALL get_tensor_occupancy(ri_data%t_3c_int_ctr_1(1, 1), nze, occ)
+               CALL get_tensor_occupancy(integral_current, nze, occ)
                nze_3c_2 = nze_3c_2 + nze
                occ_3c_2 = occ_3c_2 + occ
                CALL timeset(routineN//"_KS", handle2)
                CALL dbt_batched_contract_init(ks_t)
-               CALL dbt_contract(-fac, ri_data%t_3c_int_ctr_1(1, 1), t_3c_3, &
+               CALL dbt_contract(-fac, integral_current, t_3c_3, &
                                  1.0_dp, ks_t, &
                                  contract_1=[1, 2], notcontract_1=[3], &
                                  contract_2=[1, 2], notcontract_2=[3], &
@@ -1713,37 +2070,39 @@ CONTAINS
                ri_data%dbcsr_nflop = ri_data%dbcsr_nflop + nflop
 
             END DO
-            CALL dbt_batched_contract_finalize(ri_data%rho_ao_t(ispin, 1), unit_nr=unit_nr_dbcsr)
+            CALL dbt_batched_contract_finalize(density_history(ispin, 1), unit_nr=unit_nr_dbcsr)
             CALL dbt_batched_contract_finalize(ri_data%t_3c_int_ctr_2(1, 1))
             CALL dbt_batched_contract_finalize(t_3c_1)
          END DO
-         CALL dbt_batched_contract_finalize(ri_data%t_3c_int_ctr_1(1, 1))
+         CALL dbt_batched_contract_finalize(integral_current)
          CALL dbt_batched_contract_finalize(t_3c_3)
 
-         DO j_mem = 1, n_mem_RI
-            DO i_mem = 1, n_mem
-               ASSOCIATE (blk_indices => ri_data%blk_indices(i_mem, j_mem), t_3c => ri_data%t_3c_int_ctr_1(1, 1))
-                  CALL decompress_tensor(tensor_old, blk_indices%ind, &
-                                         ri_data%store_3c(i_mem, j_mem), ri_data%filter_eps_storage)
-                  CALL dbt_copy(tensor_old, t_3c, move_data=.TRUE.)
+         IF (.NOT. response) THEN
+            DO j_mem = 1, n_mem_RI
+               DO i_mem = 1, n_mem
+                  ASSOCIATE (blk_indices => ri_data%blk_indices(i_mem, j_mem), t_3c => integral_current)
+                     CALL decompress_tensor(tensor_old, blk_indices%ind, &
+                                            ri_data%store_3c(i_mem, j_mem), ri_data%filter_eps_storage)
+                     CALL dbt_copy(tensor_old, t_3c, move_data=.TRUE.)
 
-                  unused = 0
-                  CALL compress_tensor(t_3c, blk_indices%ind, ri_data%store_3c(i_mem, j_mem), &
-                                       ri_data%filter_eps_storage, unused)
-               END ASSOCIATE
+                     unused = 0
+                     CALL compress_tensor(t_3c, blk_indices%ind, ri_data%store_3c(i_mem, j_mem), &
+                                          ri_data%filter_eps_storage, unused)
+                  END ASSOCIATE
+               END DO
             END DO
-         END DO
+         END IF
 
          CALL dbt_destroy(tensor_old)
 
          CALL get_tensor_occupancy(ks_t, nze_ks, occ_ks)
 
-         !rho_ao_t holds the density difference, and ks_t is built upon it => need the full picture
+         ! Retain the full current density for the next incremental or full-density update.
          CALL dbt_copy_matrix_to_tensor(rho_ao(ispin, 1)%matrix, rho_ao_tmp)
-         CALL dbt_copy(rho_ao_tmp, ri_data%rho_ao_t(ispin, 1), move_data=.TRUE.)
-         CALL dbt_copy(ks_t, ri_data%ks_t(ispin, 1), summation=.TRUE., move_data=.TRUE.)
+         CALL dbt_copy(rho_ao_tmp, density_history(ispin, 1), move_data=.TRUE.)
+         CALL dbt_copy(ks_t, exchange_history(ispin, 1), summation=.TRUE., move_data=.TRUE.)
 
-         CALL dbt_copy(ri_data%ks_t(ispin, 1), ks_tmp)
+         CALL dbt_copy(exchange_history(ispin, 1), ks_tmp)
          CALL dbt_copy_tensor_to_matrix(ks_tmp, ks_matrix(ispin, 1)%matrix, summation=.TRUE.)
          CALL dbt_clear(ks_tmp)
 
@@ -1774,6 +2133,13 @@ CONTAINS
       CALL dbt_destroy(ks_t)
       CALL dbt_destroy(ks_tmp)
 
+      IF (response) THEN
+         DO ispin = 1, nspins
+            CALL dbt_destroy(density_response(ispin, 1))
+            CALL dbt_destroy(exchange_response(ispin, 1))
+         END DO
+         CALL dbt_destroy(integral_response)
+      END IF
       CALL timestop(handle)
 
    END SUBROUTINE hfx_ri_update_ks_Pmat
@@ -1786,9 +2152,10 @@ CONTAINS
 !> \param hf_fraction ...
 !> \param mo_coeff ...
 !> \param use_virial ...
+!> \param force_target Optional independently owned native force structure.
 !> \note There is no response code for forces with the MO flavor
 ! **************************************************************************************************
-   SUBROUTINE hfx_ri_forces_mo(qs_env, ri_data, nspins, hf_fraction, mo_coeff, use_virial)
+   SUBROUTINE hfx_ri_forces_mo(qs_env, ri_data, nspins, hf_fraction, mo_coeff, use_virial, force_target)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(hfx_ri_type), INTENT(INOUT)                   :: ri_data
@@ -1796,6 +2163,8 @@ CONTAINS
       REAL(dp), INTENT(IN)                               :: hf_fraction
       TYPE(dbcsr_type), DIMENSION(:), INTENT(IN)         :: mo_coeff
       LOGICAL, INTENT(IN), OPTIONAL                      :: use_virial
+      TYPE(qs_force_type), INTENT(INOUT), OPTIONAL, &
+         TARGET                                          :: force_target(:)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'hfx_ri_forces_mo'
 
@@ -1855,6 +2224,7 @@ CONTAINS
                       atomic_kind_set=atomic_kind_set, cell=cell, force=force, &
                       matrix_s=matrix_s, para_env=para_env, dft_control=dft_control, &
                       qs_kind_set=qs_kind_set)
+      IF (PRESENT(force_target)) force => force_target
 
       pdims(:) = 0
       CALL dbt_pgrid_create(para_env, pdims, pgrid_1, tensor_dims=[SIZE(ri_data%bsizes_AO_split), &
@@ -2478,9 +2848,14 @@ CONTAINS
 !> \param use_virial ...
 !> \param resp_only ...
 !> \param rescale_factor ...
+!> \param force_target Optional independently owned native force structure.
+!> \param virial_target Its local dE/dstrain accumulator, required with force_target.
+!> \param spin_weights Optional fixed nonnegative weights of the separate spin exchange energies.
+!>        Apply the same weights to Gaussian, reconstruction, metric and potential derivatives.
+!>        Their density/geometry dependence, if any, must be differentiated by the caller.
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_forces_Pmat(qs_env, ri_data, nspins, hf_fraction, rho_ao, rho_ao_resp, &
-                                 use_virial, resp_only, rescale_factor)
+                                 use_virial, resp_only, rescale_factor, force_target, virial_target, spin_weights)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(hfx_ri_type), INTENT(INOUT)                   :: ri_data
@@ -2490,6 +2865,10 @@ CONTAINS
       TYPE(dbcsr_p_type), DIMENSION(:), OPTIONAL         :: rho_ao_resp
       LOGICAL, INTENT(IN), OPTIONAL                      :: use_virial, resp_only
       REAL(dp), INTENT(IN), OPTIONAL                     :: rescale_factor
+      TYPE(qs_force_type), INTENT(INOUT), OPTIONAL, &
+         TARGET                                          :: force_target(:)
+      REAL(dp), INTENT(INOUT), OPTIONAL, TARGET          :: virial_target(3, 3)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: spin_weights(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'hfx_ri_forces_Pmat'
 
@@ -2505,9 +2884,11 @@ CONTAINS
       INTEGER, DIMENSION(2, 1)                           :: ibounds, jbounds, kbounds
       INTEGER, DIMENSION(2, 2)                           :: ijbounds
       INTEGER, DIMENSION(2, 3)                           :: bounds_cpy
-      LOGICAL                                            :: do_resp, resp_only_prv, use_virial_prv
-      REAL(dp)                                           :: pref, spin_fac, t1, t2
+      LOGICAL                                            :: do_resp, inverse_exchange, &
+                                                            resp_only_prv, use_virial_prv
+      REAL(dp)                                           :: pref, spin_fac, spin_weight, t1, t2
       REAL(dp), DIMENSION(3, 3)                          :: work_virial
+      REAL(dp), POINTER                                  :: fock_virial(:, :)
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(block_ind_type), ALLOCATABLE, DIMENSION(:, :) :: t_3c_der_AO_ind, t_3c_der_RI_ind
       TYPE(cell_type), POINTER                           :: cell
@@ -2518,6 +2899,8 @@ CONTAINS
          t_3c_int_2, t_3c_ri_ao_ao, t_3c_sparse, t_3c_virial, t_R, t_SVS
       TYPE(dbt_type), ALLOCATABLE, DIMENSION(:)          :: t_2c_der_metric, t_2c_der_RI, &
                                                             t_3c_der_AO, t_3c_der_RI
+      TYPE(dbt_type), POINTER                            :: inverse_covector
+      TYPE(dbt_type), TARGET                             :: t_3c_inverse_covector, t_3c_inverse_spin
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(gto_basis_set_p_type), ALLOCATABLE, &
          DIMENSION(:), TARGET                            :: basis_set_AO, basis_set_RI
@@ -2531,6 +2914,8 @@ CONTAINS
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(virial_type), POINTER                         :: virial
 
       !The idea is the following: we need to compute the gradients
@@ -2551,6 +2936,11 @@ CONTAINS
       use_virial_prv = .FALSE.
       IF (PRESENT(use_virial)) use_virial_prv = use_virial
 
+      IF (PRESENT(spin_weights)) THEN
+         CPASSERT(SIZE(spin_weights) == nspins)
+         CPASSERT(ALL(ieee_is_finite(spin_weights)) .AND. ALL(spin_weights >= 0.0_dp))
+      END IF
+
       do_resp = .FALSE.
       IF (PRESENT(rho_ao_resp)) THEN
          IF (ASSOCIATED(rho_ao_resp(1)%matrix)) do_resp = .TRUE.
@@ -2564,7 +2954,19 @@ CONTAINS
       CALL get_qs_env(qs_env, natom=natom, particle_set=particle_set, nkind=nkind, &
                       atomic_kind_set=atomic_kind_set, virial=virial, &
                       cell=cell, force=force, para_env=para_env, dft_control=dft_control, &
-                      qs_kind_set=qs_kind_set, dbcsr_dist=dbcsr_dist)
+                      qs_kind_set=qs_kind_set, dbcsr_dist=dbcsr_dist, ks_env=ks_env)
+      fock_virial => virial%pv_fock_4c
+      CPASSERT(PRESENT(force_target) .EQV. PRESENT(virial_target))
+      IF (PRESENT(force_target)) THEN
+         force => force_target
+         fock_virial => virial_target
+      END IF
+      inverse_exchange = qs_upf_inverse_basis_select(qs_env, ri_data%orb_basis_type, inverse)
+      IF (inverse_exchange) THEN
+         IF (do_resp) THEN
+            CPABORT("Inverse RI exchange response-density forces are not implemented yet")
+         END IF
+      END IF
 
       CALL create_3c_tensor(t_3c_ao_ri_ao, dist1, dist2, dist3, ri_data%pgrid_1, &
                             ri_data%bsizes_AO_split, ri_data%bsizes_RI_split, ri_data%bsizes_AO_split, &
@@ -2683,6 +3085,14 @@ CONTAINS
       CALL dbt_create(t_3c_ri_ao_ao, t_3c_5)
       CALL dbt_create(t_3c_ri_ao_ao, t_3c_help_1)
       CALL dbt_create(t_3c_ri_ao_ao, t_3c_help_2)
+      IF (inverse_exchange) THEN
+         CALL dbt_create(t_3c_ri_ao_ao, t_3c_inverse_covector)
+         inverse_covector => t_3c_inverse_covector
+         IF (PRESENT(spin_weights)) THEN
+            CALL dbt_create(t_3c_ri_ao_ao, t_3c_inverse_spin)
+            inverse_covector => t_3c_inverse_spin
+         END IF
+      END IF
 
       CALL dbt_create(t_3c_ao_ri_ao, t_3c_int)
       CALL dbt_copy(ri_data%t_3c_int_ctr_2(1, 1), t_3c_int)
@@ -2726,8 +3136,10 @@ CONTAINS
                                      batch_range_2=batch_ranges, batch_range_3=batch_ranges)
       CALL dbt_batched_contract_init(t_3c_sparse, batch_range_1=batch_ranges_RI, &
                                      batch_range_2=batch_ranges, batch_range_3=batch_ranges)
-
       DO i_spin = 1, nspins
+         spin_weight = 1.0_dp
+         IF (PRESENT(spin_weights)) spin_weight = spin_weights(i_spin)
+         IF (spin_weight == 0.0_dp) CYCLE
 
          !Prepare Pmat in tensor format
          CALL dbt_create(rho_ao(i_spin, 1)%matrix, t_2c_tmp)
@@ -2797,6 +3209,9 @@ CONTAINS
                CALL dbt_copy(t_3c_int, t_3c_int_2, order=[2, 1, 3], bounds=bounds_cpy)
                CALL dbt_copy(t_3c_1, t_3c_3, order=[2, 1, 3], move_data=.TRUE.)
 
+               ijbounds(:, 1) = ibounds(:, 1)
+               ijbounds(:, 2) = jbounds(:, 1)
+
                DO k_mem = 1, n_mem_RI
                   kbounds(:, 1) = [batch_start_RI(k_mem), batch_end_RI(k_mem)]
 
@@ -2811,14 +3226,18 @@ CONTAINS
                                     contract_1=[2], notcontract_1=[1], &
                                     contract_2=[1], notcontract_2=[2, 3], &
                                     map_1=[1], map_2=[2, 3], filter_eps=ri_data%filter_eps, &
-                                    retain_sparsity=.TRUE., unit_nr=unit_nr_dbcsr, flop=nflop)
+                                    bounds_2=kbounds, bounds_3=ijbounds, &
+                                    retain_sparsity=.NOT. inverse_exchange, unit_nr=unit_nr_dbcsr, flop=nflop)
                   ri_data%dbcsr_nflop = ri_data%dbcsr_nflop + nflop
+                  IF (inverse_exchange) THEN
+                     ! Augmentation derivatives may extend beyond the Gaussian derivative blocks.
+                     ! Reuse the complete product, with every free index restricted to this batch.
+                     ! The copy completes deferred products and restores the native distribution.
+                     CALL dbt_copy(t_3c_4, inverse_covector, summation=.TRUE.)
+                  END IF
                   CALL dbt_batched_contract_finalize(t_SVS)
 
                   CALL dbt_copy(t_3c_4, t_3c_5, summation=.TRUE., move_data=.TRUE.)
-
-                  ijbounds(:, 1) = ibounds(:, 1)
-                  ijbounds(:, 2) = jbounds(:, 1)
 
                   !Contract R_PS = (acP) M_acS
                   CALL dbt_batched_contract_init(t_R)
@@ -2837,7 +3256,7 @@ CONTAINS
             CALL dbt_copy(t_3c_5, t_3c_help_1, move_data=.TRUE.)
 
             !The force from the 3c derivatives
-            pref = -0.5_dp*2.0_dp*hf_fraction*spin_fac
+            pref = -0.5_dp*2.0_dp*hf_fraction*spin_fac*spin_weight
 
             DO k_mem = 1, SIZE(t_3c_der_RI_comp, 1)
                DO i_xyz = 1, 3
@@ -2849,7 +3268,7 @@ CONTAINS
                                             idx_to_at_RI, pref)
             END DO
 
-            pref = -0.5_dp*4.0_dp*hf_fraction*spin_fac
+            pref = -0.5_dp*4.0_dp*hf_fraction*spin_fac*spin_weight
             IF (do_resp) THEN
                pref = 0.5_dp*pref
                CALL dbt_copy(t_3c_help_1, t_3c_help_2, order=[1, 3, 2])
@@ -2872,7 +3291,7 @@ CONTAINS
 
             !The 3c virial contribution. Note: only fraction of integrals correspondig to i_mem calculated
             IF (use_virial) THEN
-               pref = -0.5_dp*2.0_dp*hf_fraction*spin_fac
+               pref = -0.5_dp*2.0_dp*hf_fraction*spin_fac*spin_weight
                CALL dbt_copy(t_3c_help_1, t_3c_virial, move_data=.TRUE.)
                CALL calc_3c_virial(work_virial, t_3c_virial, pref, qs_env, nl_3c, basis_set_RI, &
                                    basis_set_AO, basis_set_AO, ri_data%ri_metric, &
@@ -2904,7 +3323,7 @@ CONTAINS
          ri_data%dbcsr_nflop = ri_data%dbcsr_nflop + nflop
 
          !Calculate the potential contribution to the force: [S^-1*R*S^-1]_QR d/dx (Q|R)
-         pref = 0.5_dp*hf_fraction*spin_fac
+         pref = 0.5_dp*hf_fraction*spin_fac*spin_weight
          IF (.NOT. ri_data%same_op) pref = -pref
          CALL get_2c_der_force(force, t_2c_RI, t_2c_der_RI, atom_of_kind, kind_of, idx_to_at_RI, pref)
 
@@ -2932,7 +3351,7 @@ CONTAINS
                               unit_nr=unit_nr_dbcsr, flop=nflop)
             ri_data%dbcsr_nflop = ri_data%dbcsr_nflop + nflop
 
-            pref = 0.5_dp*2.0_dp*hf_fraction*spin_fac
+            pref = 0.5_dp*2.0_dp*hf_fraction*spin_fac*spin_weight
             CALL get_2c_der_force(force, t_2c_RI, t_2c_der_metric, atom_of_kind, kind_of, idx_to_at_RI, pref)
 
             IF (use_virial_prv) THEN
@@ -2953,14 +3372,27 @@ CONTAINS
             DO k_xyz = 1, 3
                DO j_xyz = 1, 3
                   DO i_xyz = 1, 3
-                     virial%pv_fock_4c(i_xyz, j_xyz) = virial%pv_fock_4c(i_xyz, j_xyz) &
-                                                       + work_virial(i_xyz, k_xyz)*cell%hmat(j_xyz, k_xyz)
+                     fock_virial(i_xyz, j_xyz) = fock_virial(i_xyz, j_xyz) &
+                                                 + work_virial(i_xyz, k_xyz)*cell%hmat(j_xyz, k_xyz)
                   END DO
                END DO
             END DO
          END IF
+         IF (inverse_exchange .AND. PRESENT(spin_weights)) THEN
+            ! Weight the complete reconstruction covector before summing spin contributions.
+            ! The RI density, history and unweighted Gaussian derivative tensors are unchanged.
+            CALL dbt_scale(t_3c_inverse_spin, spin_weight)
+            CALL dbt_copy(t_3c_inverse_spin, t_3c_inverse_covector, summation=.TRUE., move_data=.TRUE.)
+         END IF
       END DO !i_spin
 
+      IF (inverse_exchange) THEN
+         CALL dbt_scale(t_3c_inverse_covector, -hf_fraction*spin_fac)
+         CALL inverse_3c_forces(qs_env, ri_data, basis_set_RI, particle_set, qs_kind_set, t_3c_inverse_covector, &
+                                use_virial_prv, force, fock_virial)
+         IF (PRESENT(spin_weights)) CALL dbt_destroy(t_3c_inverse_spin)
+         CALL dbt_destroy(t_3c_inverse_covector)
+      END IF
       CALL dbt_batched_contract_finalize(t_3c_int)
       CALL dbt_batched_contract_finalize(t_3c_int_2)
       CALL dbt_batched_contract_finalize(t_3c_1)
@@ -3040,9 +3472,16 @@ CONTAINS
 !> \param use_virial ...
 !> \param resp_only ...
 !> \param rescale_factor ...
+!> \param atom_gradient Optional independent Cartesian energy gradients, in physical atom order.
+!> \param strain_gradient Optional independent dE/dstrain, evaluated when use_virial is true.
+!>        Supply both outputs together to leave native force and virial accumulators unchanged.
+!>        Outputs are globally reduced once. RI working tensors retain their normal updates.
+!> \param spin_weights Optional fixed nonnegative weights of the separate spin exchange energies.
+!>        Apply the same weights to Gaussian, reconstruction, metric and potential derivatives.
+!>        Their density/geometry dependence, if any, must be differentiated by the caller.
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_update_forces(qs_env, ri_data, nspins, hf_fraction, rho_ao, rho_ao_resp, &
-                                   mos, use_virial, resp_only, rescale_factor)
+                                   mos, use_virial, resp_only, rescale_factor, atom_gradient, strain_gradient, spin_weights)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(hfx_ri_type), INTENT(INOUT)                   :: ri_data
@@ -3054,20 +3493,41 @@ CONTAINS
          OPTIONAL                                        :: mos
       LOGICAL, INTENT(IN), OPTIONAL                      :: use_virial, resp_only
       REAL(dp), INTENT(IN), OPTIONAL                     :: rescale_factor
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: atom_gradient(:, :), &
+                                                            strain_gradient(3, 3)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: spin_weights(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'hfx_ri_update_forces'
 
-      INTEGER                                            :: handle, ispin
+      INTEGER                                            :: atom, handle, ispin, kind, natom
+      INTEGER, ALLOCATABLE                               :: atom_of_kind(:), kind_of(:)
       INTEGER, DIMENSION(2)                              :: homo
+      REAL(dp), TARGET                                   :: independent_strain(3, 3)
       REAL(KIND=dp), DIMENSION(:), POINTER               :: mo_eigenvalues
+      TYPE(atomic_kind_type), POINTER                    :: atomic_kinds(:)
       TYPE(cp_fm_type), POINTER                          :: mo_coeff
       TYPE(dbcsr_type), DIMENSION(2)                     :: mo_coeff_b
       TYPE(dbcsr_type), POINTER                          :: mo_coeff_b_tmp
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(qs_force_type), ALLOCATABLE, TARGET           :: independent_force(:)
 
       CALL timeset(routineN, handle)
+      CPASSERT(PRESENT(atom_gradient) .EQV. PRESENT(strain_gradient))
+      IF (PRESENT(atom_gradient)) THEN
+         CALL get_qs_env(qs_env, atomic_kind_set=atomic_kinds, para_env=para_env)
+         CALL get_atomic_kind_set(atomic_kinds, atom_of_kind=atom_of_kind, kind_of=kind_of)
+         CPASSERT(ALL(SHAPE(atom_gradient) == [3, SIZE(kind_of)]))
+         ALLOCATE (independent_force(SIZE(atomic_kinds)))
+         DO kind = 1, SIZE(atomic_kinds)
+            CALL get_atomic_kind(atomic_kinds(kind), natom=natom)
+            ALLOCATE (independent_force(kind)%fock_4c(3, natom), SOURCE=0.0_dp)
+         END DO
+         independent_strain = 0.0_dp
+      END IF
 
       SELECT CASE (ri_data%flavor)
       CASE (ri_mo)
+         IF (PRESENT(spin_weights)) CPABORT("Spin-weighted RI forces require RI-RHO")
 
          DO ispin = 1, nspins
             NULLIFY (mo_coeff_b_tmp)
@@ -3083,17 +3543,38 @@ CONTAINS
             homo(ispin) = mos(ispin)%homo
          END DO
 
-         CALL hfx_ri_forces_mo(qs_env, ri_data, nspins, hf_fraction, mo_coeff_b, use_virial)
+         IF (PRESENT(atom_gradient)) THEN
+            CALL hfx_ri_forces_mo(qs_env, ri_data, nspins, hf_fraction, mo_coeff_b, use_virial, &
+                                  force_target=independent_force)
+         ELSE
+            CALL hfx_ri_forces_mo(qs_env, ri_data, nspins, hf_fraction, mo_coeff_b, use_virial)
+         END IF
 
       CASE (ri_pmat)
 
-         CALL hfx_ri_forces_Pmat(qs_env, ri_data, nspins, hf_fraction, rho_ao, rho_ao_resp, use_virial, &
-                                 resp_only, rescale_factor)
+         IF (PRESENT(atom_gradient)) THEN
+            CALL hfx_ri_forces_Pmat(qs_env, ri_data, nspins, hf_fraction, rho_ao, rho_ao_resp, use_virial, &
+                                    resp_only, rescale_factor, independent_force, independent_strain, spin_weights)
+         ELSE
+            CALL hfx_ri_forces_Pmat(qs_env, ri_data, nspins, hf_fraction, rho_ao, rho_ao_resp, use_virial, &
+                                    resp_only, rescale_factor, spin_weights=spin_weights)
+         END IF
       END SELECT
 
       DO ispin = 1, nspins
          CALL dbcsr_release(mo_coeff_b(ispin))
       END DO
+      IF (PRESENT(atom_gradient)) THEN
+         DO atom = 1, SIZE(kind_of)
+            atom_gradient(:, atom) = independent_force(kind_of(atom))%fock_4c(:, atom_of_kind(atom))
+         END DO
+         strain_gradient = independent_strain
+         CALL para_env%sum(atom_gradient)
+         CALL para_env%sum(strain_gradient)
+         DO kind = 1, SIZE(independent_force)
+            DEALLOCATE (independent_force(kind)%fock_4c)
+         END DO
+      END IF
 
       CALL timestop(handle)
 

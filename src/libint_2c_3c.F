@@ -16,6 +16,7 @@ MODULE libint_2c_3c
                                               coulomb3
    USE input_constants,                 ONLY: do_potential_coulomb,&
                                               do_potential_id,&
+                                              do_potential_long,&
                                               do_potential_mix_cl_trunc,&
                                               do_potential_short,&
                                               do_potential_truncated
@@ -36,7 +37,8 @@ MODULE libint_2c_3c
    USE orbital_pointers,                ONLY: nco,&
                                               ncoset
    USE r12_fundamentals,                ONLY: compute_r12_fundamentals
-   USE t_c_g0,                          ONLY: get_lmax_init
+   USE t_c_g0,                          ONLY: get_lmax_init,&
+                                              t_c_g0_response
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -285,7 +287,7 @@ CONTAINS
           .OR. op == do_potential_mix_cl_trunc) THEN
          dr_bc = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ac = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op == do_potential_coulomb) THEN
+      ELSE IF (op == do_potential_coulomb .OR. op == do_potential_long) THEN
          dr_bc = 1000000.0_dp
          dr_ac = 1000000.0_dp
       END IF
@@ -518,10 +520,14 @@ CONTAINS
 
       INTEGER :: a_offset, a_start, b_offset, b_start, c_offset, c_start, i, i_deriv, ipgf, j, &
          jpgf, k, kpgf, li, lj, lk, ncart, ncoa, ncob, ncoc, op, p1, p2, p3
-      LOGICAL                                            :: do_ext
-      REAL(dp)                                           :: dr_ab, dr_ac, dr_bc, zeti, zetj, zetk
+      LOGICAL                                            :: do_ext, interpolate_response, &
+                                                            response_active
+      REAL(dp)                                           :: dr_ab, dr_ac, dr_bc, t_response(3, 2), &
+                                                            zeti, zetj, zetk
       REAL(dp), DIMENSION(3)                             :: der_abc_1_ext_prv, der_abc_2_ext_prv
-      TYPE(eri_primitive_data_type)                      :: params
+      REAL(dp), POINTER                                  :: p_response(:)
+      TYPE(cp_libint_t)                                  :: response_lib
+      TYPE(eri_primitive_data_type)                      :: params, response_params
 
       CPASSERT(context%derivative_order_3c == 1)
       CPASSERT(context%library_3c == library_libint)
@@ -536,12 +542,18 @@ CONTAINS
       dr_ac = 0.0_dp
 
       op = potential_parameter%potential_type
+      interpolate_response = op == do_potential_truncated .OR. op == do_potential_mix_cl_trunc
+      NULLIFY (p_response)
+      IF (interpolate_response) THEN
+         CALL cp_libint_init_3eri(response_lib, MAX(la_max, lb_max, lc_max))
+         CALL cp_libint_set_contrdepth(response_lib, 1)
+      END IF
 
       IF (op == do_potential_truncated .OR. op == do_potential_short &
           .OR. op == do_potential_mix_cl_trunc) THEN
          dr_bc = potential_parameter%cutoff_radius*cutoff_screen_factor
          dr_ac = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (op == do_potential_coulomb) THEN
+      ELSE IF (op == do_potential_coulomb .OR. op == do_potential_long) THEN
          dr_bc = 1000000.0_dp
          dr_ac = 1000000.0_dp
       END IF
@@ -584,6 +596,14 @@ CONTAINS
                   CALL cp_libint_set_params_eri_deriv(context%lib_3c, params, [1, 2, 3, 4], params%prepared_max_order)
                END IF
 
+               response_active = .FALSE.
+               IF (interpolate_response) THEN
+                  CALL set_params_3c_response(response_params, ra, rb, rc, zeti, zetj, zetk, &
+                                              la_max, lb_max, lc_max, potential_parameter, response_active, t_response)
+                  IF (response_active) CALL cp_libint_set_params_eri(response_lib, response_params, [1, 2, 3, 4], &
+                                                                     response_params%prepared_max_order)
+               END IF
+
                DO li = la_min, la_max
                   a_offset = a_start + ncoset(li - 1)
                   ncoa = nco(li)
@@ -597,6 +617,15 @@ CONTAINS
                         ncart = ncoa*ncob*ncoc
 
                         CALL cp_libint_get_3eri_derivs(li, lj, lk, context%lib_3c, context%derivative_work_3c)
+                        IF (response_active) THEN
+                           CALL cp_libint_get_3eris(li, lj, lk, response_lib, p_response)
+                           ASSOCIATE (deriv => context%derivative_work_3c(1:ncart, :))
+                              DO i_deriv = 1, 3
+                                 deriv(:, i_deriv + 3) = deriv(:, i_deriv + 3) + t_response(i_deriv, 1)*p_response
+                                 deriv(:, i_deriv) = deriv(:, i_deriv) + t_response(i_deriv, 2)*p_response
+                              END DO
+                           END ASSOCIATE
+                        END IF
 
                         DO i_deriv = 1, 3
                            IF (do_ext) THEN
@@ -626,6 +655,8 @@ CONTAINS
                !swap centers 3 and 4 to compute (c|ab) with lb < la
                IF (lb_min < la_max) THEN
                   CALL cp_libint_set_params_eri_deriv(context%lib_3c, params, [1, 2, 4, 3], params%prepared_max_order)
+                  IF (response_active) CALL cp_libint_set_params_eri(response_lib, response_params, [1, 2, 4, 3], &
+                                                                     response_params%prepared_max_order)
                END IF
 
                DO lj = lb_min, lb_max
@@ -640,6 +671,15 @@ CONTAINS
 
                         ncart = ncoa*ncob*ncoc
                         CALL cp_libint_get_3eri_derivs(lj, li, lk, context%lib_3c, context%derivative_work_3c)
+                        IF (response_active) THEN
+                           CALL cp_libint_get_3eris(lj, li, lk, response_lib, p_response)
+                           ASSOCIATE (deriv => context%derivative_work_3c(1:ncart, :))
+                              DO i_deriv = 1, 3
+                                 deriv(:, i_deriv) = deriv(:, i_deriv) + t_response(i_deriv, 1)*p_response
+                                 deriv(:, i_deriv + 3) = deriv(:, i_deriv + 3) + t_response(i_deriv, 2)*p_response
+                              END DO
+                           END ASSOCIATE
+                        END IF
 
                         DO i_deriv = 1, 3
                            IF (do_ext) THEN
@@ -673,7 +713,77 @@ CONTAINS
       IF (PRESENT(der_abc_1_ext)) der_abc_1_ext = der_abc_1_ext_prv
       IF (PRESENT(der_abc_2_ext)) der_abc_2_ext = der_abc_2_ext_prv
 
+      IF (interpolate_response) CALL cp_libint_cleanup_3eri(response_lib)
+
    END SUBROUTINE compute_coulomb_3c_derivs
+
+! **************************************************************************************************
+!> \brief Moment-response residual for the unchanged three-center forward recurrence.
+!>        Separately fitted moments need not satisfy dF_m/dT=-F_{m+1}. The Gaussian-product
+!>        prefactor and recurrence coefficients retain their ordinary Libint derivatives.
+!> \param params Forward recurrence with residual moments, including its original prefactor.
+!> \param ri First Gaussian product center.
+!> \param rj Second Gaussian product center.
+!> \param rk Auxiliary Gaussian center.
+!> \param zeti First Gaussian exponent.
+!> \param zetj Second Gaussian exponent.
+!> \param zetk Auxiliary Gaussian exponent.
+!> \param li_max Maximum first-center angular momentum.
+!> \param lj_max Maximum second-center angular momentum.
+!> \param lk_max Maximum auxiliary-center angular momentum.
+!> \param potential Original interaction and fixed cutoff.
+!> \param active Whether the original interpolation has a nonzero derivative residual.
+!> \param t_response Derivatives of T with respect to the first and second centers.
+! **************************************************************************************************
+   SUBROUTINE set_params_3c_response(params, ri, rj, rk, zeti, zetj, zetk, li_max, lj_max, lk_max, &
+                                     potential, active, t_response)
+      TYPE(eri_primitive_data_type), INTENT(INOUT)       :: params
+      REAL(dp), INTENT(IN)                               :: ri(3), rj(3), rk(3), zeti, zetj, zetk
+      INTEGER, INTENT(IN)                                :: li_max, lj_max, lk_max
+      TYPE(coulomb_operator_type), INTENT(IN)            :: potential
+      LOGICAL, INTENT(OUT)                               :: active
+      REAL(dp), INTENT(OUT)                              :: t_response(3, 2)
+
+      INTEGER                                            :: last
+      LOGICAL                                            :: use_gamma
+      REAL(dp)                                           :: gammaq, moments(prim_data_f_size), &
+                                                            prefac, r, response(prim_data_f_size), &
+                                                            scale, t
+
+      active = .FALSE.
+      t_response = 0.0_dp
+      params%prepared_max_order = li_max + lj_max + lk_max
+      last = params%prepared_max_order + 1
+      params%centers(:, 1) = rk
+      params%centers(:, 2) = rk
+      params%centers(:, 3) = rj
+      params%centers(:, 4) = ri
+      params%exponents = [zetk, 0.0_dp, zetj, zeti]
+      params%P = rk
+      gammaq = zeti + zetj
+      params%ZetaInv = 1.0_dp/zetk
+      params%EtaInv = 1.0_dp/gammaq
+      params%ZetapEtaInv = 1.0_dp/(zetk + gammaq)
+      params%Q = (zeti*ri + zetj*rj)*params%EtaInv
+      params%W = (zetk*rk + gammaq*params%Q)*params%ZetapEtaInv
+      params%Rho = zetk*gammaq*params%ZetapEtaInv
+      r = potential%cutoff_radius*SQRT(params%Rho)
+      t = params%Rho*SUM((params%Q - rk)**2)
+      CALL t_c_g0_response(moments, response, use_gamma, r, t, last)
+      IF (use_gamma) RETURN
+      scale = 1.0_dp
+      IF (potential%potential_type == do_potential_mix_cl_trunc) THEN
+         scale = potential%scale_coulomb + potential%scale_longrange
+      END IF
+      prefac = scale*2.0_dp*pi/params%Rho*SQRT((pi*params%ZetapEtaInv)**3)* &
+               EXP(-zeti*zetj*params%EtaInv*SUM((rj - ri)**2))
+      params%Fm = 0.0_dp
+      params%Fm(:last) = prefac*(response(:last) + moments(2:last + 1))
+      IF (.NOT. ANY(params%Fm(:last) /= 0.0_dp)) RETURN
+      t_response(:, 1) = (2.0_dp*params%Rho*zeti*params%EtaInv)*(params%Q - rk)
+      t_response(:, 2) = (2.0_dp*params%Rho*zetj*params%EtaInv)*(params%Q - rk)
+      active = .TRUE.
+   END SUBROUTINE set_params_3c_response
 
 ! **************************************************************************************************
 !> \brief Computes the 2-center electron repulsion integrals (a|b) for a given set of cartesian
@@ -752,7 +862,8 @@ CONTAINS
           potential_parameter%potential_type == do_potential_short .OR. &
           potential_parameter%potential_type == do_potential_mix_cl_trunc) THEN
          dr_ab = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (potential_parameter%potential_type == do_potential_coulomb) THEN
+      ELSE IF (potential_parameter%potential_type == do_potential_coulomb .OR. &
+               potential_parameter%potential_type == do_potential_long) THEN
          dr_ab = 1000000.0_dp
       END IF
 
@@ -897,7 +1008,10 @@ CONTAINS
       INTEGER                                            :: a_offset, a_start, b_offset, b_start, i, &
                                                             i_deriv, ipgf, j, jpgf, li, lj, ncoa, &
                                                             ncob, p1, p2
-      REAL(dp)                                           :: dr_ab, zeti, zetj
+      LOGICAL                                            :: interpolate_response, response_active
+      REAL(dp)                                           :: dr_ab, t_response(3), zeti, zetj
+      REAL(dp), POINTER                                  :: p_response(:)
+      TYPE(cp_libint_t)                                  :: response_lib
       TYPE(eri_primitive_data_type)                      :: params
 
       CPASSERT(context%derivative_order_2c == 1)
@@ -908,13 +1022,22 @@ CONTAINS
       END IF
       IF (.NOT. ALLOCATED(context%derivative_work_2c)) ALLOCATE (context%derivative_work_2c(nco(la_max)*nco(lb_max), 3))
 
+      interpolate_response = potential_parameter%potential_type == do_potential_truncated .OR. &
+                             potential_parameter%potential_type == do_potential_mix_cl_trunc
+      NULLIFY (p_response)
+      IF (interpolate_response) THEN
+         CALL cp_libint_init_2eri(response_lib, MAX(la_max, lb_max))
+         CALL cp_libint_set_contrdepth(response_lib, 1)
+      END IF
+
       dr_ab = 0.0_dp
 
       IF (potential_parameter%potential_type == do_potential_truncated .OR. &
           potential_parameter%potential_type == do_potential_short .OR. &
           potential_parameter%potential_type == do_potential_mix_cl_trunc) THEN
          dr_ab = potential_parameter%cutoff_radius*cutoff_screen_factor
-      ELSE IF (potential_parameter%potential_type == do_potential_coulomb) THEN
+      ELSE IF (potential_parameter%potential_type == do_potential_coulomb .OR. &
+               potential_parameter%potential_type == do_potential_long) THEN
          dr_ab = 1000000.0_dp
       END IF
 
@@ -933,6 +1056,11 @@ CONTAINS
             CALL prepare_2c_primitive(ra, rb, zeti, zetj, la_max + lb_max + 1, &
                                       potential_parameter, params)
             CALL cp_libint_set_params_eri_deriv(context%lib_2c, params, [1, 2, 3, 4], params%prepared_max_order)
+            response_active = .FALSE.
+            IF (interpolate_response) THEN
+               CALL set_params_2c_response(response_lib, ra, rb, zeti, zetj, la_max, lb_max, &
+                                           potential_parameter, response_active, t_response)
+            END IF
 
             DO li = la_min, la_max
                a_offset = a_start + ncoset(li - 1)
@@ -942,6 +1070,7 @@ CONTAINS
                   ncob = nco(lj)
 
                   CALL cp_libint_get_2eri_derivs(li, lj, context%lib_2c, context%derivative_work_2c)
+                  IF (response_active) CALL cp_libint_get_2eris(li, lj, response_lib, p_response)
 
                   DO i_deriv = 1, 3
                      DO j = 1, ncob
@@ -949,6 +1078,10 @@ CONTAINS
                         DO i = 1, ncoa
                            p2 = p1 + i
                            der_ab(a_offset + i, b_offset + j, i_deriv) = context%derivative_work_2c(p2, i_deriv)
+                           IF (response_active) THEN
+                              der_ab(a_offset + i, b_offset + j, i_deriv) = &
+                                 der_ab(a_offset + i, b_offset + j, i_deriv) + t_response(i_deriv)*p_response(p2)
+                           END IF
                         END DO
                      END DO
                   END DO
@@ -958,6 +1091,70 @@ CONTAINS
          END DO
       END DO
 
+      IF (interpolate_response) CALL cp_libint_cleanup_2eri(response_lib)
+
    END SUBROUTINE compute_coulomb_2c_derivs
+
+! **************************************************************************************************
+!> \brief ...
+!> \param lib ...
+!> \param rj ...
+!> \param rk ...
+!> \param zetj ...
+!> \param zetk ...
+!> \param lj_max ...
+!> \param lk_max ...
+!> \param potential ...
+!> \param active ...
+!> \param t_response ...
+!> The moment polynomials are fitted separately. Their geometry derivative therefore
+!> contains (dF_m/dT + F_{m+1}) dT in addition to the ordinary integral recurrence.
+!> Evaluate this residual with the same forward recurrence and unchanged geometry.
+! **************************************************************************************************
+   SUBROUTINE set_params_2c_response(lib, rj, rk, zetj, zetk, lj_max, lk_max, potential, active, t_response)
+      TYPE(cp_libint_t), INTENT(INOUT)                   :: lib
+      REAL(dp), INTENT(IN)                               :: rj(3), rk(3), zetj, zetk
+      INTEGER, INTENT(IN)                                :: lj_max, lk_max
+      TYPE(coulomb_operator_type), INTENT(IN)            :: potential
+      LOGICAL, INTENT(OUT)                               :: active
+      REAL(dp), INTENT(OUT)                              :: t_response(3)
+
+      INTEGER                                            :: last
+      LOGICAL                                            :: use_gamma
+      REAL(dp)                                           :: moments(prim_data_f_size), prefac, r, &
+                                                            response(prim_data_f_size), scale, t
+      TYPE(eri_primitive_data_type)                      :: params
+
+      active = .FALSE.
+      t_response = 0.0_dp
+      params%prepared_max_order = lj_max + lk_max
+      last = params%prepared_max_order + 1
+      params%centers(:, 1) = rk
+      params%centers(:, 2) = rk
+      params%centers(:, 3) = rj
+      params%centers(:, 4) = rj
+      params%exponents = [zetk, 0.0_dp, zetj, 0.0_dp]
+      params%P = rk
+      params%Q = rj
+      params%ZetaInv = 1.0_dp/zetk
+      params%EtaInv = 1.0_dp/zetj
+      params%ZetapEtaInv = 1.0_dp/(zetk + zetj)
+      params%Rho = zetk*zetj/(zetk + zetj)
+      params%W = (zetk*rk + zetj*rj)*params%ZetapEtaInv
+      r = potential%cutoff_radius*SQRT(params%Rho)
+      t = params%Rho*SUM((rj - rk)**2)
+      CALL t_c_g0_response(moments, response, use_gamma, r, t, last)
+      IF (use_gamma) RETURN
+      scale = 1.0_dp
+      IF (potential%potential_type == do_potential_mix_cl_trunc) THEN
+         scale = potential%scale_coulomb + potential%scale_longrange
+      END IF
+      prefac = scale*2.0_dp*pi/params%Rho*SQRT((pi*params%ZetapEtaInv)**3)
+      params%Fm(:last) = prefac*(response(:last) + moments(2:last + 1))
+      IF (.NOT. ANY(params%Fm(:last) /= 0.0_dp)) RETURN
+      t_response = 2.0_dp*params%Rho*(rj - rk)
+      CALL cp_libint_set_params_eri(lib, params, [1, 2, 3, 4], params%prepared_max_order)
+      active = .TRUE.
+   END SUBROUTINE set_params_2c_response
 
 END MODULE libint_2c_3c

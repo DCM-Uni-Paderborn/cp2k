@@ -7,8 +7,8 @@
 
 ! **************************************************************************************************
 !> \brief Inverse USPP fields on native PW rows and real/imaginary Quickstep AO matrices.
-!>        This development adapter replicates AO columns and dense AO contractions.
-!>        It does not change the reference SCF representation or supply missing augmentation.
+!>        Point rows and projector contractions use the native PW communicator.
+!>        AO columns and the returned dense operators remain replicated.
 ! **************************************************************************************************
 MODULE qs_upf_inverse_grid
    USE cp_dbcsr_api,                    ONLY: &
@@ -17,48 +17,48 @@ MODULE qs_upf_inverse_grid
         dbcsr_iterator_start, dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_put_block, &
         dbcsr_release, dbcsr_type, dbcsr_type_antisymmetric, dbcsr_type_no_symmetry, &
         dbcsr_type_symmetric
-   USE kinds,                           ONLY: dp
+   USE gaussian_basis_fields,           ONLY: gaussian_basis_fields_periodic
+   USE kinds,                           ONLY: dp,&
+                                              int_8
    USE mathlib,                         ONLY: invmat
-   USE message_passing,                 ONLY: mp_comm_self,&
+   USE message_passing,                 ONLY: mp_comm_congruent,&
+                                              mp_comm_ident,&
+                                              mp_comm_self,&
                                               mp_comm_type
-   USE particle_types,                  ONLY: particle_type
    USE pw_grid_types,                   ONLY: PW_MODE_DISTRIBUTED,&
                                               PW_MODE_LOCAL,&
                                               pw_grid_type
    USE pw_types,                        ONLY: pw_r3d_rs_type
-   USE qs_kind_types,                   ONLY: qs_kind_type
-   USE qs_ks_types,                     ONLY: get_ks_env,&
-                                              qs_ks_env_type
-   USE qs_upf_inverse,                  ONLY: qs_upf_inverse_from_ks,&
+   USE qs_ks_types,                     ONLY: qs_ks_env_type
+   USE qs_upf_inverse,                  ONLY: max_point_field_bytes,&
+                                              qs_upf_inverse_block_size,&
+                                              qs_upf_inverse_evaluate,&
+                                              qs_upf_inverse_from_ks,&
                                               qs_upf_inverse_release,&
                                               qs_upf_inverse_response,&
-                                              qs_upf_inverse_type,&
-                                              split_reconstruction
+                                              qs_upf_inverse_type
    USE qs_upf_inverse_augmentation,     ONLY: qs_upf_inverse_augmentation_collocate,&
                                               qs_upf_inverse_augmentation_fourier_collocate,&
                                               qs_upf_inverse_augmentation_fourier_integrate,&
                                               qs_upf_inverse_augmentation_fourier_response,&
                                               qs_upf_inverse_augmentation_integrate,&
-                                              qs_upf_inverse_augmentation_type,&
-                                              qs_upf_inverse_kinetic_collocate,&
+                                              qs_upf_inverse_augmentation_type
+   USE qs_upf_inverse_density,          ONLY: qs_upf_inverse_kinetic_collocate,&
                                               qs_upf_inverse_kinetic_operator
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_grid_type
-   USE qs_uspp_types,                   ONLY: qs_uspp_type
-   USE upf_inverse,                     ONLY: upf_inverse_basis,&
-                                              upf_inverse_fields_init,&
-                                              upf_inverse_kinetic_type
+   USE upf_inverse,                     ONLY: upf_inverse_kinetic_type
    USE upf_inverse_quadrature,          ONLY: upf_inverse_pair,&
                                               upf_inverse_pair_response,&
+                                              upf_inverse_projector_density,&
+                                              upf_inverse_projector_pair,&
                                               upf_inverse_semilocal_pair,&
                                               upf_inverse_semilocal_response,&
                                               upf_inverse_smooth_density
-   USE upf_radial_fields,               ONLY: upf_radial_fields_type
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
 
-   ! Composite midpoint quadrature of the compact reconstruction products.
    INTEGER, PARAMETER :: subdivisions = 2, interpolation_order = 8
 
    PUBLIC :: qs_upf_inverse_grid_type, qs_upf_inverse_grid_prepare, qs_upf_inverse_grid_release
@@ -67,7 +67,12 @@ MODULE qs_upf_inverse_grid
    PUBLIC :: qs_upf_inverse_grid_collocate_dense, qs_upf_inverse_grid_integrate_dense, &
              qs_upf_inverse_grid_metric_dense
    PUBLIC :: qs_upf_inverse_matrix_gather, qs_upf_inverse_matrix_scatter
-   PUBLIC :: qs_upf_inverse_grid_response
+   PUBLIC :: qs_upf_inverse_grid_response, qs_upf_inverse_grid_charge_type
+   PUBLIC :: qs_upf_inverse_grid_gaussian_operator
+
+   TYPE qs_upf_inverse_grid_charge_type
+      COMPLEX(dp), ALLOCATABLE :: operator(:, :), derivative(:, :)
+   END TYPE qs_upf_inverse_grid_charge_type
 
 CONTAINS
 
@@ -81,23 +86,28 @@ CONTAINS
 !> \param reduced_k Reduced Bloch vector of the physical KS cell.
 !> \param frame New owned adapter; neither the grid nor the KS environment is modified.
 !> \param info Inverse-factorization status.
-!> \param atom_local Optional nonoverlapping one-center inverse.
+!> \param atom_local Optional one-center reconstruction with native Gaussian projector integrals.
 !> \param direct Use original projectors and soft orbitals without reconstruction.
+!> \param store_fields Override the bounded default cache for dense reference or streamed evaluation.
+!> \param basis_type Native basis role, ORB by default.
+!> \param center_rotations Fixed reference group for the full GAPW atom integrals.
+!> \param refine Use moving atomic quadrature for the compact orbital terms.
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_grid_prepare(ks_env, grid, images, reduced_k, frame, info, atom_local, direct)
+   SUBROUTINE qs_upf_inverse_grid_prepare(ks_env, grid, images, reduced_k, frame, info, atom_local, direct, store_fields, &
+                                          basis_type, center_rotations, refine)
       TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
       TYPE(pw_grid_type), INTENT(IN)                     :: grid
       INTEGER, INTENT(IN)                                :: images(:, :)
       REAL(dp), INTENT(IN)                               :: reduced_k(3)
       TYPE(qs_upf_inverse_grid_type), INTENT(OUT)        :: frame
       INTEGER, INTENT(OUT)                               :: info
-      LOGICAL, INTENT(IN), OPTIONAL                      :: atom_local, direct
+      LOGICAL, INTENT(IN), OPTIONAL                      :: atom_local, direct, store_fields
+      CHARACTER(LEN=*), INTENT(IN), OPTIONAL             :: basis_type
+      REAL(dp), INTENT(IN), OPTIONAL                     :: center_rotations(:, :, :)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: refine
 
-      INTEGER                                            :: axis, ix, iy, iz, n, point
-      INTEGER, ALLOCATABLE                               :: patch_center(:)
-      LOGICAL                                            :: refine
-      REAL(dp), ALLOCATABLE                              :: metric_weights(:), points(:, :), &
-                                                            weights(:)
+      INTEGER                                            :: ix, iy, iz, n, point
+      REAL(dp), ALLOCATABLE                              :: points(:, :), weights(:)
       TYPE(mp_comm_type)                                 :: comm
 
       frame%bounds = grid%bounds
@@ -128,64 +138,41 @@ CONTAINS
             END DO
          END DO
       END DO
-      refine = .TRUE.
-      IF (PRESENT(direct)) refine = .NOT. direct
-      IF (refine) THEN
-         CALL reconstruction_quadrature(frame, ks_env, points, weights, metric_weights, patch_center)
+      CALL qs_upf_inverse_from_ks(ks_env, points, weights, images, reduced_k, comm, frame%ao, info, atom_local, direct, &
+                                  store_fields, basis_type, center_rotations)
+      IF (info /= 0) RETURN
+      IF (PRESENT(refine)) THEN
+         IF (refine .AND. .NOT. frame%ao%direct .AND. ALL(frame%ao%periodicity == 1)) THEN
+            CALL reconstruction_quadrature(frame, points, weights)
+            CALL MOVE_ALLOC(points, frame%orbital_points)
+            CALL MOVE_ALLOC(weights, frame%orbital_weights)
+            ALLOCATE (frame%row_center(SIZE(frame%orbital_weights)))
+            frame%row_center(:n) = 0
+            point = SIZE(frame%patch_center)
+            frame%row_center(n + 1:n + point) = frame%patch_center
+            frame%row_center(n + point + 1:) = -frame%patch_center
+         END IF
       END IF
-      CALL qs_upf_inverse_from_ks(ks_env, points, weights, images, reduced_k, comm, frame%ao, info, atom_local, direct)
-      IF (info /= 0 .OR. .NOT. refine) RETURN
-      frame%ao%coarse_points = n
-      frame%ao%patch_points = SIZE(patch_center)
-      CALL MOVE_ALLOC(patch_center, frame%ao%patch_center)
-      CALL MOVE_ALLOC(metric_weights, frame%ao%metric_weights)
-      CALL split_reconstruction(frame%ao, frame%ao%delta)
-      CALL upf_inverse_basis(frame%ao%gaussian, frame%ao%delta, frame%ao%coefficients, frame%ao%soft)
-      DO axis = 1, 3
-         CALL split_reconstruction(frame%ao, frame%ao%delta_gradient(:, :, axis))
-         CALL upf_inverse_basis(frame%ao%gaussian_gradient(:, :, axis), frame%ao%delta_gradient(:, :, axis), &
-                                frame%ao%coefficients, frame%ao%soft_gradient(:, :, axis))
-      END DO
+      IF (.NOT. PRESENT(store_fields)) CALL cache_gamma_fields(frame)
    END SUBROUTINE qs_upf_inverse_grid_prepare
 
+!> \brief Build atom-centered midpoint samples and their local GPW interpolation stencils.
+!> \param frame Prepared inverse frame that owns the interpolation stencils.
+!> \param points Native grid followed by two copies of each atom-centered sample.
+!> \param weights Signed integration weights for the orbital products.
 ! **************************************************************************************************
-!> \brief Sample each compact density correction on a translated fine lattice centered on its atom.
-!>        The transpose of the potential interpolation deposits the density on the GPW grid.
-!> \param frame Native grid geometry and local indices of the interpolation stencil.
-!> \param ks_env Atomic positions and original UPF radial fields.
-!> \param points Global grid samples followed by the two copies of each atom-centered sample.
-!> \param weights Signed volume weights used for the density and potential.
-!> \param metric_weights Weights with unique ownership across overlapping MPI halos.
-!> \param patch_center Reconstruction center of each additional quadrature point.
-! **************************************************************************************************
-   SUBROUTINE reconstruction_quadrature(frame, ks_env, points, weights, metric_weights, patch_center)
+   SUBROUTINE reconstruction_quadrature(frame, points, weights)
       TYPE(qs_upf_inverse_grid_type), INTENT(INOUT)      :: frame
-      TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
       REAL(dp), ALLOCATABLE, INTENT(INOUT)               :: points(:, :), weights(:)
-      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: metric_weights(:)
-      INTEGER, ALLOCATABLE, INTENT(OUT)                  :: patch_center(:)
 
       INTEGER :: axis, base(3), box(3), center, count, extent(3), &
          grid_indices(interpolation_order, 3), i, info, j, kind, n, nc, owner(3), pass, q(3), &
          step(3), x, y, z
       REAL(dp)                                           :: coord(3), fraction, inverse_dh(3, 3), &
                                                             offset(3), origin(3), radius, width(3)
-      REAL(dp), ALLOCATABLE                              :: radii(:), refined(:, :)
-      TYPE(particle_type), POINTER                       :: atoms(:)
-      TYPE(qs_kind_type), POINTER                        :: kinds(:)
-      TYPE(qs_uspp_type), POINTER                        :: uspp
-      TYPE(upf_radial_fields_type)                       :: beta, delta
+      REAL(dp), ALLOCATABLE                              :: refined(:, :)
 
-      CALL get_ks_env(ks_env, qs_kind_set=kinds, particle_set=atoms, uspp=uspp)
-      CPASSERT(ASSOCIATED(kinds) .AND. ASSOCIATED(atoms) .AND. ASSOCIATED(uspp))
-      nc = SIZE(uspp%center_atoms)
-      ALLOCATE (radii(SIZE(kinds)), SOURCE=-1.0_dp)
-      DO center = 1, nc
-         kind = uspp%center_kinds(center)
-         IF (radii(kind) >= 0.0_dp) CYCLE
-         CALL upf_inverse_fields_init(kinds(kind)%sgp_potential%upf_data, beta, delta)
-         radii(kind) = delta%radius
-      END DO
+      nc = SIZE(frame%ao%center_atoms)
       n = SIZE(weights)
       inverse_dh = frame%dh
       CALL invmat(inverse_dh, info)
@@ -197,9 +184,10 @@ CONTAINS
       DO pass = 1, 2
          count = 0
          DO center = 1, nc
-            radius = radii(uspp%center_kinds(center))
+            kind = frame%ao%center_kinds(center)
+            radius = frame%ao%delta_cache(kind)%radius
             IF (radius <= 0.0_dp) CYCLE
-            origin = MATMUL(inverse_dh, atoms(uspp%center_atoms(center))%r)
+            origin = MATMUL(inverse_dh, frame%ao%positions(:, frame%ao%center_atoms(center)))
             box = CEILING(radius*width*subdivisions + 0.5_dp)
             IF (pass == 1) THEN
                DO axis = 1, 3
@@ -234,22 +222,22 @@ CONTAINS
                      IF (pass == 1) CYCLE
                      frame%patch_index(:, :, count) = grid_indices
                      frame%patch_offset(:, count) = step
-                     patch_center(count) = center
+                     frame%patch_center(count) = center
                      refined(:, n + count) = MATMUL(frame%dh, MODULO(coord, REAL(frame%npts, dp)))
                      ! A unique coarse node owns each metric contribution across MPI quadrature halos.
                      owner = MODULO(base, frame%npts) + frame%bounds(1, :)
                      IF (ALL(owner >= frame%bounds_local(1, :)) .AND. ALL(owner <= frame%bounds_local(2, :))) THEN
-                        metric_weights(n + count) = frame%dvol/REAL(subdivisions**3, dp)
+                        frame%metric_weights(n + count) = frame%dvol/REAL(subdivisions**3, dp)
                      END IF
                   END DO
                END DO
             END DO
          END DO
          IF (pass == 1) THEN
-            ALLOCATE (frame%patch_index(interpolation_order, 3, count), frame%patch_offset(3, count), patch_center(count), &
-                      refined(3, n + 2*count), metric_weights(n + 2*count))
+            ALLOCATE (frame%patch_index(interpolation_order, 3, count), frame%patch_offset(3, count), frame%patch_center(count), &
+                      refined(3, n + 2*count), frame%metric_weights(n + 2*count))
             refined(:, :n) = points
-            metric_weights = 0.0_dp
+            frame%metric_weights = 0.0_dp
          END IF
       END DO
       refined(:, n + count + 1:) = refined(:, n + 1:n + count)
@@ -259,11 +247,10 @@ CONTAINS
       weights(:n) = frame%dvol
       weights(n + 1:n + count) = frame%dvol/REAL(subdivisions**3, dp)
       weights(n + count + 1:) = -weights(n + 1:n + count)
-      metric_weights(:n) = weights(:n)
-      metric_weights(n + count + 1:) = -metric_weights(n + 1:n + count)
+      frame%metric_weights(:n) = weights(:n)
+      frame%metric_weights(n + count + 1:) = -frame%metric_weights(n + 1:n + count)
    END SUBROUTINE reconstruction_quadrature
 
-! **************************************************************************************************
 !> \brief Keep each periodic fine node once when a reconstruction sphere intersects its own images.
 !> \param q Fine-grid offset within the bounding box of the sphere.
 !> \param box Maximum offsets in each direction.
@@ -331,13 +318,143 @@ CONTAINS
    END SUBROUTINE cardinal_stencil
 
 ! **************************************************************************************************
+!> \brief Select the orbital quadrature, retaining the native samples for original UPF terms.
+!> \param frame Prepared inverse frame.
+!> \param points Orbital sampling coordinates.
+!> \param weights Weights for contractions with interpolated potentials.
+!> \param metric_weights Weights with unique ownership across overlapping MPI halos.
+! **************************************************************************************************
+   SUBROUTINE orbital_samples(frame, points, weights, metric_weights)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN), TARGET :: frame
+      REAL(dp), INTENT(OUT), POINTER                     :: points(:, :), weights(:), &
+                                                            metric_weights(:)
+
+      points => frame%ao%points
+      weights => frame%ao%weights
+      metric_weights => frame%ao%weights
+      IF (ALLOCATED(frame%orbital_points)) THEN
+         points => frame%orbital_points
+         weights => frame%orbital_weights
+         metric_weights => frame%metric_weights
+      END IF
+   END SUBROUTINE orbital_samples
+
+!> \brief Evaluate the same orbital partition for values, gradients and geometry derivatives.
+!> \param frame Prepared inverse frame.
+!> \param lo First sampling row.
+!> \param hi Last sampling row.
+!> \param soft Soft orbital samples in the chosen partition.
+!> \param gradient Spatial gradients of the partitioned soft orbitals.
+!> \param soft_response Joint derivative of the orbital samples.
+!> \param gradient_response Joint derivative of their spatial gradients.
+!> \param point_response Motion of the selected sampling points.
+!> \param atom_response Atomic displacements.
+!> \param cell_response Cell deformation.
+!> \param reduced_k_response Change in the reduced Bloch vector.
+!> \param coefficients_response Derivative of the original inverse coefficients.
+! **************************************************************************************************
+   SUBROUTINE evaluate_rows(frame, lo, hi, soft, gradient, soft_response, gradient_response, &
+                            point_response, atom_response, cell_response, reduced_k_response, coefficients_response)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+      INTEGER, INTENT(IN)                                :: lo, hi
+      COMPLEX(dp), INTENT(OUT)                           :: soft(:, :)
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: gradient(:, :, :), soft_response(:, :), &
+                                                            gradient_response(:, :, :)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: point_response(:, :), &
+                                                            atom_response(:, :), &
+                                                            cell_response(3, 3), &
+                                                            reduced_k_response(3)
+      COMPLEX(dp), INTENT(IN), OPTIONAL                  :: coefficients_response(:, :)
+
+      IF (ALLOCATED(frame%orbital_points)) THEN
+         CALL qs_upf_inverse_evaluate(frame%ao, frame%orbital_points(:, lo:hi), soft, gradient, soft_response, &
+                                      gradient_response, point_response, atom_response, cell_response, reduced_k_response, &
+                                      coefficients_response, row_center=frame%row_center(lo:hi))
+      ELSE
+         CALL qs_upf_inverse_evaluate(frame%ao, frame%ao%points(:, lo:hi), soft, gradient, soft_response, &
+                                      gradient_response, point_response, atom_response, cell_response, reduced_k_response, &
+                                      coefficients_response)
+      END IF
+   END SUBROUTINE evaluate_rows
+
+!> \brief Move each fine lattice with its atom relative to the strained native grid.
+!> \param frame Prepared orbital quadrature.
+!> \param strain Cartesian strain of the cell.
+!> \param atom_response Atomic displacements.
+!> \param motion Motion relative to the strained native grid in mesh coordinates.
+!> \param dpoints Affine point displacements, updated to follow the atoms on the fine lattices.
+! **************************************************************************************************
+   SUBROUTINE orbital_motion(frame, strain, atom_response, motion, dpoints)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+      REAL(dp), INTENT(IN)                               :: strain(3, 3), atom_response(:, :)
+      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: motion(:, :)
+      REAL(dp), INTENT(INOUT)                            :: dpoints(:, :)
+
+      INTEGER                                            :: atom, center, info, n, np, p
+      REAL(dp)                                           :: inverse_dh(3, 3), relative(3)
+
+      inverse_dh = frame%dh
+      CALL invmat(inverse_dh, info)
+      CPASSERT(info == 0)
+      ALLOCATE (motion(3, SIZE(frame%ao%center_atoms)))
+      DO center = 1, SIZE(frame%ao%center_atoms)
+         atom = frame%ao%center_atoms(center)
+         relative = atom_response(:, atom) - MATMUL(strain, frame%ao%positions(:, atom))
+         motion(:, center) = MATMUL(inverse_dh, relative)
+      END DO
+      n = SIZE(frame%ao%weights)
+      np = SIZE(frame%patch_center)
+      DO p = 1, np
+         center = frame%patch_center(p)
+         dpoints(:, n + p) = dpoints(:, n + p) + MATMUL(frame%dh, motion(:, center))
+         dpoints(:, n + np + p) = dpoints(:, n + p)
+      END DO
+   END SUBROUTINE orbital_motion
+
+!> \brief Keep the real soft fields for repeated electronic operations on a Gamma grid.
+!>        The full complex cache may exceed its budget even when these fields fit on their own.
+!> \param frame Prepared grid and inverse coefficients at the current geometry.
+! **************************************************************************************************
+   SUBROUTINE cache_gamma_fields(frame)
+      TYPE(qs_upf_inverse_grid_type), INTENT(INOUT)      :: frame
+
+      COMPLEX(dp), ALLOCATABLE                           :: gradient(:, :, :), soft(:, :)
+      INTEGER                                            :: block, first, last, m, nao, npoint, &
+                                                            status
+
+      IF ((frame%ao%fields_stored .AND. .NOT. ALLOCATED(frame%orbital_points)) .OR. ANY(frame%ao%reduced_k /= 0.0_dp)) RETURN
+      nao = SIZE(frame%ao%coefficients, 2)
+      npoint = SIZE(frame%ao%weights)
+      IF (ALLOCATED(frame%orbital_weights)) npoint = SIZE(frame%orbital_weights)
+      IF (npoint == 0 .OR. 32_int_8*nao*npoint > max_point_field_bytes) RETURN
+      block = MIN(npoint, qs_upf_inverse_block_size(frame%ao))
+      ALLOCATE (soft(block, nao), STAT=status)
+      IF (status /= 0) RETURN
+      ALLOCATE (gradient(block, nao, 3), STAT=status)
+      IF (status /= 0) RETURN
+      ALLOCATE (frame%gamma_fields(npoint, nao, 4), STAT=status)
+      IF (status /= 0) RETURN
+      DO first = 1, npoint, block
+         last = MIN(npoint, first + block - 1)
+         m = last - first + 1
+         CALL evaluate_rows(frame, first, last, soft(:m, :), gradient(:m, :, :))
+         IF (ANY(AIMAG(soft(:m, :)) /= 0.0_dp) .OR. ANY(AIMAG(gradient(:m, :, :)) /= 0.0_dp)) THEN
+            DEALLOCATE (frame%gamma_fields)
+            RETURN
+         END IF
+         frame%gamma_fields(first:last, :, 1) = REAL(soft(:m, :), dp)
+         frame%gamma_fields(first:last, :, 2:4) = REAL(gradient(:m, :, :), dp)
+      END DO
+   END SUBROUTINE cache_gamma_fields
+
+! **************************************************************************************************
 !> \brief Collocate one spin/k contribution and its projector density in the same inverse frame.
 !>        The caller supplies occupations/k weights in P and optional original charge augmentation.
 !>        Outputs are overwritten; this routine neither sums k points nor updates QS validity flags.
 !> \param frame Prepared native-grid inverse frame.
 !> \param density_real Native real AO density component in reconstructed Gaussian variables.
 !> \param density Density on an allocated native PW grid; includes charge augmentation if supplied.
-!> \param gradient Its three physical Cartesian gradient components.
+!> \param gradient Optional three physical Cartesian gradient components.
 !> \param tau Smooth kinetic density, including the factor one half.
 !> \param density_imag Optional native imaginary AO density component, with its actual sign.
 !> \param projector_density Optional W P W^dagger for remaining original augmentation.
@@ -345,13 +462,16 @@ CONTAINS
 !>        Tau remains smooth; supplying charge augmentation does not supply kinetic augmentation.
 !> \param fourier_charge Optional native Fourier Q map, instead of point Q; default is false.
 !>        Its zero mode equals the reference radial q; a supplied-q metric retains the explicit defect.
-!> \param kinetic Optional valence kinetic energy density kernels by atomic kind.
+!> \param kinetic Optional independent original-wave valence kinetic kernels, indexed by kind.
+!> \param orbital_fields Include soft-orbital fields. False returns only the requested augmentation.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_grid_collocate(frame, density_real, density, gradient, tau, density_imag, &
-                                            projector_density, augmentation, fourier_charge, kinetic)
+                                            projector_density, augmentation, fourier_charge, kinetic, orbital_fields)
       TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
       TYPE(dbcsr_type), INTENT(IN)                       :: density_real
-      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density, gradient(3), tau
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density
+      TYPE(pw_r3d_rs_type), INTENT(INOUT), OPTIONAL      :: gradient(3)
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: tau
       TYPE(dbcsr_type), INTENT(IN), OPTIONAL             :: density_imag
       COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: projector_density(:, :)
       TYPE(qs_upf_inverse_augmentation_type), &
@@ -359,12 +479,13 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: fourier_charge
       TYPE(upf_inverse_kinetic_type), INTENT(IN), &
          OPTIONAL                                        :: kinetic(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
 
       COMPLEX(dp), ALLOCATABLE                           :: p(:, :)
 
       CALL qs_upf_inverse_matrix_gather(frame%ao, density_real, p, density_imag)
       CALL qs_upf_inverse_grid_collocate_dense(frame, p, density, gradient, tau, &
-                                               projector_density, augmentation, fourier_charge, kinetic)
+                                               projector_density, augmentation, fourier_charge, kinetic, orbital_fields)
    END SUBROUTINE qs_upf_inverse_grid_collocate
 
 ! **************************************************************************************************
@@ -373,68 +494,96 @@ CONTAINS
 !> \param frame ...
 !> \param p Hermitian AO density in the inverse variables.
 !> \param density ...
-!> \param gradient ...
-!> \param tau Smooth kinetic density and any supplied valence augmentation.
+!> \param gradient Optional Cartesian density gradient on the native grid.
+!> \param tau Smooth kinetic density only.
 !> \param projector_density ...
 !> \param augmentation ...
 !> \param fourier_charge ...
-!> \param kinetic Optional kind-indexed USPP valence kinetic kernels.
+!> \param kinetic Optional independent valence kinetic augmentation; omitted for the bare soft kinetic operator.
+!> \param orbital_fields ...
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_grid_collocate_dense(frame, p, density, gradient, tau, &
-                                                  projector_density, augmentation, fourier_charge, kinetic)
-      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+                                                  projector_density, augmentation, fourier_charge, kinetic, orbital_fields)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN), TARGET :: frame
       COMPLEX(dp), INTENT(IN)                            :: p(:, :)
-      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density, gradient(3), tau
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: density
+      TYPE(pw_r3d_rs_type), INTENT(INOUT), OPTIONAL      :: gradient(3)
+      TYPE(pw_r3d_rs_type), INTENT(INOUT)                :: tau
       COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: projector_density(:, :)
       TYPE(qs_upf_inverse_augmentation_type), &
          INTENT(INOUT), OPTIONAL                         :: augmentation
       LOGICAL, INTENT(IN), OPTIONAL                      :: fourier_charge
       TYPE(upf_inverse_kinetic_type), INTENT(IN), &
          OPTIONAL                                        :: kinetic(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
 
-      COMPLEX(dp), ALLOCATABLE                           :: projected(:, :)
-      INTEGER                                            :: axis, n, nproj
-      LOGICAL                                            :: use_fourier
-      REAL(dp), ALLOCATABLE                              :: dn(:, :), rho(:), t(:), t_aug(:)
+      COMPLEX(dp), ALLOCATABLE                           :: projected(:, :), sg(:, :, :), soft(:, :)
+      INTEGER                                            :: axis, block, hi, lo, m, n, nao, nc, nproj
+      LOGICAL                                            :: use_fourier, use_orbitals
+      REAL(dp), ALLOCATABLE                              :: dn(:, :), rho(:), t(:), t_augmentation(:)
+      REAL(dp), POINTER                                  :: metric_weights(:), points(:, :), &
+                                                            weights(:)
 
-      CPASSERT((frame%ao%atom_local .OR. frame%ao%inverse%ready))
+      CALL orbital_samples(frame, points, weights, metric_weights)
+      nc = SIZE(frame%ao%weights)
+      CPASSERT(frame%ao%atom_local .OR. frame%ao%inverse%ready)
       use_fourier = .FALSE.
       IF (PRESENT(fourier_charge)) use_fourier = fourier_charge
+      use_orbitals = .TRUE.
+      IF (PRESENT(orbital_fields)) use_orbitals = orbital_fields
       IF (use_fourier) THEN
          CPASSERT(PRESENT(augmentation))
       END IF
       CPASSERT(ALL(SHAPE(p) == SIZE(frame%ao%soft, 2)))
-      n = SIZE(frame%ao%weights)
-      ALLOCATE (rho(n), dn(n, 3), t(n))
-      IF (frame%native_gaussian) THEN
-         rho = 0.0_dp
-         dn = 0.0_dp
-         t = 0.0_dp
-      ELSE
-         CALL upf_inverse_smooth_density(frame%ao%soft, frame%ao%soft_gradient, p, rho, dn, t)
+      n = SIZE(weights)
+      nao = SIZE(frame%ao%coefficients, 2)
+      block = qs_upf_inverse_block_size(frame%ao)
+      ALLOCATE (rho(n), t(n))
+      IF (PRESENT(gradient)) ALLOCATE (dn(n, 3), SOURCE=0.0_dp)
+      rho = 0.0_dp
+      t = 0.0_dp
+      IF (use_orbitals) THEN
+         ALLOCATE (soft(block, nao), sg(block, nao, 3))
+         DO lo = 1, n, block
+            hi = MIN(n, lo + block - 1)
+            m = hi - lo + 1
+            CALL point_fields(frame, lo, hi, soft(:m, :), sg(:m, :, :))
+            ! The complete orbital density equals the Gaussian density plus its inverse residual.
+            IF (PRESENT(gradient)) THEN
+               CALL upf_inverse_smooth_density(soft(:m, :), sg(:m, :, :), p, rho(lo:hi), dn(lo:hi, :), t(lo:hi))
+            ELSE
+               CALL upf_inverse_smooth_density(soft(:m, :), sg(:m, :, :), p, rho(lo:hi), tau=t(lo:hi))
+            END IF
+         END DO
       END IF
       IF (PRESENT(projector_density) .OR. PRESENT(augmentation)) THEN
          nproj = SIZE(frame%ao%coefficients, 1)
          ALLOCATE (projected(nproj, nproj))
-         projected(:, :) = MATMUL(MATMUL(frame%ao%coefficients, p), CONJG(TRANSPOSE(frame%ao%coefficients)))
+         CALL upf_inverse_projector_density(frame%ao%coefficients, p, projected, frame%ao%point_comm)
          IF (PRESENT(augmentation) .AND. .NOT. use_fourier) THEN
-            CALL qs_upf_inverse_augmentation_collocate(frame%ao, augmentation, projected, rho, dn)
+            IF (ALLOCATED(dn)) THEN
+               CALL qs_upf_inverse_augmentation_collocate(frame%ao, augmentation, projected, rho(:nc), dn(:nc, :))
+            ELSE
+               CALL qs_upf_inverse_augmentation_collocate(frame%ao, augmentation, projected, rho(:nc))
+            END IF
          END IF
          IF (PRESENT(projector_density)) THEN
             CPASSERT(ALL(SHAPE(projector_density) == [nproj, nproj]))
             projector_density = projected
          END IF
       END IF
-      CALL unpack_grid(frame, rho, density)
       IF (PRESENT(kinetic)) THEN
-         ALLOCATE (t_aug(n))
-         CALL qs_upf_inverse_kinetic_collocate(frame%ao, kinetic, frame%ao%points, p, t_aug)
-         t(:) = t + t_aug
+         ALLOCATE (t_augmentation(nc))
+         CALL qs_upf_inverse_kinetic_collocate(frame%ao, kinetic, frame%ao%points, p, t_augmentation)
+         t(:nc) = t(:nc) + t_augmentation
       END IF
+      CALL unpack_grid(frame, rho, density)
       CALL unpack_grid(frame, t, tau)
-      DO axis = 1, 3
-         CALL unpack_grid(frame, dn(:, axis), gradient(axis))
-      END DO
+      IF (PRESENT(gradient)) THEN
+         DO axis = 1, 3
+            CALL unpack_grid(frame, dn(:, axis), gradient(axis))
+         END DO
+      END IF
       IF (use_fourier) THEN
          CALL qs_upf_inverse_augmentation_fourier_collocate(frame%ao, augmentation, projected, density, gradient)
       END IF
@@ -450,14 +599,15 @@ CONTAINS
 !> \param template Native AO block layout/distribution; its values and sparsity are not copied.
 !> \param operator_real New owned real symmetric matrix; release it after use.
 !> \param operator_imag New owned imaginary antisymmetric matrix; release it after use.
-!> \param projector_operator Optional explicitly supplied remaining projector operator.
+!> \param projector_operator Optional Hermitian projector operator.
 !>        Missing charge or kinetic augmentation must not be inferred from the other kernel.
 !> \param augmentation Optional original charge/gradient adjoint on the same native point rows.
 !> \param fourier_charge Select the native Fourier adjoint of the same density map; default is false.
-!> \param kinetic Optional kind-indexed USPP valence kinetic kernels.
+!> \param kinetic Optional independent valence kinetic augmentation; omitted for the bare soft kinetic operator.
+!> \param orbital_fields ...
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_grid_integrate(frame, vdensity, vgradient, vtau, template, &
-                                            operator_real, operator_imag, projector_operator, augmentation, fourier_charge, kinetic)
+                            operator_real, operator_imag, projector_operator, augmentation, fourier_charge, kinetic, orbital_fields)
       TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: vdensity, vgradient(3), vtau
       TYPE(dbcsr_type), INTENT(IN)                       :: template
@@ -468,11 +618,12 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: fourier_charge
       TYPE(upf_inverse_kinetic_type), INTENT(IN), &
          OPTIONAL                                        :: kinetic(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
 
       COMPLEX(dp), ALLOCATABLE                           :: h(:, :)
 
       CALL qs_upf_inverse_grid_integrate_dense(frame, vdensity, vgradient, vtau, h, &
-                                               projector_operator, augmentation, fourier_charge, kinetic)
+                                               projector_operator, augmentation, fourier_charge, kinetic, orbital_fields)
       CALL qs_upf_inverse_matrix_scatter(frame%ao, h, template, operator_real, operator_imag)
    END SUBROUTINE qs_upf_inverse_grid_integrate
 
@@ -483,14 +634,15 @@ CONTAINS
 !> \param vgradient ...
 !> \param vtau ...
 !> \param h New replicated Hermitian operator, without occupation or k weights.
-!> \param projector_operator ...
+!> \param projector_operator Optional Hermitian projector operator.
 !> \param augmentation ...
 !> \param fourier_charge ...
-!> \param kinetic Optional kind-indexed USPP valence kinetic kernels.
+!> \param kinetic Optional independent valence kinetic augmentation; omitted for the bare soft kinetic operator.
+!> \param orbital_fields ...
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_grid_integrate_dense(frame, vdensity, vgradient, vtau, h, &
-                                                  projector_operator, augmentation, fourier_charge, kinetic)
-      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+                                                  projector_operator, augmentation, fourier_charge, kinetic, orbital_fields)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN), TARGET :: frame
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: vdensity, vgradient(3), vtau
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: h(:, :)
       COMPLEX(dp), INTENT(IN), OPTIONAL                  :: projector_operator(:, :)
@@ -499,37 +651,59 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: fourier_charge
       TYPE(upf_inverse_kinetic_type), INTENT(IN), &
          OPTIONAL                                        :: kinetic(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
 
-      COMPLEX(dp), ALLOCATABLE                           :: kinetic_operator(:, :), projected(:, :)
-      INTEGER                                            :: axis, n, nao, nproj
-      LOGICAL                                            :: use_fourier
+      COMPLEX(dp), ALLOCATABLE                           :: projected(:, :), residual(:, :), &
+                                                            sg(:, :, :), soft(:, :)
+      INTEGER                                            :: axis, block, hi, lo, m, n, nao, nc, nproj
+      LOGICAL                                            :: use_fourier, use_gradients, use_orbitals
       REAL(dp), ALLOCATABLE                              :: dg(:, :), dn(:), dt(:)
+      REAL(dp), POINTER                                  :: metric_weights(:), points(:, :), &
+                                                            weights(:)
 
-      CPASSERT((frame%ao%atom_local .OR. frame%ao%inverse%ready))
+      CALL orbital_samples(frame, points, weights, metric_weights)
+      nc = SIZE(frame%ao%weights)
+      CPASSERT(frame%ao%atom_local .OR. frame%ao%inverse%ready)
+      use_orbitals = .TRUE.
+      IF (PRESENT(orbital_fields)) use_orbitals = orbital_fields
       use_fourier = .FALSE.
       IF (PRESENT(fourier_charge)) use_fourier = fourier_charge
       IF (use_fourier) THEN
          CPASSERT(PRESENT(augmentation))
       END IF
-      n = SIZE(frame%ao%weights)
+      n = SIZE(weights)
       nao = SIZE(frame%ao%soft, 2)
-      ALLOCATE (dn(n), dg(n, 3), dt(n), h(nao, nao))
+      block = qs_upf_inverse_block_size(frame%ao)
+      ALLOCATE (dn(n), dg(n, 3), dt(n), h(nao, nao), residual(nao, nao))
       CALL pack_grid(frame, vdensity, dn)
       CALL pack_grid(frame, vtau, dt)
       DO axis = 1, 3
          CALL pack_grid(frame, vgradient(axis), dg(:, axis))
       END DO
-      IF (frame%native_gaussian) THEN
-         h = 0.0_dp
-      ELSE
-         CALL upf_inverse_semilocal_pair(frame%ao%soft, frame%ao%soft, frame%ao%soft_gradient, frame%ao%soft_gradient, &
-                                         frame%ao%weights, dn, dg, dt, h, frame%ao%point_comm)
+      h = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (use_orbitals) THEN
+         use_gradients = ANY(dg /= 0.0_dp) .OR. ANY(dt /= 0.0_dp)
+         ALLOCATE (soft(block, nao))
+         IF (use_gradients) ALLOCATE (sg(block, nao, 3))
+         DO lo = 1, n, block
+            hi = MIN(n, lo + block - 1)
+            m = hi - lo + 1
+            IF (use_gradients) THEN
+               CALL point_fields(frame, lo, hi, soft(:m, :), sg(:m, :, :))
+               CALL upf_inverse_semilocal_pair(soft(:m, :), soft(:m, :), sg(:m, :, :), sg(:m, :, :), &
+                                               weights(lo:hi), dn(lo:hi), dg(lo:hi, :), dt(lo:hi), residual)
+            ELSE
+               CALL point_fields(frame, lo, hi, soft(:m, :))
+               CALL upf_inverse_pair(soft(:m, :), soft(:m, :), weights(lo:hi)*dn(lo:hi), residual)
+            END IF
+            h(:, :) = h + residual
+         END DO
       END IF
+      CALL frame%ao%point_comm%sum(h)
       IF (PRESENT(kinetic)) THEN
-         ALLOCATE (kinetic_operator(nao, nao))
-         CALL qs_upf_inverse_kinetic_operator(frame%ao, kinetic, frame%ao%points, frame%ao%weights, dt, &
-                                              kinetic_operator, frame%ao%point_comm)
-         h(:, :) = h + kinetic_operator
+         CALL qs_upf_inverse_kinetic_operator(frame%ao, kinetic, frame%ao%points, frame%ao%weights, dt(:nc), &
+                                              residual, frame%ao%point_comm)
+         h(:, :) = h + residual
       END IF
       IF (PRESENT(augmentation)) THEN
          nproj = SIZE(frame%ao%coefficients, 1)
@@ -537,16 +711,129 @@ CONTAINS
          IF (use_fourier) THEN
             CALL qs_upf_inverse_augmentation_fourier_integrate(frame%ao, augmentation, vdensity, vgradient, projected)
          ELSE
-            CALL qs_upf_inverse_augmentation_integrate(frame%ao, augmentation, dn, dg, projected)
+            CALL qs_upf_inverse_augmentation_integrate(frame%ao, augmentation, dn(:nc), dg(:nc, :), projected)
          END IF
-         h(:, :) = h + MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), MATMUL(projected, frame%ao%coefficients))
+         CALL upf_inverse_projector_pair(frame%ao%coefficients, projected, frame%ao%coefficients, &
+                                         residual, frame%ao%point_comm)
+         h(:, :) = h + residual
       END IF
       IF (PRESENT(projector_operator)) THEN
          nproj = SIZE(frame%ao%coefficients, 1)
          CPASSERT(ALL(SHAPE(projector_operator) == [nproj, nproj]))
-         h(:, :) = h + MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), MATMUL(projector_operator, frame%ao%coefficients))
+         CALL upf_inverse_projector_pair(frame%ao%coefficients, projector_operator, frame%ao%coefficients, &
+                                         residual, frame%ao%point_comm)
+         h(:, :) = h + residual
       END IF
+      ! The variational adjoint acts on Hermitian density matrices. Independent
+      ! contractions of its two triangles can lose symmetry when terms cancel.
+      h(:, :) = 0.5_dp*(h + CONJG(TRANSPOSE(h)))
    END SUBROUTINE qs_upf_inverse_grid_integrate_dense
+
+! **************************************************************************************************
+!> \brief Full-Gaussian scalar-potential matrix on exactly the defining inverse grid and images.
+!>        This is the Gaussian base alone, independent of W or the reconstruction. It permits a
+!>        native analytic operator to replace its grid base while retaining the complete inverse
+!>        and original Q contributions. Keep the same point ownership and integration measure.
+!> \param frame Native grid coordinates, weights, full Gaussian bases and physical images.
+!> \param potential Scalar potential at the defining grid points.
+!> \param OPERATOR Optional new Gaussian matrix, without augmentation or reconstruction terms.
+!> \param response Optional new joint geometry and Bloch response.
+!> \param potential_response Required with response, the potential derivative at moving grid points.
+!> \param atom_response Required with response, motion of the full Gaussian centers.
+!> \param cell_response Required with response, motion of the cell vectors.
+!> \param reduced_k_response Required with response, motion of the reduced Bloch vector.
+! **************************************************************************************************
+   SUBROUTINE qs_upf_inverse_grid_gaussian_operator(frame, potential, OPERATOR, response, potential_response, &
+                                                    atom_response, cell_response, reduced_k_response)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+      TYPE(pw_r3d_rs_type), INTENT(IN)                   :: potential
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT), OPTIONAL    :: operator(:, :), response(:, :)
+      TYPE(pw_r3d_rs_type), INTENT(IN), OPTIONAL         :: potential_response
+      REAL(dp), INTENT(IN), OPTIONAL                     :: atom_response(:, :), &
+                                                            cell_response(3, 3), &
+                                                            reduced_k_response(3)
+
+      COMPLEX(dp), ALLOCATABLE                           :: gaussian(:, :), gaussian_response(:, :), &
+                                                            partial(:, :), weighted(:, :), &
+                                                            weighted_response(:, :)
+      INTEGER                                            :: atom, block, first, hi, info, last, lo, &
+                                                            m, n, nao
+      REAL(dp)                                           :: cell_inverse(3, 3), strain(3, 3), &
+                                                            volume_response
+      REAL(dp), ALLOCATABLE                              :: points_response(:, :), values(:), &
+                                                            values_response(:), weights_response(:)
+
+      CPASSERT(PRESENT(OPERATOR) .OR. PRESENT(response))
+      CPASSERT(SIZE(frame%ao%ao_last) > 0)
+      nao = MAXVAL(frame%ao%ao_last)
+      n = SIZE(frame%ao%weights)
+      CPASSERT(SIZE(frame%ao%points, 2) == n)
+      block = qs_upf_inverse_block_size(frame%ao)
+      ALLOCATE (values(n), gaussian(block, nao), weighted(block, nao), partial(nao, nao))
+      CALL pack_grid(frame, potential, values)
+      IF (PRESENT(OPERATOR)) THEN
+         ALLOCATE (OPERATOR(nao, nao), SOURCE=CMPLX(0.0_dp, 0.0_dp, dp))
+      END IF
+      IF (PRESENT(response)) THEN
+         CPASSERT(PRESENT(potential_response))
+         CPASSERT(PRESENT(atom_response))
+         CPASSERT(PRESENT(cell_response))
+         CPASSERT(PRESENT(reduced_k_response))
+         CPASSERT(SIZE(atom_response, 1) == 3)
+         CPASSERT(SIZE(atom_response, 2) == SIZE(frame%ao%bases))
+         ALLOCATE (response(nao, nao), SOURCE=CMPLX(0.0_dp, 0.0_dp, dp))
+         ALLOCATE (values_response(n), gaussian_response(block, nao), weighted_response(block, nao), &
+                   points_response(3, block), weights_response(block))
+         CALL pack_grid(frame, potential_response, values_response)
+         cell_inverse = frame%ao%cell
+         CALL invmat(cell_inverse, info)
+         CPASSERT(info == 0)
+         strain = MATMUL(cell_response, cell_inverse)
+         volume_response = strain(1, 1) + strain(2, 2) + strain(3, 3)
+      END IF
+      DO lo = 1, n, block
+         hi = MIN(n, lo + block - 1)
+         m = hi - lo + 1
+         IF (PRESENT(response)) THEN
+            points_response(:, :m) = MATMUL(strain, frame%ao%points(:, lo:hi))
+            weights_response(:m) = volume_response*frame%ao%weights(lo:hi)
+         END IF
+         IF (PRESENT(response) .OR. .NOT. frame%ao%fields_stored) THEN
+            DO atom = 1, SIZE(frame%ao%bases)
+               first = frame%ao%ao_first(atom)
+               last = frame%ao%ao_last(atom)
+               IF (PRESENT(response)) THEN
+                  CALL gaussian_basis_fields_periodic(frame%ao%bases(atom)%gto_basis_set, frame%ao%points(:, lo:hi), &
+                                                  frame%ao%positions(:, atom), frame%ao%cell, frame%ao%images, frame%ao%reduced_k, &
+                                                      gaussian(:m, first:last), response=gaussian_response(:m, first:last), &
+                                                    point_response=points_response(:, :m), center_response=atom_response(:, atom), &
+                                                      cell_response=cell_response, reduced_k_response=reduced_k_response)
+               ELSE
+                  CALL gaussian_basis_fields_periodic(frame%ao%bases(atom)%gto_basis_set, frame%ao%points(:, lo:hi), &
+                                                  frame%ao%positions(:, atom), frame%ao%cell, frame%ao%images, frame%ao%reduced_k, &
+                                                      gaussian(:m, first:last))
+               END IF
+            END DO
+         END IF
+         IF (frame%ao%fields_stored) gaussian(:m, :) = frame%ao%gaussian(lo:hi, :)
+         weighted(:m, :) = SPREAD(values(lo:hi), 2, nao)*gaussian(:m, :)
+         IF (PRESENT(OPERATOR)) THEN
+            CALL upf_inverse_pair(gaussian(:m, :), weighted(:m, :), frame%ao%weights(lo:hi), partial)
+            OPERATOR(:, :) = OPERATOR + partial
+         END IF
+         IF (PRESENT(response)) THEN
+            weighted_response(:m, :) = SPREAD(values(lo:hi), 2, nao)*gaussian_response(:m, :)
+            CALL upf_inverse_pair_response(gaussian(:m, :), weighted(:m, :), frame%ao%weights(lo:hi), &
+                                           gaussian_response(:m, :), weighted_response(:m, :), weights_response(:m), partial)
+            response(:, :) = response + partial
+            weighted_response(:m, :) = SPREAD(values_response(lo:hi), 2, nao)*gaussian(:m, :)
+            CALL upf_inverse_pair(gaussian(:m, :), weighted_response(:m, :), frame%ao%weights(lo:hi), partial)
+            response(:, :) = response + partial
+         END IF
+      END DO
+      IF (PRESENT(OPERATOR)) CALL frame%ao%point_comm%sum(OPERATOR)
+      IF (PRESENT(response)) CALL frame%ao%point_comm%sum(response)
+   END SUBROUTINE qs_upf_inverse_grid_gaussian_operator
 
 ! **************************************************************************************************
 !> \brief Assemble the original generalized metric in the inverse AO variables.
@@ -557,16 +844,18 @@ CONTAINS
 !> \param template ...
 !> \param metric_real New owned real symmetric metric.
 !> \param metric_imag New owned imaginary antisymmetric metric.
+!> \param orbital_fields ...
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_grid_metric(frame, projector_metric, template, metric_real, metric_imag)
+   SUBROUTINE qs_upf_inverse_grid_metric(frame, projector_metric, template, metric_real, metric_imag, orbital_fields)
       TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
       COMPLEX(dp), INTENT(IN)                            :: projector_metric(:, :)
       TYPE(dbcsr_type), INTENT(IN)                       :: template
       TYPE(dbcsr_type), INTENT(INOUT)                    :: metric_real, metric_imag
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
 
       COMPLEX(dp), ALLOCATABLE                           :: metric(:, :)
 
-      CALL qs_upf_inverse_grid_metric_dense(frame, projector_metric, metric)
+      CALL qs_upf_inverse_grid_metric_dense(frame, projector_metric, metric, orbital_fields)
       CALL qs_upf_inverse_matrix_scatter(frame%ao, metric, template, metric_real, metric_imag)
    END SUBROUTINE qs_upf_inverse_grid_metric
 
@@ -575,30 +864,169 @@ CONTAINS
 !> \param frame ...
 !> \param projector_metric ...
 !> \param metric New owned dense metric; radial Q and supplied PP_Q remain distinct.
+!> \param orbital_fields ...
+!> \param right_frame Optional independent right basis in the same physical projector and point frame.
+!>        Each basis retains its own fixed Gaussian image set, including its geometry response.
+!> \param response Optional joint geometry derivative of the rectangular metric.
+!> \param atom_response Cartesian motion of every atom, required with response.
+!> \param cell_response Lattice motion at fixed image membership, required with response.
+!> \param reduced_k_response Reduced Bloch-vector motion, required with response.
+!> \param point_response Motion of the shared defining quadrature, required with response.
+!> \param weights_response Response of its measure, required with response.
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_grid_metric_dense(frame, projector_metric, metric)
-      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+   SUBROUTINE qs_upf_inverse_grid_metric_dense(frame, projector_metric, metric, orbital_fields, right_frame, response, &
+                                               atom_response, cell_response, reduced_k_response, point_response, weights_response)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN), TARGET :: frame
       COMPLEX(dp), INTENT(IN)                            :: projector_metric(:, :)
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: metric(:, :)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN), &
+         OPTIONAL, TARGET                                :: right_frame
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT), OPTIONAL    :: response(:, :)
+      REAL(dp), INTENT(IN), OPTIONAL :: atom_response(:, :), cell_response(3, 3), &
+         reduced_k_response(3), point_response(:, :), weights_response(:)
 
-      INTEGER                                            :: nao, nproj
+      COMPLEX(dp), ALLOCATABLE                           :: dr(:, :), ds(:, :), gradient(:, :, :), &
+                                                            partial(:, :), right_gradient(:, :, :)
+      COMPLEX(dp), ALLOCATABLE, TARGET                   :: dw(:, :), right_dw(:, :), &
+                                                            right_soft(:, :), soft(:, :)
+      COMPLEX(dp), POINTER :: right_coefficients_response(:, :), right_values(:, :)
+      INTEGER                                            :: block, comparison, hi, info, lo, m, nao, &
+                                                            nproj, nr
+      LOGICAL                                            :: use_orbitals
+      REAL(dp)                                           :: inverse_cell(3, 3), strain(3, 3)
+      REAL(dp), ALLOCATABLE                              :: dpoints(:, :), dweights(:), motion(:, :)
+      REAL(dp), POINTER                                  :: metric_weights(:), points(:, :), &
+                                                            weights(:)
+      TYPE(qs_upf_inverse_grid_type), POINTER            :: right
 
-      CPASSERT((frame%ao%atom_local .OR. frame%ao%inverse%ready))
+      CALL orbital_samples(frame, points, weights, metric_weights)
+      use_orbitals = .TRUE.
+      IF (PRESENT(orbital_fields)) use_orbitals = orbital_fields
+      right => frame
+      IF (PRESENT(right_frame)) THEN
+         right => right_frame
+         CPASSERT(ALLOCATED(frame%row_center) .EQV. ALLOCATED(right%row_center))
+         IF (ALLOCATED(frame%row_center)) THEN
+            CPASSERT(SIZE(frame%row_center) == SIZE(right%row_center))
+            CPASSERT(ALL(frame%row_center == right%row_center))
+         END IF
+         comparison = frame%ao%point_comm%compare(right%ao%point_comm)
+         CPASSERT(comparison == mp_comm_ident .OR. comparison == mp_comm_congruent)
+         CPASSERT(ALL(SHAPE(frame%ao%points) == SHAPE(right%ao%points)))
+         CPASSERT(ALL(SHAPE(frame%ao%positions) == SHAPE(right%ao%positions)))
+         CPASSERT(ALL(frame%ao%points == right%ao%points))
+         CPASSERT(ALL(frame%ao%weights == right%ao%weights))
+         CPASSERT(ALL(frame%ao%positions == right%ao%positions))
+         CPASSERT(ALL(frame%ao%cell == right%ao%cell))
+         CPASSERT(ALL(frame%ao%reduced_k == right%ao%reduced_k))
+         CPASSERT(SIZE(frame%ao%center_atoms) == SIZE(right%ao%center_atoms))
+         CPASSERT(ALL(frame%ao%center_atoms == right%ao%center_atoms))
+         CPASSERT(ALL(frame%ao%center_kinds == right%ao%center_kinds))
+         CPASSERT(ALL(frame%ao%projector_first == right%ao%projector_first))
+         CPASSERT(ALL(frame%ao%projector_last == right%ao%projector_last))
+         CPASSERT(frame%ao%atom_local .EQV. right%ao%atom_local)
+         CPASSERT(frame%ao%direct .EQV. right%ao%direct)
+      END IF
+      CPASSERT(frame%ao%atom_local .OR. frame%ao%inverse%ready)
+      CPASSERT(right%ao%atom_local .OR. right%ao%inverse%ready)
       nao = SIZE(frame%ao%soft, 2)
+      nr = SIZE(right%ao%soft, 2)
       nproj = SIZE(frame%ao%coefficients, 1)
       CPASSERT(ALL(SHAPE(projector_metric) == [nproj, nproj]))
-      ALLOCATE (metric(nao, nao))
-      IF (frame%native_gaussian) THEN
-         metric = 0.0_dp
-      ELSE
-         IF (ALLOCATED(frame%ao%metric_weights)) THEN
-            CALL upf_inverse_pair(frame%ao%soft, frame%ao%soft, frame%ao%metric_weights, metric, frame%ao%point_comm)
-         ELSE
-            CALL upf_inverse_pair(frame%ao%soft, frame%ao%soft, frame%ao%weights, metric, frame%ao%point_comm)
+      CPASSERT(SIZE(right%ao%coefficients, 1) == nproj)
+      block = MIN(qs_upf_inverse_block_size(frame%ao), qs_upf_inverse_block_size(right%ao))
+      ALLOCATE (metric(nao, nr), partial(nao, nr))
+      metric = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (PRESENT(response)) THEN
+         CPASSERT(PRESENT(atom_response) .AND. PRESENT(cell_response))
+         CPASSERT(PRESENT(reduced_k_response))
+         CPASSERT(PRESENT(point_response) .AND. PRESENT(weights_response))
+         ALLOCATE (response(nao, nr), dw(nproj, nao))
+         response = CMPLX(0.0_dp, 0.0_dp, dp)
+         CALL qs_upf_inverse_response(frame%ao, point_response, atom_response, cell_response, reduced_k_response, &
+                                      weights_response, dw)
+         right_coefficients_response => dw
+         IF (PRESENT(right_frame)) THEN
+            ALLOCATE (right_dw(nproj, nr))
+            CALL qs_upf_inverse_response(right%ao, point_response, atom_response, cell_response, reduced_k_response, &
+                                         weights_response, right_dw)
+            right_coefficients_response => right_dw
          END IF
       END IF
-      metric(:, :) = metric + MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), &
-                                     MATMUL(projector_metric, frame%ao%coefficients))
+      IF (use_orbitals) THEN
+         ALLOCATE (soft(block, nao), gradient(block, nao, 3))
+         right_values => soft
+         IF (PRESENT(right_frame)) THEN
+            ALLOCATE (right_soft(block, nr), right_gradient(block, nr, 3))
+         END IF
+         IF (PRESENT(response)) THEN
+            ALLOCATE (ds(block, nao), dr(block, nr))
+            IF (ALLOCATED(frame%orbital_points)) THEN
+               inverse_cell = frame%ao%cell
+               CALL invmat(inverse_cell, info)
+               CPASSERT(info == 0)
+               strain = MATMUL(cell_response, inverse_cell)
+               ALLOCATE (dpoints, SOURCE=MATMUL(strain, points))
+               ALLOCATE (dweights, SOURCE=(strain(1, 1) + strain(2, 2) + strain(3, 3))*metric_weights)
+               CALL orbital_motion(frame, strain, atom_response, motion, dpoints)
+            ELSE
+               ALLOCATE (dpoints, SOURCE=point_response)
+               ALLOCATE (dweights, SOURCE=weights_response)
+            END IF
+         END IF
+         DO lo = 1, SIZE(weights), block
+            hi = MIN(SIZE(weights), lo + block - 1)
+            m = hi - lo + 1
+            IF (PRESENT(response)) THEN
+               CALL evaluate_rows(frame, lo, hi, soft(:m, :), gradient(:m, :, :), &
+                                  soft_response=ds(:m, :), point_response=dpoints(:, lo:hi), &
+                                  atom_response=atom_response, cell_response=cell_response, &
+                                  reduced_k_response=reduced_k_response, coefficients_response=dw)
+            ELSE
+               CALL point_fields(frame, lo, hi, soft(:m, :), gradient(:m, :, :))
+            END IF
+            IF (PRESENT(right_frame)) THEN
+               IF (PRESENT(response)) THEN
+                  CALL evaluate_rows(right, lo, hi, right_soft(:m, :), &
+                                     right_gradient(:m, :, :), soft_response=dr(:m, :), &
+                                     point_response=dpoints(:, lo:hi), atom_response=atom_response, &
+                                     cell_response=cell_response, reduced_k_response=reduced_k_response, &
+                                     coefficients_response=right_coefficients_response)
+               ELSE
+                  CALL point_fields(right, lo, hi, right_soft(:m, :), right_gradient(:m, :, :))
+               END IF
+               right_values => right_soft
+            ELSE IF (PRESENT(response)) THEN
+               dr(:m, :) = ds(:m, :)
+            END IF
+            CALL upf_inverse_pair(soft(:m, :), right_values(:m, :), metric_weights(lo:hi), partial)
+            metric(:, :) = metric + partial
+            IF (PRESENT(response)) THEN
+               CALL upf_inverse_pair_response(soft(:m, :), right_values(:m, :), metric_weights(lo:hi), &
+                                              ds(:m, :), dr(:m, :), dweights(lo:hi), partial)
+               response(:, :) = response + partial
+            END IF
+         END DO
+      END IF
+      CALL frame%ao%point_comm%sum(metric)
+      CALL upf_inverse_projector_pair(frame%ao%coefficients, projector_metric, right%ao%coefficients, &
+                                      partial, frame%ao%point_comm)
+      metric(:, :) = metric + partial
+      IF (PRESENT(response)) THEN
+         CALL frame%ao%point_comm%sum(response)
+         CALL upf_inverse_projector_pair(dw, projector_metric, right%ao%coefficients, partial, frame%ao%point_comm)
+         response(:, :) = response + partial
+         CALL upf_inverse_projector_pair(frame%ao%coefficients, projector_metric, right_coefficients_response, &
+                                         partial, frame%ao%point_comm)
+         response(:, :) = response + partial
+      END IF
+      IF (.NOT. PRESENT(right_frame)) THEN
+         ! The same-basis metric is Hermitian. Independent contractions of its two
+         ! triangles can differ by roundoff when the smooth and augmentation terms cancel.
+         metric(:, :) = 0.5_dp*(metric + CONJG(TRANSPOSE(metric)))
+         IF (PRESENT(response)) response(:, :) = 0.5_dp*(response + CONJG(TRANSPOSE(response)))
+      END IF
    END SUBROUTINE qs_upf_inverse_grid_metric_dense
 
 ! **************************************************************************************************
@@ -620,14 +1048,20 @@ CONTAINS
 !> \param operator_response New replicated complex operator response, without k/spin weights.
 !> \param metric_response New metric response in the same inverse AO variables.
 !> \param projector_operator Optional original geometry-independent operator, e.g. Dion.
-!> \param dw Optional geometry derivative of the inverse projector coefficients used in the operator response.
-!> \param kinetic Optional kind-indexed USPP valence kinetic kernels.
+!> \param kinetic Optional independent valence kinetic augmentation; omitted for the bare soft kinetic operator.
+!> \param orbital_fields ...
+!> \param known_coefficients_response Optional response for this defining frame and the same geometry variation.
+!> \param saved_coefficients_response Optional owned coefficient response for reuse within this variation.
+!> \param compute_metric Evaluate the metric response. If false, leave it unallocated.
+!> \param charge Optional initially empty Fourier Q operator and derivative. Reuse only across
+!>        k points at the same geometry, with identical potentials and geometry variation.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_grid_response(frame, augmentation, projector_metric, vdensity, vgradient, vtau, &
                                            atom_response, cell_response, reduced_k_response, vdensity_response, &
                                            vgradient_response, vtau_response, operator_response, metric_response, &
-                                           projector_operator, dw, kinetic)
-      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+                                           projector_operator, kinetic, orbital_fields, &
+                                           known_coefficients_response, saved_coefficients_response, compute_metric, charge)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN), TARGET :: frame
       TYPE(qs_upf_inverse_augmentation_type), &
          INTENT(INOUT)                                   :: augmentation
       COMPLEX(dp), INTENT(IN)                            :: projector_metric(:, :)
@@ -640,39 +1074,70 @@ CONTAINS
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operator_response(:, :), &
                                                             metric_response(:, :)
       COMPLEX(dp), INTENT(IN), OPTIONAL                  :: projector_operator(:, :)
-      COMPLEX(dp), ALLOCATABLE, INTENT(OUT), OPTIONAL    :: dw(:, :)
       TYPE(upf_inverse_kinetic_type), INTENT(IN), &
          OPTIONAL                                        :: kinetic(:)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: orbital_fields
+      COMPLEX(dp), INTENT(IN), OPTIONAL, TARGET :: known_coefficients_response(:, :)
+      COMPLEX(dp), ALLOCATABLE, INTENT(OUT), OPTIONAL :: saved_coefficients_response(:, :)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: compute_metric
+      TYPE(qs_upf_inverse_grid_charge_type), &
+         INTENT(INOUT), OPTIONAL, TARGET                 :: charge
 
-      COMPLEX(dp), ALLOCATABLE :: coefficients_response(:, :), gradient_response(:, :, :), &
-         kinetic_operator(:, :), kinetic_response(:, :), projected(:, :), &
-         projected_response(:, :), soft_response(:, :)
-      INTEGER                                            :: atom, axis, center, info, n, nao, np, &
-                                                            nproj, p, row
-      REAL(dp)                                           :: cell_inverse(3, 3), inverse_dh(3, 3), &
-                                                            relative(3), strain(3, 3), &
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_upf_inverse_grid_response'
+
+      COMPLEX(dp), ALLOCATABLE :: gradient(:, :, :), gradient_response(:, :, :), &
+         kinetic_operator(:, :), kinetic_response(:, :), partial(:, :), projected(:, :), &
+         soft(:, :), soft_response(:, :)
+      COMPLEX(dp), ALLOCATABLE, TARGET                   :: owned_dw(:, :)
+      COMPLEX(dp), POINTER                               :: dw(:, :)
+      INTEGER                                            :: atom, axis, block, first, hi, info, &
+                                                            last, lo, m, n, nao, nc, nproj, &
+                                                            timing_handle
+      LOGICAL                                            :: cached_atomic_response, use_gradients, &
+                                                            use_metric, use_orbitals
+      REAL(dp)                                           :: cell_inverse(3, 3), strain(3, 3), &
                                                             volume_response
       REAL(dp), ALLOCATABLE                              :: dg(:, :), dn(:), dt(:), dvg(:, :), &
                                                             dvn(:), dvt(:), motion(:, :), &
                                                             points_response(:, :), &
                                                             weights_response(:)
+      REAL(dp), POINTER                                  :: metric_weights(:), points(:, :), &
+                                                            weights(:)
+      TYPE(qs_upf_inverse_grid_charge_type), POINTER     :: charge_terms
+      TYPE(qs_upf_inverse_grid_charge_type), TARGET      :: owned_charge
 
-      CPASSERT((frame%ao%atom_local .OR. frame%ao%inverse%ready))
-      n = SIZE(frame%ao%weights)
+      CALL orbital_samples(frame, points, weights, metric_weights)
+      nc = SIZE(frame%ao%weights)
+      CALL timeset(routineN, timing_handle)
+      use_orbitals = .TRUE.
+      IF (PRESENT(orbital_fields)) use_orbitals = orbital_fields
+      use_metric = .TRUE.
+      IF (PRESENT(compute_metric)) use_metric = compute_metric
+      CPASSERT(frame%ao%atom_local .OR. frame%ao%inverse%ready)
+      n = SIZE(weights)
       nao = SIZE(frame%ao%soft, 2)
       nproj = SIZE(frame%ao%coefficients, 1)
       CPASSERT(ALL(SHAPE(projector_metric) == [nproj, nproj]))
+      block = qs_upf_inverse_block_size(frame%ao)
       ALLOCATE (dn(n), dg(n, 3), dt(n), dvn(n), dvg(n, 3), dvt(n), points_response(3, n), weights_response(n), &
-                coefficients_response(nproj, nao), soft_response(n, nao), gradient_response(n, nao, 3), &
-                projected(nproj, nproj), projected_response(nproj, nproj), &
-                operator_response(nao, nao), metric_response(nao, nao))
+                operator_response(nao, nao))
+      IF (use_metric) ALLOCATE (metric_response(nao, nao), SOURCE=CMPLX(0.0_dp, 0.0_dp, dp))
       cell_inverse = frame%ao%cell
       CALL invmat(cell_inverse, info)
       CPASSERT(info == 0)
       strain = MATMUL(cell_response, cell_inverse)
       volume_response = strain(1, 1) + strain(2, 2) + strain(3, 3)
-      points_response(:, :) = MATMUL(strain, frame%ao%points)
-      weights_response(:) = volume_response*frame%ao%weights
+      points_response(:, :) = MATMUL(strain, points)
+      weights_response(:) = volume_response*weights
+      IF (PRESENT(known_coefficients_response)) THEN
+         CPASSERT(ALL(SHAPE(known_coefficients_response) == [nproj, nao]))
+         dw => known_coefficients_response
+      ELSE
+         ALLOCATE (owned_dw(nproj, nao))
+         dw => owned_dw
+         CALL qs_upf_inverse_response(frame%ao, points_response(:, :nc), atom_response, cell_response, reduced_k_response, &
+                                      weights_response(:nc), dw)
+      END IF
       CALL pack_grid(frame, vdensity, dn)
       CALL pack_grid(frame, vtau, dt)
       CALL pack_grid(frame, vdensity_response, dvn)
@@ -681,23 +1146,8 @@ CONTAINS
          CALL pack_grid(frame, vgradient(axis), dg(:, axis))
          CALL pack_grid(frame, vgradient_response(axis), dvg(:, axis))
       END DO
-      IF (ALLOCATED(frame%ao%patch_center)) THEN
-         inverse_dh = frame%dh
-         CALL invmat(inverse_dh, info)
-         CPASSERT(info == 0)
-         ALLOCATE (motion(3, SIZE(frame%ao%center_atoms)))
-         DO center = 1, SIZE(frame%ao%center_atoms)
-            atom = frame%ao%center_atoms(center)
-            relative = atom_response(:, atom) - MATMUL(strain, frame%ao%positions(:, atom))
-            motion(:, center) = MATMUL(inverse_dh, relative)
-         END DO
-         np = frame%ao%patch_points
-         DO p = 1, np
-            center = frame%ao%patch_center(p)
-            row = frame%ao%coarse_points + p
-            points_response(:, row) = points_response(:, row) + MATMUL(frame%dh, motion(:, center))
-            points_response(:, row + np) = points_response(:, row)
-         END DO
+      IF (ALLOCATED(frame%orbital_points)) THEN
+         CALL orbital_motion(frame, strain, atom_response, motion, points_response)
          IF (ANY(motion /= 0.0_dp)) THEN
             CALL transfer_patch(frame, vdensity, gathered=dvn, motion=motion)
             CALL transfer_patch(frame, vtau, gathered=dvt, motion=motion)
@@ -706,59 +1156,141 @@ CONTAINS
             END DO
          END IF
       END IF
-      IF (ANY(dg /= 0.0_dp) .OR. ANY(dt /= 0.0_dp) .OR. ANY(dvg /= 0.0_dp) .OR. ANY(dvt /= 0.0_dp)) THEN
-         CALL qs_upf_inverse_response(frame%ao, points_response, atom_response, cell_response, reduced_k_response, &
-                                      weights_response, coefficients_response, soft_response, gradient_response)
-      ELSE
-         ! Scalar potentials and the metric require field responses, but no spatial Hessians.
-         gradient_response(:, :, :) = CMPLX(0.0_dp, 0.0_dp, dp)
-         CALL qs_upf_inverse_response(frame%ao, points_response, atom_response, cell_response, reduced_k_response, &
-                                      weights_response, coefficients_response, soft_response)
+      operator_response = CMPLX(0.0_dp, 0.0_dp, dp)
+      IF (use_orbitals) THEN
+         use_gradients = ANY(dg /= 0.0_dp) .OR. ANY(dt /= 0.0_dp) .OR. &
+                         ANY(dvg /= 0.0_dp) .OR. ANY(dvt /= 0.0_dp)
+         ! For direct Gaussian orbitals at fixed grid and Bloch vector, moving an
+         ! atom differentiates only its basis functions, with the opposite sign
+         ! to their spatial gradient. Kinetic and gradient terms need Hessians.
+         cached_atomic_response = frame%ao%direct .AND. frame%ao%fields_stored .AND. .NOT. use_gradients .AND. &
+                                  ALL(cell_response == 0.0_dp) .AND. ALL(reduced_k_response == 0.0_dp)
+         ALLOCATE (soft_response(block, nao), soft(block, nao), partial(nao, nao))
+         IF (use_gradients) ALLOCATE (gradient_response(block, nao, 3), gradient(block, nao, 3))
+         DO lo = 1, n, block
+            hi = MIN(n, lo + block - 1)
+            m = hi - lo + 1
+            IF (.NOT. use_gradients) THEN
+               IF (cached_atomic_response) THEN
+                  soft(:m, :) = frame%ao%soft(lo:hi, :)
+                  soft_response(:m, :) = CMPLX(0.0_dp, 0.0_dp, dp)
+                  DO atom = 1, SIZE(frame%ao%ao_first)
+                     first = frame%ao%ao_first(atom)
+                     last = frame%ao%ao_last(atom)
+                     DO axis = 1, 3
+                        IF (atom_response(axis, atom) == 0.0_dp) CYCLE
+                        soft_response(:m, first:last) = soft_response(:m, first:last) - &
+                                                        atom_response(axis, atom)*frame%ao%soft_gradient(lo:hi, first:last, axis)
+                     END DO
+                  END DO
+               ELSE
+                  CALL evaluate_rows(frame, lo, hi, soft(:m, :), &
+                                     soft_response=soft_response(:m, :), point_response=points_response(:, lo:hi), &
+                                     atom_response=atom_response, cell_response=cell_response, &
+                                     reduced_k_response=reduced_k_response, coefficients_response=dw)
+               END IF
+               ! Differentiate the product of the quadrature measure and the scalar potential.
+               CALL upf_inverse_pair_response(soft(:m, :), soft(:m, :), weights(lo:hi)*dn(lo:hi), &
+                                              soft_response(:m, :), soft_response(:m, :), &
+                                              weights_response(lo:hi)*dn(lo:hi) + weights(lo:hi)*dvn(lo:hi), partial)
+            ELSE
+               IF (ANY(dg(lo:hi, :) /= 0.0_dp) .OR. ANY(dt(lo:hi) /= 0.0_dp)) THEN
+                  CALL evaluate_rows(frame, lo, hi, soft(:m, :), gradient(:m, :, :), &
+                                     soft_response(:m, :), gradient_response(:m, :, :), points_response(:, lo:hi), &
+                                     atom_response, cell_response, reduced_k_response, dw)
+               ELSE
+                  ! Gradient responses enter only through the unperturbed gradient and tau potentials.
+                  gradient_response(:m, :, :) = CMPLX(0.0_dp, 0.0_dp, dp)
+                  CALL evaluate_rows(frame, lo, hi, soft(:m, :), gradient(:m, :, :), &
+                                     soft_response=soft_response(:m, :), point_response=points_response(:, lo:hi), &
+                                     atom_response=atom_response, cell_response=cell_response, &
+                                     reduced_k_response=reduced_k_response, coefficients_response=dw)
+               END IF
+               CALL upf_inverse_semilocal_response(soft(:m, :), soft(:m, :), gradient(:m, :, :), gradient(:m, :, :), &
+                                                   weights(lo:hi), dn(lo:hi), dg(lo:hi, :), dt(lo:hi), &
+                                                   soft_response(:m, :), soft_response(:m, :), &
+                                                   gradient_response(:m, :, :), gradient_response(:m, :, :), &
+                                                   weights_response(lo:hi), dvn(lo:hi), dvg(lo:hi, :), dvt(lo:hi), partial)
+            END IF
+            operator_response(:, :) = operator_response + partial
+            IF (use_metric) THEN
+               CALL upf_inverse_pair_response(soft(:m, :), soft(:m, :), metric_weights(lo:hi), &
+                                              soft_response(:m, :), soft_response(:m, :), &
+                                              volume_response*metric_weights(lo:hi), partial)
+               metric_response(:, :) = metric_response + partial
+            END IF
+         END DO
       END IF
-      IF (frame%native_gaussian) THEN
-         operator_response = 0.0_dp
-      ELSE
-         CALL upf_inverse_semilocal_response(frame%ao%soft, frame%ao%soft, &
-                                             frame%ao%soft_gradient, frame%ao%soft_gradient, frame%ao%weights, dn, dg, dt, &
-                                             soft_response, soft_response, gradient_response, gradient_response, &
-                                             weights_response, dvn, dvg, dvt, operator_response, frame%ao%point_comm)
-      END IF
+      CALL frame%ao%point_comm%sum(operator_response)
+      IF (use_metric) CALL frame%ao%point_comm%sum(metric_response)
       IF (PRESENT(kinetic)) THEN
          ALLOCATE (kinetic_operator(nao, nao), kinetic_response(nao, nao))
-         CALL qs_upf_inverse_kinetic_operator(frame%ao, kinetic, frame%ao%points, frame%ao%weights, dt, &
-                                              kinetic_operator, frame%ao%point_comm, kinetic_response, points_response, &
-                                              atom_response, cell_response, coefficients_response, weights_response, dvt)
+         CALL qs_upf_inverse_kinetic_operator(frame%ao, kinetic, frame%ao%points, frame%ao%weights, dt(:nc), &
+                                              kinetic_operator, frame%ao%point_comm, &
+                                              kinetic_response, points_response(:, :nc), atom_response, cell_response, &
+                                              dw, weights_response(:nc), dvt(:nc))
          operator_response(:, :) = operator_response + kinetic_response
       END IF
-      CALL qs_upf_inverse_augmentation_fourier_integrate(frame%ao, augmentation, vdensity, vgradient, projected)
-      CALL qs_upf_inverse_augmentation_fourier_response(frame%ao, augmentation, vdensity, vgradient, atom_response, &
-                                                        cell_response, vdensity_response, vgradient_response, &
-                                                        projected_response)
+      charge_terms => owned_charge
+      IF (PRESENT(charge)) charge_terms => charge
+      IF (.NOT. ALLOCATED(charge_terms%operator)) THEN
+         ALLOCATE (charge_terms%operator(nproj, nproj), charge_terms%derivative(nproj, nproj))
+         CALL qs_upf_inverse_augmentation_fourier_response(frame%ao, augmentation, vdensity, vgradient, atom_response, &
+                                                           cell_response, vdensity_response, vgradient_response, &
+                                                           charge_terms%derivative, charge_terms%operator)
+      END IF
+      CPASSERT(ALL(SHAPE(charge_terms%operator) == [nproj, nproj]))
+      ALLOCATE (projected, SOURCE=charge_terms%operator)
       IF (PRESENT(projector_operator)) THEN
          CPASSERT(ALL(SHAPE(projector_operator) == [nproj, nproj]))
          projected(:, :) = projected + projector_operator
       END IF
       operator_response(:, :) = operator_response + MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), &
-                                                           MATMUL(projected_response, frame%ao%coefficients))
-      operator_response(:, :) = operator_response + MATMUL(CONJG(TRANSPOSE(coefficients_response)), &
+                                                           MATMUL(charge_terms%derivative, frame%ao%coefficients))
+      operator_response(:, :) = operator_response + MATMUL(CONJG(TRANSPOSE(dw)), &
                                                            MATMUL(projected, frame%ao%coefficients)) + &
-                                MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), MATMUL(projected, coefficients_response))
-      IF (frame%native_gaussian) THEN
-         metric_response = 0.0_dp
-      ELSE
-         IF (ALLOCATED(frame%ao%metric_weights)) THEN
-            CALL upf_inverse_pair_response(frame%ao%soft, frame%ao%soft, frame%ao%metric_weights, soft_response, soft_response, &
-                                           volume_response*frame%ao%metric_weights, metric_response, frame%ao%point_comm)
+                                MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), MATMUL(projected, dw))
+      IF (use_metric) THEN
+         metric_response(:, :) = metric_response + MATMUL(CONJG(TRANSPOSE(dw)), &
+                                                          MATMUL(projector_metric, frame%ao%coefficients)) + &
+                                 MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), MATMUL(projector_metric, dw))
+         metric_response(:, :) = 0.5_dp*(metric_response + CONJG(TRANSPOSE(metric_response)))
+      END IF
+      operator_response(:, :) = 0.5_dp*(operator_response + CONJG(TRANSPOSE(operator_response)))
+      IF (PRESENT(saved_coefficients_response)) THEN
+         IF (ALLOCATED(owned_dw)) THEN
+            CALL MOVE_ALLOC(owned_dw, saved_coefficients_response)
          ELSE
-            CALL upf_inverse_pair_response(frame%ao%soft, frame%ao%soft, frame%ao%weights, soft_response, soft_response, &
-                                           weights_response, metric_response, frame%ao%point_comm)
+            ALLOCATE (saved_coefficients_response, SOURCE=dw)
          END IF
       END IF
-      metric_response(:, :) = metric_response + MATMUL(CONJG(TRANSPOSE(coefficients_response)), &
-                                                       MATMUL(projector_metric, frame%ao%coefficients)) + &
-                              MATMUL(CONJG(TRANSPOSE(frame%ao%coefficients)), MATMUL(projector_metric, coefficients_response))
-      IF (PRESENT(dw)) CALL MOVE_ALLOC(coefficients_response, dw)
+      CALL timestop(timing_handle)
    END SUBROUTINE qs_upf_inverse_grid_response
+
+! **************************************************************************************************
+!> \brief Read or recompute one bounded block with the original W, images and point coordinates.
+!> \param frame Original prepared inverse, with optional stored fields.
+!> \param first First local row, inclusive.
+!> \param last Last local row, inclusive.
+!> \param soft Transformed orbital values.
+!> \param gradient Optional physical spatial gradients.
+! **************************************************************************************************
+   SUBROUTINE point_fields(frame, first, last, soft, gradient)
+      TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
+      INTEGER, INTENT(IN)                                :: first, last
+      COMPLEX(dp), INTENT(OUT)                           :: soft(:, :)
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: gradient(:, :, :)
+
+      IF (frame%ao%fields_stored .AND. .NOT. ALLOCATED(frame%orbital_points)) THEN
+         soft(:, :) = frame%ao%soft(first:last, :)
+         IF (PRESENT(gradient)) gradient(:, :, :) = frame%ao%soft_gradient(first:last, :, :)
+      ELSE IF (ALLOCATED(frame%gamma_fields)) THEN
+         soft(:, :) = frame%gamma_fields(first:last, :, 1)
+         IF (PRESENT(gradient)) gradient(:, :, :) = frame%gamma_fields(first:last, :, 2:4)
+      ELSE
+         CALL evaluate_rows(frame, first, last, soft, gradient)
+      END IF
+   END SUBROUTINE point_fields
 
 ! **************************************************************************************************
 !> \brief Gather native AO components collectively, using native desymmetrization for S/A signs.
@@ -934,7 +1466,7 @@ CONTAINS
       n = SIZE(field%array)
       points(:n) = RESHAPE(field%array, [n])
       points(n + 1:) = 0.0_dp
-      IF (ALLOCATED(frame%ao%patch_center)) CALL transfer_patch(frame, field, gathered=points)
+      IF (SIZE(points) > n) CALL transfer_patch(frame, field, gathered=points)
    END SUBROUTINE pack_grid
 
 ! **************************************************************************************************
@@ -953,16 +1485,15 @@ CONTAINS
       CALL check_grid(frame, field)
       n = SIZE(field%array)
       field%array = RESHAPE(points(:n), SHAPE(field%array))
-      IF (ALLOCATED(frame%ao%patch_center)) CALL transfer_patch(frame, field, scattered=points)
+      IF (SIZE(points) > n) CALL transfer_patch(frame, field, scattered=points)
    END SUBROUTINE unpack_grid
 
-! **************************************************************************************************
-!> \brief Add the interpolation or its transpose, including only grid nodes owned by this rank.
-!> \param frame Atom-centered quadrature and interpolation weights.
-!> \param field Global-grid field. Scattering accumulates in its local array.
-!> \param gathered Local samples to which interpolated values are added.
-!> \param scattered Paired samples to deposit with opposite quadrature weights.
-!> \param motion Optional motion of each center in grid coordinates. Gather the interpolation derivative.
+!> \brief Interpolate a grid field onto atomic samples or deposit their weighted transpose.
+!> \param frame Atomic quadrature and interpolation stencils.
+!> \param field Native grid field read during interpolation or incremented during deposition.
+!> \param gathered Interpolated potential or its response at the fine samples.
+!> \param scattered Density samples deposited by the weighted transpose.
+!> \param motion Optional motion of the interpolation stencils in mesh coordinates.
 ! **************************************************************************************************
    SUBROUTINE transfer_patch(frame, field, gathered, scattered, motion)
       TYPE(qs_upf_inverse_grid_type), INTENT(IN)         :: frame
@@ -980,10 +1511,10 @@ CONTAINS
       IF (PRESENT(gathered)) THEN
          IF (ALL(field%array == 0.0_dp)) RETURN
       END IF
-      n = frame%ao%coarse_points
-      np = frame%ao%patch_points
+      n = SIZE(frame%ao%weights)
+      np = SIZE(frame%patch_center)
       DO p = 1, np
-         center = frame%ao%patch_center(p)
+         center = frame%patch_center(p)
          IF (PRESENT(motion)) THEN
             IF (ALL(motion(:, center) == 0.0_dp)) CYCLE
          END IF

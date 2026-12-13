@@ -109,7 +109,6 @@ MODULE force_env_methods
                                               kpoint_initialize_mos
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_reset_initialization,&
-                                              kpoint_sym_type,&
                                               kpoint_type,&
                                               set_kpoint_info
    USE machine,                         ONLY: m_memory
@@ -164,7 +163,8 @@ MODULE force_env_methods
    USE qs_basis_rotation_methods,       ONLY: qs_basis_rotation
    USE qs_energy_types,                 ONLY: qs_energy_type
    USE qs_environment_methods,          ONLY: qs_env_rebuild_pw_env,&
-                                              qs_env_symmetry_grids
+                                              qs_env_symmetry_grids,&
+                                              qs_env_validate_xc_symmetry
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type,&
                                               set_qs_env
@@ -626,9 +626,10 @@ CONTAINS
       use_full_grid = input_full_grid
       use_inversion_symmetry_only = (input_inversion_symmetry_only .OR. debug_inversion_only) .AND. &
                                     (.NOT. use_full_grid)
-      ! Preserve restrictions selected during initial setup. The explicit DEBUG expert option
-      ! remains available for symmetry diagnostics on otherwise unsupported cell matrices.
-      IF (inversion_symmetry_only .AND. .NOT. force_full_debug_symmetry .AND. .NOT. use_full_grid) THEN
+      ! Retain method restrictions and preserve the DEBUG finite-difference symmetry.
+      ! Reevaluate geometry-dependent fallbacks during moving runs.
+      IF ((kpoints%restrict_atomic_symmetry .OR. (run_type_id == debug_run .AND. inversion_symmetry_only)) .AND. &
+          .NOT. force_full_debug_symmetry .AND. .NOT. use_full_grid) THEN
          use_inversion_symmetry_only = .TRUE.
       END IF
       non_lower_triangular_cell = (ABS(cell%hmat(2, 1)) > eps_cell) .OR. &
@@ -645,73 +646,28 @@ CONTAINS
          CALL qs_basis_rotation(force_env%qs_env, kpoints)
          RETURN
       END IF
-      IF (moving_geometry .AND. .NOT. dynamic_symmetry) RETURN
-      IF (moving_geometry .AND. .NOT. kpoint_has_nontrivial_atomic_symmetry(kpoints)) RETURN
+      IF (moving_geometry .AND. .NOT. dynamic_symmetry .AND. &
+          (full_grid .EQV. use_full_grid) .AND. &
+          (inversion_symmetry_only .EQV. use_inversion_symmetry_only)) RETURN
+      ! The new geometry can restore symmetry absent from the previous k-point mesh.
       CALL set_kpoint_info(kpoints, full_grid=use_full_grid, &
                            inversion_symmetry_only=use_inversion_symmetry_only)
 
-      IF (dynamic_symmetry .AND. ALLOCATED(kpoints%integration_grids)) THEN
-         ! A changing cell can alter the PW grids and their spatial group.
+      IF (dynamic_symmetry) THEN
+         ! A changed cell can change the PW grids as well as the geometric space group.
          CALL qs_env_rebuild_pw_env(force_env%qs_env)
-         CALL qs_env_symmetry_grids(force_env%qs_env, kpoints%integration_grids, kpoints%angular_rotations)
+         CALL qs_env_symmetry_grids(force_env%qs_env, kpoints%integration_grids, kpoints%angular_rotations, &
+                                    kpoints%cartesian_half_turns)
       END IF
       CALL kpoint_reset_initialization(kpoints)
       CALL kpoint_initialize(kpoints, particle_set, cell)
+      CALL qs_env_validate_xc_symmetry(force_env%qs_env, kpoints)
       CALL kpoint_env_initialize(kpoints, para_env, blacs_env, with_aux_fit=dft_control%do_admm)
       CALL kpoint_initialize_mos(kpoints, mos)
       CALL wfi_clear(wf_history)
       CALL qs_basis_rotation(force_env%qs_env, kpoints)
 
    END SUBROUTINE force_env_refresh_kpoint_symmetry
-
-! **************************************************************************************************
-!> \brief Return whether the current reduced mesh uses nontrivial atomic symmetry operations.
-!> \param kpoints ...
-!> \return has_symmetry
-! **************************************************************************************************
-   FUNCTION kpoint_has_nontrivial_atomic_symmetry(kpoints) RESULT(has_symmetry)
-
-      TYPE(kpoint_type), POINTER                         :: kpoints
-      LOGICAL                                            :: has_symmetry
-
-      INTEGER                                            :: iatom, ik, isym, natom
-      REAL(KIND=dp), DIMENSION(3, 3)                     :: eye3
-      TYPE(kpoint_sym_type), POINTER                     :: kpsym
-
-      has_symmetry = .FALSE.
-      IF (.NOT. ASSOCIATED(kpoints)) RETURN
-      IF (.NOT. ASSOCIATED(kpoints%kp_sym)) RETURN
-
-      eye3 = 0.0_dp
-      eye3(1, 1) = 1.0_dp
-      eye3(2, 2) = 1.0_dp
-      eye3(3, 3) = 1.0_dp
-
-      DO ik = 1, kpoints%nkp
-         kpsym => kpoints%kp_sym(ik)%kpoint_sym
-         IF (.NOT. ASSOCIATED(kpsym)) CYCLE
-         IF (.NOT. kpsym%apply_symmetry) CYCLE
-         IF (.NOT. ASSOCIATED(kpsym%rot)) CYCLE
-         IF (.NOT. ASSOCIATED(kpsym%f0)) CYCLE
-         IF (.NOT. ASSOCIATED(kpsym%fcell)) CYCLE
-
-         natom = SIZE(kpsym%f0, 1)
-         DO isym = 1, SIZE(kpsym%rot, 3)
-            IF (MAXVAL(ABS(kpsym%rot(1:3, 1:3, isym) - eye3(1:3, 1:3))) > 1.e-12_dp .OR. &
-                ANY(kpsym%fcell(1:3, 1:natom, isym) /= 0)) THEN
-               has_symmetry = .TRUE.
-               RETURN
-            END IF
-            DO iatom = 1, natom
-               IF (kpsym%f0(iatom, isym) /= iatom) THEN
-                  has_symmetry = .TRUE.
-                  RETURN
-               END IF
-            END DO
-         END DO
-      END DO
-
-   END FUNCTION kpoint_has_nontrivial_atomic_symmetry
 
 ! **************************************************************************************************
 !> \brief Evaluates the stress tensor and pressure numerically

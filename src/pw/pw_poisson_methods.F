@@ -12,6 +12,9 @@
 ! **************************************************************************************************
 MODULE pw_poisson_methods
 
+   USE bessel_lib,                      ONLY: bessk0_response,&
+                                              bessk1,&
+                                              bessk1_response
    USE cp_log_handling,                 ONLY: cp_to_string
    USE dielectric_methods,              ONLY: dielectric_compute
    USE kinds,                           ONLY: dp
@@ -19,8 +22,7 @@ MODULE pw_poisson_methods
                                               gaussi
    USE mt_util,                         ONLY: MT0D,&
                                               MT1D,&
-                                              MT2D,&
-                                              mt2d_kernel_strain
+                                              MT2D
    USE ps_implicit_methods,             ONLY: implicit_poisson_solver_mixed,&
                                               implicit_poisson_solver_mixed_periodic,&
                                               implicit_poisson_solver_neumann,&
@@ -44,6 +46,7 @@ MODULE pw_poisson_methods
                                               pw_grid_release,&
                                               pw_grid_retain
    USE pw_methods,                      ONLY: pw_copy,&
+                                              pw_derive,&
                                               pw_integral_ab,&
                                               pw_multiply_with,&
                                               pw_transfer
@@ -66,7 +69,7 @@ MODULE pw_poisson_methods
    LOGICAL, PRIVATE, PARAMETER :: debug_this_module = .TRUE.
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'pw_poisson_methods'
 
-   PUBLIC :: pw_poisson_rebuild, &
+   PUBLIC :: pw_green_strain_response, pw_poisson_rebuild, &
              pw_poisson_solve, pw_poisson_set, pw_func_u_convolution
 
    INTEGER, PARAMETER                       :: use_rs_grid = 0, &
@@ -92,11 +95,87 @@ MODULE pw_poisson_methods
       #:endfor
    END INTERFACE
 
-   INTERFACE mt2d_hartree_stress
-      MODULE PROCEDURE mt2d_hartree_stress_r3d_rs, mt2d_hartree_stress_c1d_gs
+   INTERFACE truncated_hartree_stress
+      MODULE PROCEDURE truncated_hartree_stress_r3d_rs, truncated_hartree_stress_c1d_gs
    END INTERFACE
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Directional derivative of the FFT Coulomb kernel in its periodic subspace.
+!>        Reciprocal indices and isolated cell dimensions remain fixed. The volume contribution
+!>        belongs to the caller. Isolated systems have no periodic strain or associated stress.
+!> \param green The actual unscreened kernel at the unperturbed geometry.
+!> \param strain Affine Cartesian strain, with zero rows and columns along isolated axes.
+!> \param response Kernel derivative, in the same local reciprocal ordering as influence_fn.
+! **************************************************************************************************
+   SUBROUTINE pw_green_strain_response(green, strain, response)
+      TYPE(greens_fn_type), INTENT(IN)                   :: green
+      REAL(dp), INTENT(IN)                               :: strain(3, 3)
+      REAL(dp), INTENT(OUT)                              :: response(:)
+
+      INTEGER                                            :: axis, ig, iz, periodic(3)
+      REAL(dp)                                           :: dg(3), dz, g2, kernel, parallel(3), q, &
+                                                            radius, tail, tolerance, z
+      TYPE(pw_grid_type), POINTER                        :: grid
+
+      CPASSERT(.NOT. green%p3m .AND. .NOT. green%sr_screening)
+      grid => green%influence_fn%pw_grid
+      CPASSERT(SIZE(response) == SIZE(green%influence_fn%array))
+      periodic = 1
+      iz = green%special_dimension
+      SELECT CASE (green%method)
+      CASE (PERIODIC3D)
+      CASE (ANALYTIC0D, MT0D)
+         periodic = 0
+      CASE (ANALYTIC1D)
+         CPASSERT(iz >= 1 .AND. iz <= 3)
+         periodic = 0
+         periodic(iz) = 1
+      CASE (ANALYTIC2D, MT2D)
+         CPASSERT(iz >= 1 .AND. iz <= 3)
+         periodic(iz) = 0
+      CASE DEFAULT
+         CPABORT("Strain response for this Coulomb kernel is not implemented")
+      END SELECT
+      tolerance = 64.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(strain)))
+      DO axis = 1, 3
+         IF (periodic(axis) == 1) CYCLE
+         CPASSERT(MAXVAL(ABS(strain(axis, :))) <= tolerance)
+         CPASSERT(MAXVAL(ABS(strain(:, axis))) <= tolerance)
+      END DO
+      response = 0.0_dp
+      IF (green%method == ANALYTIC0D .OR. green%method == MT0D) RETURN
+      DO ig = grid%first_gne0, grid%ngpts_cut_local
+         g2 = grid%gsq(ig)
+         dg = -MATMUL(TRANSPOSE(strain), grid%g(:, ig))
+         kernel = REAL(green%influence_fn%array(ig), dp)
+         response(ig) = -2.0_dp*kernel*DOT_PRODUCT(grid%g(:, ig), dg)/g2
+         SELECT CASE (green%method)
+         CASE (ANALYTIC1D)
+            z = ABS(grid%g(iz, ig))
+            IF (z == 0.0_dp) CYCLE
+            radius = green%radius
+            q = SQRT(SUM(grid%g(:, ig)**2, MASK=[1, 2, 3] /= iz))
+            dz = -strain(iz, iz)*z
+            response(ig) = response(ig) + fourpi/g2*radius*dz* &
+                           (radius*q*BESSEL_J1(radius*q)*bessk0_response(radius*z) - &
+                            BESSEL_J0(radius*q)*(bessk1(radius*z) + radius*z*bessk1_response(radius*z)))
+         CASE (ANALYTIC2D, MT2D)
+            parallel = grid%g(:, ig)
+            parallel(iz) = 0.0_dp
+            q = NORM2(parallel)
+            IF (q == 0.0_dp) CYCLE
+            radius = 0.5_dp*green%slab_size
+            IF (green%method == ANALYTIC2D) THEN
+               tail = (-1.0_dp)**grid%g_hat(iz, ig)*EXP(-radius*q)
+            ELSE
+               tail = COS(grid%g(iz, ig)*radius)*EXP(-radius*q)
+            END IF
+            response(ig) = response(ig) + fourpi/g2*tail*radius*DOT_PRODUCT(parallel, dg)/q
+         END SELECT
+      END DO
+   END SUBROUTINE pw_green_strain_response
 
 ! **************************************************************************************************
 !> \brief removes all the object created from the parameters pw_pools and cell
@@ -519,7 +598,7 @@ CONTAINS
          ELSE
             CALL calc_stress_and_gradient_${kindd}$ (poisson_env, rhog, ehartree, h_stress=h_stress)
          END IF
-         CALL mt2d_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
+         CALL truncated_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
 
          CALL pw_pool%give_back_pw(rhog)
          IF (PRESENT(aux_density)) THEN
@@ -793,7 +872,7 @@ CONTAINS
             ELSE
                CALL calc_stress_and_gradient_${kindd}$ (poisson_env, rhog, ehartree, h_stress=h_stress)
             END IF
-            CALL mt2d_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
+            CALL truncated_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
 
             CALL pw_pool%give_back_pw(rhog)
             IF (PRESENT(aux_density)) THEN
@@ -1014,7 +1093,7 @@ CONTAINS
             ELSE
                CALL calc_stress_and_gradient_${kindg}$ (poisson_env, rhog, ehartree, h_stress=h_stress, dvhartree=dvhartree)
             END IF
-            CALL mt2d_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
+            CALL truncated_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
 
             CALL pw_pool%give_back_pw(rhog)
             IF (PRESENT(aux_density)) THEN
@@ -1290,7 +1369,7 @@ CONTAINS
                ELSE
                   CALL calc_stress_and_gradient_${kindg}$ (poisson_env, rhog, ehartree, h_stress=h_stress, dvhartree=dvhartree)
                END IF
-               CALL mt2d_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
+               CALL truncated_hartree_stress(poisson_env, density, ehartree, h_stress, aux_density, greenfn)
 
                CALL pw_pool%give_back_pw(rhog)
                IF (PRESENT(aux_density)) THEN
@@ -1306,7 +1385,7 @@ CONTAINS
 
    #:for kind in ["r3d_rs", "c1d_gs"]
 ! **************************************************************************************************
-!> \brief Contract the MT2D kernel strain derivative against the original reciprocal densities.
+!> \brief Contract a truncated FFT kernel strain derivative against the original reciprocal densities.
 !> \param poisson_env Poisson environment.
 !> \param density Original charge density before multiplication by the Coulomb kernel.
 !> \param ehartree Hartree energy, supplying the existing plane-wave volume contribution.
@@ -1314,7 +1393,7 @@ CONTAINS
 !> \param aux_density Optional second density for the bilinear Hartree energy.
 !> \param greenfn Optional custom kernel, whose strain dependence is unavailable.
 ! **************************************************************************************************
-      SUBROUTINE mt2d_hartree_stress_${kind}$ (poisson_env, density, ehartree, h_stress, aux_density, greenfn)
+      SUBROUTINE truncated_hartree_stress_${kind}$ (poisson_env, density, ehartree, h_stress, aux_density, greenfn)
          TYPE(pw_poisson_type), INTENT(IN)                  :: poisson_env
          TYPE(pw_${kind}$_type), INTENT(IN)                 :: density
          REAL(KIND=dp), INTENT(IN), OPTIONAL                :: ehartree
@@ -1322,30 +1401,41 @@ CONTAINS
          TYPE(pw_${kind}$_type), INTENT(IN), OPTIONAL       :: aux_density
          TYPE(pw_c1d_gs_type), INTENT(IN), OPTIONAL         :: greenfn
 
-         INTEGER                                            :: alpha, beta, ig, iz
-         REAL(KIND=dp)                                      :: energy, kernel, strain(3, 3), &
-                                                               tolerance
-         TYPE(pw_c1d_gs_type)                               :: rho_aux_g, rho_g, weighted_g
-         TYPE(pw_grid_type), POINTER                        :: grid
+         INTEGER                                            :: alpha, axis, beta, iz, periodic(3)
+         REAL(KIND=dp)                                      :: energy, strain(3, 3), tolerance
+         REAL(KIND=dp), ALLOCATABLE                          :: response(:)
+         TYPE(pw_c1d_gs_type)                               :: rho_g, rho_aux_g, weighted_g
          TYPE(pw_pool_type), POINTER                        :: pool
 
          IF (.NOT. PRESENT(h_stress)) RETURN
          IF (poisson_env%used_grid /= use_gs_grid) RETURN
-         IF (poisson_env%green_fft%method /= MT2D) RETURN
+         SELECT CASE (poisson_env%green_fft%method)
+         CASE (ANALYTIC0D, ANALYTIC1D, ANALYTIC2D, MT0D, MT2D)
+         CASE DEFAULT
+            RETURN
+         END SELECT
+         h_stress = 0.0_dp
+         IF (poisson_env%green_fft%method == ANALYTIC0D .OR. poisson_env%green_fft%method == MT0D) RETURN
          IF (PRESENT(greenfn)) THEN
-            CPABORT("MT2D stress for a custom Green function is not implemented")
+            CPABORT("Truncated Coulomb stress for a custom Green function is not implemented")
          END IF
          iz = poisson_env%green_fft%special_dimension
          CPASSERT(iz >= 1 .AND. iz <= 3)
-         ! The existing MT2D kernel uses a Cartesian slab normal. Permit shear
-         ! within the periodic plane, but not mixing the vacuum axis with it.
+         periodic = 1
+         periodic(iz) = 0
+         IF (poisson_env%green_fft%method == ANALYTIC1D) periodic = 1 - periodic
+         ! The truncated kernels have Cartesian isolated axes. Permit shear
+         ! within the periodic plane, with the isolated cell dimensions fixed.
          tolerance = 64.0_dp*EPSILON(1.0_dp)*MAXVAL(ABS(poisson_env%cell_hmat))
-         DO alpha = 1, 3
-            IF (alpha == iz) CYCLE
-            IF (ABS(poisson_env%cell_hmat(alpha, iz)) > tolerance .OR. &
-                ABS(poisson_env%cell_hmat(iz, alpha)) > tolerance) THEN
-               CPABORT("MT2D stress requires a Cartesian slab normal")
-            END IF
+         DO axis = 1, 3
+            IF (periodic(axis) == 1) CYCLE
+            DO alpha = 1, 3
+               IF (alpha == axis) CYCLE
+               IF (ABS(poisson_env%cell_hmat(alpha, axis)) > tolerance .OR. &
+                   ABS(poisson_env%cell_hmat(axis, alpha)) > tolerance) THEN
+                  CPABORT("Truncated Coulomb stress requires Cartesian isolated cell axes")
+               END IF
+            END DO
          END DO
          pool => poisson_env%pw_pools(poisson_env%pw_level)%pool
          CALL pool%create_pw(rho_g)
@@ -1363,7 +1453,7 @@ CONTAINS
                CALL pw_transfer(aux_density, rho_aux_g)
             #:endif
          END IF
-         grid => rho_g%pw_grid
+         ALLOCATE (response(SIZE(rho_g%array)))
          IF (PRESENT(ehartree)) THEN
             energy = ehartree
          ELSE
@@ -1376,20 +1466,17 @@ CONTAINS
          END IF
          h_stress = 0.0_dp
          DO alpha = 1, 3
-            IF (alpha == iz) CYCLE
+            IF (periodic(alpha) == 0) CYCLE
             h_stress(alpha, alpha) = energy
             DO beta = alpha, 3
-               IF (beta == iz) CYCLE
+               IF (periodic(beta) == 0) CYCLE
                ! The Maxwell K**2 identity holds for K=4*pi/G**2.
-               ! For MT2D use -1/2 rho_aux* rho dK/dstrain instead. The PW
+               ! For truncated kernels use -1/2 rho_aux* rho dK/dstrain. The PW
                ! integral supplies volume, reciprocal multiplicity and MPI sum.
-!$OMP PARALLEL DO IF(grid%ngpts_cut_local >= 8192) DEFAULT(NONE) SCHEDULE(STATIC) &
-!$OMP SHARED(grid,iz,poisson_env,weighted_g,rho_g,alpha,beta) PRIVATE(kernel,strain)
-               DO ig = 1, grid%ngpts_cut_local
-                  CALL mt2d_kernel_strain(grid%g(:, ig), iz, poisson_env%green_fft%slab_size, kernel, strain)
-                  weighted_g%array(ig) = rho_g%array(ig)*strain(alpha, beta)
-               END DO
-!$OMP END PARALLEL DO
+               strain = 0.0_dp
+               strain(alpha, beta) = 1.0_dp
+               CALL pw_green_strain_response(poisson_env%green_fft, strain, response)
+               weighted_g%array = rho_g%array*response
                IF (PRESENT(aux_density)) THEN
                   h_stress(alpha, beta) = h_stress(alpha, beta) &
                                           - 0.5_dp*pw_integral_ab(rho_aux_g, weighted_g)
@@ -1400,10 +1487,11 @@ CONTAINS
                h_stress(beta, alpha) = h_stress(alpha, beta)
             END DO
          END DO
+         DEALLOCATE (response)
          CALL pool%give_back_pw(rho_g)
          CALL pool%give_back_pw(weighted_g)
          IF (PRESENT(aux_density)) CALL pool%give_back_pw(rho_aux_g)
-      END SUBROUTINE mt2d_hartree_stress_${kind}$
+      END SUBROUTINE truncated_hartree_stress_${kind}$
    #:endfor
 
 ! **************************************************************************************************
@@ -1448,8 +1536,12 @@ CONTAINS
 
          calculate_stress = PRESENT(h_stress)
          IF (calculate_stress .AND. poisson_env%used_grid == use_gs_grid) THEN
-            ! MT2D uses the strain derivative of its kernel, not the Maxwell stress.
-            calculate_stress = poisson_env%green_fft%method /= MT2D
+            ! Truncated FFT kernels are contracted against the original density
+            ! by the caller. Their derivatives do not obey the Maxwell K**2 identity.
+            SELECT CASE (poisson_env%green_fft%method)
+            CASE (ANALYTIC0D, ANALYTIC1D, ANALYTIC2D, MT0D, MT2D)
+               calculate_stress = .FALSE.
+            END SELECT
          END IF
          IF (.NOT. (calculate_stress .OR. PRESENT(dvhartree))) RETURN
 
