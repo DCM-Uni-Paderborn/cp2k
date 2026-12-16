@@ -59,7 +59,7 @@ MODULE qs_kubo_transport
                                               localizer_dbcsr_release,&
                                               localizer_matrix_type
    USE string_utilities,                ONLY: uppercase
-#include "base/base_uses.f90"
+#include "../base/base_uses.f90"
 
    IMPLICIT NONE
 
@@ -283,7 +283,7 @@ CONTAINS
          END IF
          nk = 1
          DO axis = 1, 3
-            IF (grid(axis) > 1000000/nk) CPABORT("Kubo MP_GRID exceeds one million points.")
+            IF (grid(axis) > 1000000/nk) CPABORT("Kubo MP_GRID exceeds 1000000 points.")
             nk = nk*grid(axis)
          END DO
          CALL setup_bloch_transport(qs_env, grid, do_soc, projection, max_memory_mb, eig, dHH, maxocc, &
@@ -540,7 +540,7 @@ CONTAINS
          END DO
          v1(:) = cell%hmat(:, kdir)
          norm2 = DOT_PRODUCT(v1, v1)
-         IF (norm2 <= 0.0_dp) CPABORT("KUBO_TRANSPORT periodic cell vector has zero length.")
+         IF (norm2 <= 0.0_dp) CPABORT("KUBO_TRANSPORT: zero-length periodic cell vector.")
          measure = SQRT(norm2)
          DO jdir = 1, 3
             DO idir = 1, 3

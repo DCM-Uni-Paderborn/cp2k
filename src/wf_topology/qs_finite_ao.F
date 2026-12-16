@@ -34,7 +34,7 @@ MODULE qs_finite_ao
    USE qs_moments,                      ONLY: build_local_moment_matrix
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential
-#include "base/base_uses.f90"
+#include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE

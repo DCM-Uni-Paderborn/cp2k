@@ -58,7 +58,7 @@ MODULE qs_quadratic_pseudospectrum
                                               localizer_dbcsr_pencil,&
                                               localizer_dbcsr_release,&
                                               localizer_matrix_type
-#include "base/base_uses.f90"
+#include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
@@ -213,20 +213,20 @@ CONTAINS
          END IF
          CALL section_vals_val_get(section, 'TRANSLATION_SCALE', explicit=explicit_value)
          IF (explicit_value) THEN
-            CPABORT('TRANSLATION_SCALE requires quadratic FORMULATION TRANSLATION.')
+            CPABORT('TRANSLATION_SCALE requires FORMULATION TRANSLATION.')
          END IF
       END IF
       ALLOCATE (operators(nobs), shift(nobs), weights(nobs))
       CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
       IF (solver == 1 .AND. .NOT. sparse_inertia_available()) THEN
-         CPABORT('Quadratic ITERATIVE solver requires sparse metric factorization.')
+         CPABORT('ITERATIVE requires sparse metric factorization.')
       END IF
       CALL section_vals_val_get(section, 'SPIN_CHANNEL', i_val=spin)
       IF (spin < 1 .OR. spin > SIZE(matrix_ks)) THEN
          CPABORT('Quadratic SPIN_CHANNEL is unavailable.')
       END IF
       CALL section_vals_val_get(section, 'SOC', l_val=do_soc)
-      IF (do_soc .AND. spin /= 1) CPABORT('Quadratic SOC requires SPIN_CHANNEL 1.')
+      IF (do_soc .AND. spin /= 1) CPABORT('SOC requires SPIN_CHANNEL 1.')
       CALL dbcsr_get_info(matrix_s(1)%matrix, nfullrows_total=nao)
       CALL section_vals_val_get(section, 'MAX_AO', i_val=max_ao)
       IF (nao > max_ao .OR. max_ao < 1) THEN
@@ -305,7 +305,7 @@ CONTAINS
          CALL dbcsr_deallocate_matrix_set(matrix_s)
       END IF
       CALL localizer_dbcsr_check(metric, para_env, 1.e-10_dp, valid, max_hermiticity_error)
-      IF (.NOT. valid) CPABORT('Quadratic AO metric is nonfinite or not Hermitian.')
+      IF (.NOT. valid) CPABORT('AO metric is nonfinite or not Hermitian.')
       DO i = 1, nobs
          IF (translation_analysis .AND. i > 1) CYCLE
          CALL localizer_dbcsr_check(operators(i), para_env, 1.e-10_dp, valid, hermiticity_error)
@@ -331,7 +331,7 @@ CONTAINS
          DEALLOCATE (rows, cols, a, b, identity)
          IF (status /= 0) THEN
             CALL sparse_inertia_finish(factors)
-            CPABORT('Quadratic sparse metric is invalid or could not be factored.')
+            CPABORT('Sparse metric is invalid or could not be factored.')
          END IF
          backend%metric => metric
          backend%operators => operators

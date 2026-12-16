@@ -70,7 +70,7 @@ MODULE qs_spectral_localizer
                                               localizer_matrix_type
    USE spectral_localizer_flatten,      ONLY: localizer_flatten_checked
    USE spectral_localizer_sparse,       ONLY: localizer_sparse_evaluate
-#include "base/base_uses.f90"
+#include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
@@ -286,7 +286,7 @@ CONTAINS
       aii = topology == 1
       IF (ndim == 3 .AND. .NOT. aii) CPABORT('DIMENSION 3 requires INVARIANT Z2.')
       IF (aii .AND. solver == 1) THEN
-         CPABORT('MUMPS inertia is not a Z2 Pfaffian solver; use SOLVER DENSE or DBCSR.')
+         CPABORT('MUMPS cannot compute Z2 Pfaffians. Use SOLVER DENSE or DBCSR.')
       END IF
       IF (.NOT. aii .AND. solver == 2) THEN
          CPABORT('SOLVER TACHO requires INVARIANT Z2.')
@@ -305,7 +305,7 @@ CONTAINS
          CPABORT('SPECTRAL_LOCALIZER SPIN_CHANNEL is unavailable.')
       END IF
       IF (do_soc .AND. (SIZE(matrix_ks) /= 1 .OR. spin_channel /= 1)) THEN
-         CPABORT('SPECTRAL_LOCALIZER SOC requires a restricted SCF and SPIN_CHANNEL 1.')
+         CPABORT('Localizer SOC requires restricted SCF and SPIN_CHANNEL 1.')
       END IF
       CALL section_vals_val_get(section, 'ENERGY', r_vals=energies)
       IF (periodic_localizer) THEN
@@ -327,7 +327,7 @@ CONTAINS
       END IF
       IF (eps_gap < 0.0_dp .OR. eps_metric <= 0.0_dp .OR. eps_metric >= 1.0_dp .OR. &
           matrix_tolerance <= 0.0_dp .OR. matrix_tolerance >= 1.0_dp) THEN
-         CPABORT('SPECTRAL_LOCALIZER: invalid EPS_GAP, EPS_METRIC or MATRIX_TOLERANCE.')
+         CPABORT('Invalid localizer EPS_GAP, EPS_METRIC or MATRIX_TOLERANCE.')
       END IF
       CALL section_vals_val_get(section, 'SPECTRAL_FLATTENING', l_val=flatten)
       CALL section_vals_val_get(section, 'FLATTENING_SCALE', r_val=flatten_scale)
@@ -545,7 +545,7 @@ CONTAINS
                   CASE (-6)
                      CPABORT('Pfaffian memory exhausted: check PFAFFIAN_MEMORY.')
                   CASE DEFAULT
-                     CPABORT('SPECTRAL_LOCALIZER: invalid data or factorization failure.')
+                     CPABORT('Localizer data invalid or factorization failed.')
                   END SELECT
                END IF
                CALL para_env%bcast(invariant, para_env%source)
