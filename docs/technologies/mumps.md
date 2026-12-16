@@ -6,9 +6,10 @@ CP2K's MPI, Fortran ABI and integer/BLAS conventions. The tested version is MUMP
 under CeCILL-C.
 
 `SPECTRAL_LOCALIZER / SOLVER MUMPS` supplies class-A inertia and generalized gap brackets, including
-complex Hamiltonians through realification. It does not provide a Pfaffian sign.
-`SPECTRAL_LOCALIZER / SOLVER DBCSR` and `QUADRATIC_PSEUDOSPECTRUM / SOLVER ITERATIVE` use native
-pivoted LDL factors and do not require MUMPS.
+complex Hamiltonians through realification. For two-dimensional `INVARIANT Z2`, select
+`GAP_SOLVER MUMPS` for the metric checks and gap brackets. The Pfaffian sign still comes from
+`SOLVER DBCSR` or `SOLVER TACHO`. The default sparse gap solver and
+`QUADRATIC_PSEUDOSPECTRUM / SOLVER ITERATIVE` use native LDL factors and do not require MUMPS.
 
 Assembly and factorizations are distributed. Quadratic-response vectors and metric right-hand sides
 use replicated/centralized storage. Fill-in and root fronts still limit scaling. Unresolved gaps or

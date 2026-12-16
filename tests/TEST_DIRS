@@ -545,6 +545,7 @@ QS/regtest-fde
 QS/regtest-wfn-restart
 Fist/regtest-plumed2                                        plumed2
 QS/regtest-spectral-localizer-dbcsr
+QS/regtest-spectral-localizer-mumps                         mumps
 QS/regtest-spectral-localizer-pfaffian
 QS/regtest-quadratic-pseudospectrum-dbcsr
 QS/regtest-property-wilson                                  spglib

@@ -1,8 +1,8 @@
 # Tacho sparse Pfaffians
 
 `CP2K_USE_TACHO=ON` enables `SPECTRAL_LOCALIZER / SOLVER TACHO` for two-dimensional class-AII/Z2
-analysis. It also requires `CP2K_USE_MUMPS=ON` for independent metric and gap checks. Both options
-are disabled by default.
+analysis. Metric and gap checks use native DBCSR factors by default. Only `GAP_SOLVER MUMPS`
+requires `CP2K_USE_MUMPS=ON`. Both build options are disabled by default.
 
 The tested Tacho source is
 [iyamazaki/Trilinos, tacho-sk](https://github.com/iyamazaki/Trilinos/tree/tacho-sk) at revision
@@ -16,8 +16,8 @@ The CP2K adapter supplies skew-specific delayed-pivot numerical factorization us
 analysis and BLAS interfaces. It retains permutation signs and uses no pivot perturbation. This is
 not a generic standard-Trilinos Pfaffian interface, and other versions have not been validated.
 
-DBCSR assembly and MUMPS checks remain distributed, but sparse Pfaffian data and numerical factors
+DBCSR assembly and gap checks remain distributed, but sparse Pfaffian data and numerical factors
 reside on one source rank. `PFAFFIAN_MEMORY` limits numerical factor/front/update/solve buffers in
-MiB, not whole-process memory. It excludes symbolic ordering, graph matching, sparse inputs and
-MUMPS. Unresolved gaps, failed residual checks and exhausted budgets produce no index.
+MiB, not whole-process memory. It excludes symbolic ordering, graph matching, sparse inputs and gap
+factorizations. Unresolved gaps, failed residual checks and exhausted budgets produce no index.
 Three-dimensional AII calculations continue to require `SOLVER DENSE`.

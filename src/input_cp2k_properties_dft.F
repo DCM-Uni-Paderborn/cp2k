@@ -3389,11 +3389,17 @@ CONTAINS
                           "For DIMENSION 3 it uses real LU/QR determinant signs and a generalized chiral gap. "// &
                           "DBCSR uses distributed native pivoted LDL and shifted-factorization gap brackets for CHERN, "// &
                           "and oriented skew LDL Pfaffians for 2D Z2, without an external sparse-solver library. "// &
-                          "MUMPS provides an optional sparse-direct implementation of these operations; "// &
-                          "requires an MPI build linked with MUMPS and supports CHERN. "// &
-                          "TACHO uses sparse skew-LDL Pfaffians for Z2 with native LDL gap validation; "// &
-                          "requires CP2K_USE_TACHO. Pfaffian factors reside on the source rank.", &
+                          "MUMPS computes inertia and gap brackets for CHERN in MPI builds with CP2K_USE_MUMPS. "// &
+                          "TACHO computes 2D Z2 Pfaffians on the source rank and requires CP2K_USE_TACHO. "// &
+                          "For sparse Z2 calculations, GAP_SOLVER independently selects the gap factorization.", &
                           enum_c_vals=s2a("DENSE", "MUMPS", "TACHO", "DBCSR"), enum_i_vals=[0, 1, 2, 3], default_i_val=0)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="GAP_SOLVER", type_of_var=enum_t, &
+                          description="Metric checks and generalized gap brackets for 2D INVARIANT Z2 with "// &
+                          "SOLVER DBCSR or TACHO. DBCSR uses native distributed LDL. MUMPS requires an MPI "// &
+                          "build with CP2K_USE_MUMPS. The Pfaffian sign is always computed by SOLVER.", &
+                          enum_c_vals=s2a("DBCSR", "MUMPS"), enum_i_vals=[0, 1], default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="INVARIANT", type_of_var=enum_t, &

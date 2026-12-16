@@ -91,14 +91,15 @@ CONTAINS
       INTEGER, PARAMETER :: plane_periodicity(3) = [use_perd_xy, use_perd_xz, use_perd_yz]
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: local_dense(:, :), metric_dense(:, :)
-      INTEGER :: after, axis, directions(3), flatten_handle, formulation, handle, ie, ik, &
-         invariant, ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, &
-         plane, poisson_periodic, solver, spin_channel, status, topology
+      INTEGER :: after, axis, directions(3), flatten_handle, formulation, gap_solver, handle, ie, &
+         ik, invariant, ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, &
+         pfaffian_memory, plane, poisson_periodic, solver, spin_channel, status, topology
       INTEGER(int_8)                                     :: pfaffian_fill, pfaffian_peak
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
-      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_scale, flatten, omit_headers, &
-         periodic_localizer, print_position, print_soc, time_reversal, torus, valid
+      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_gap_solver, explicit_scale, flatten, &
+         omit_headers, periodic_localizer, print_position, print_soc, time_reversal, torus, &
+         use_mumps, valid
       REAL(dp) :: build_energy, electronic_gap(2), eps_electronic_gap, eps_flattening, &
          flatten_residuals(4), flatten_scale, local_point(3), pfaffian_residual, physical_ratio
       REAL(KIND=dp)                                      :: eps_gap, eps_metric, gap, gap_upper, &
@@ -210,13 +211,29 @@ CONTAINS
       END SELECT
       IF (active) THEN
          CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
+         CALL section_vals_val_get(section, 'INVARIANT', i_val=topology)
+         aii = topology == 1
+         CALL section_vals_val_get(section, 'GAP_SOLVER', i_val=gap_solver, explicit=explicit_gap_solver)
+         IF (ndim == 3 .AND. .NOT. aii) CPABORT('DIMENSION 3 requires INVARIANT Z2.')
          IF (ndim == 3 .AND. solver /= 0) THEN
             CPABORT('The 3D determinant path requires SOLVER DENSE.')
          END IF
+         IF (aii .AND. solver == 1) THEN
+            CALL cp_abort(__LOCATION__, &
+                          'MUMPS cannot compute Pfaffians. Use GAP_SOLVER MUMPS with SOLVER DBCSR or TACHO.')
+         END IF
+         IF (.NOT. aii .AND. solver == 2) THEN
+            CPABORT('SOLVER TACHO requires INVARIANT Z2.')
+         END IF
+         IF (explicit_gap_solver .AND. (.NOT. aii .OR. solver == 0)) THEN
+            CPABORT('GAP_SOLVER requires 2D INVARIANT Z2 with SOLVER DBCSR or TACHO.')
+         END IF
          CALL section_vals_val_get(section, 'PFAFFIAN_MEMORY', i_val=pfaffian_memory)
          IF (pfaffian_memory <= 0) CPABORT('PFAFFIAN_MEMORY must be positive.')
-         IF (solver == 1 .AND. .NOT. sparse_inertia_available(use_native=.FALSE.)) THEN
-            CPABORT('MUMPS unavailable. Use SOLVER DBCSR.')
+         use_mumps = solver == 1 .OR. gap_solver == 1
+         IF (use_mumps .AND. .NOT. sparse_inertia_available(use_native=.FALSE.)) THEN
+            CALL cp_abort(__LOCATION__, &
+                          'MUMPS requires an MPI build with CP2K_USE_MUMPS. Use DBCSR instead.')
          END IF
          IF (solver == 2 .AND. .NOT. sparse_pfaffian_available()) THEN
             CPABORT('SOLVER TACHO requires CP2K_USE_TACHO and the skew-LDL extension.')
@@ -282,15 +299,6 @@ CONTAINS
          RETURN
       END IF
 
-      CALL section_vals_val_get(section, 'INVARIANT', i_val=topology)
-      aii = topology == 1
-      IF (ndim == 3 .AND. .NOT. aii) CPABORT('DIMENSION 3 requires INVARIANT Z2.')
-      IF (aii .AND. solver == 1) THEN
-         CPABORT('MUMPS cannot compute Z2 Pfaffians. Use SOLVER DENSE or DBCSR.')
-      END IF
-      IF (.NOT. aii .AND. solver == 2) THEN
-         CPABORT('SOLVER TACHO requires INVARIANT Z2.')
-      END IF
       IF (aii .AND. ndim == 2) CALL cite_reference(Wong2026)
       IF (ndim == 3) CALL cite_reference(Loring2015)
       CALL section_vals_val_get(section, 'SOC', l_val=do_soc)
@@ -367,15 +375,17 @@ CONTAINS
             ELSE
                WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| LAPACK LDL inertia with eigenvalue validation.'
             END IF
-         ELSE IF (ANY(solver == [1, 3])) THEN
-            IF (solver == 3) THEN
-               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR LDL inertia and generalized gap brackets.'
-            ELSE
-               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| MUMPS sparse inertia and generalized gap brackets.'
-            END IF
          ELSE
-            WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Tacho sparse Pfaffian with independent native LDL gap brackets.'
-            WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Pfaffian factorization on source rank; sparse COO collection.'
+            IF (use_mumps) THEN
+               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| MUMPS sparse inertia and generalized gap brackets.'
+            ELSE
+               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR LDL inertia and generalized gap brackets.'
+            END IF
+            IF (solver == 2) THEN
+               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Tacho sparse Pfaffian on source rank.'
+            ELSE IF (aii) THEN
+               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR sparse Pfaffian.'
+            END IF
          END IF
          WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Localizer dimension: ', MERGE(4*n, 2*n, ndim == 3)
          IF (ndim == 3) THEN
@@ -421,7 +431,7 @@ CONTAINS
             ELSE
                CALL localizer_flatten_checked(physical_h(1), physical_metric, energies(ie), flatten_scale, eps_flattening, &
                                               eps_metric, eps_electronic_gap, solver /= 0, para_env, flat_hamiltonian, &
-                                              electronic_gap, physical_ratio, flatten_residuals, status)
+                                              electronic_gap, physical_ratio, flatten_residuals, status, use_native=.NOT. use_mumps)
             END IF
             CALL timestop(flatten_handle)
             IF (output_unit > 0) THEN
@@ -509,7 +519,7 @@ CONTAINS
                                               sparse_a, sparse_b, sparse_identity)
                   CALL localizer_sparse_evaluate(order, rows, cols, sparse_a, sparse_b, sparse_identity, para_env, &
                                                  eps_metric, eps_gap, invariant, gap, gap_upper, metric_ratio, statistics, status, &
-                                                 use_native=solver /= 1)
+                                                 use_native=.NOT. use_mumps)
                   pfaffian_residual = 0.0_dp
                   pfaffian_fill = 0
                   pfaffian_peak = 0

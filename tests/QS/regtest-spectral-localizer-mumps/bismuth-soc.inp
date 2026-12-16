@@ -1,0 +1,4 @@
+@SET LOCALIZER_INVARIANT Z2
+@SET LOCALIZER_SOLVER DBCSR
+@SET LOCALIZER_GAP_SOLVER MUMPS
+@INCLUDE '../regtest-spectral-localizer/bismuth-common.inc'

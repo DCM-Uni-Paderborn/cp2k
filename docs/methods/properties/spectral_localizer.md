@@ -57,13 +57,18 @@ Finite Cartesian coordinates are not substituted for periodic position operators
 `SOLVER DENSE` is the reference implementation. `MAX_AO` bounds the complete scalar AO space
 including torus cells. Spinors double that space, and dense localizers require quadratic storage.
 `SOLVER DBCSR` uses native distributed pivoted LDL for inertia and gap brackets, and skew LDL for
-two-dimensional Z2 Pfaffians. It requires neither MUMPS nor Tacho. Optional MUMPS and Tacho
-implementations provide independent comparisons. Tacho uses native LDL gap validation and does not
-require MUMPS. Three-dimensional localizers currently use `SOLVER DENSE`. `EPS_METRIC`,
+two-dimensional Z2 Pfaffians. It requires neither MUMPS nor Tacho. For `INVARIANT CHERN`,
+`SOLVER MUMPS` optionally replaces the native LDL factorization.
+
+For two-dimensional `INVARIANT Z2` with sparse solvers, choose the Pfaffian implementation with
+`SOLVER DBCSR` or `SOLVER TACHO`. Both use `GAP_SOLVER DBCSR` by default. Set `GAP_SOLVER MUMPS` to
+use MUMPS for the metric checks and shifted factorizations without changing the Pfaffian
+implementation. Three-dimensional localizers currently use `SOLVER DENSE`. `EPS_METRIC`,
 `MATRIX_TOLERANCE` and `EPS_GAP` control metric conditioning, operator checks and gap resolution.
 Unresolved gaps do not yield an index. `SPECTRAL_FLATTENING` optionally replaces the shifted
-Hamiltonian by its metric-covariant matrix sign after checking an electronic gap. Its scale and gap
-are distinct from the final localizer gap.
+Hamiltonian by its metric-covariant matrix sign after checking an electronic gap. Finite systems use
+the selected gap solver for this check as well. Periodic systems use the complete primitive Bloch
+blocks. The electronic gap is distinct from the final localizer gap.
 
 `DFT / PRINT / AO_MATRICES / POSITION` exports the finite AO moments in the same ordering as overlap
 and Hamiltonian matrices. `SOC` exports the three real antisymmetric GTH components, whose physical
