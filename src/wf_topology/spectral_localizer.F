@@ -804,7 +804,9 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: matrix(:, :)
       INTEGER, INTENT(OUT)                               :: pf_sign, status
 
-      INTEGER                                            :: i, j, k, n, p, sign_accum
+      INTEGER, PARAMETER :: real_bytes = STORAGE_SIZE(0.0_dp)/8
+
+      INTEGER                                            :: i, j, k, lda, n, p, sign_accum
       REAL(KIND=dp)                                      :: pivot, scale
       REAL(KIND=dp), ALLOCATABLE                         :: a(:, :), row(:)
 
@@ -817,8 +819,12 @@ CONTAINS
       IF (MAXVAL(ABS(matrix + TRANSPOSE(matrix))) > 100.0_dp*EPSILON(1.0_dp)*scale) RETURN
       status = -2
       IF (scale <= TINY(1.0_dp)) RETURN
-      ALLOCATE (a(n, n), row(n))
-      a(:, :) = matrix/scale
+      ! Offset successive columns by one cache line when the stride is a multiple of 4 KiB.
+      ! Only the first n rows participate in the skew updates and pivot tests.
+      lda = n
+      IF (MOD(n, 4096/real_bytes) == 0) lda = n + 64/real_bytes
+      ALLOCATE (a(lda, n), row(n))
+      a(:n, :) = matrix/scale
       sign_accum = 1
       DO k = 1, n - 1, 2
          p = k + MAXLOC(ABS(a(k, k + 1:)), DIM=1)
@@ -826,13 +832,13 @@ CONTAINS
             row(:) = a(k + 1, :)
             a(k + 1, :) = a(p, :)
             a(p, :) = row
-            row(:) = a(:, k + 1)
-            a(:, k + 1) = a(:, p)
-            a(:, p) = row
+            row(:) = a(:n, k + 1)
+            a(:n, k + 1) = a(:n, p)
+            a(:n, p) = row
             sign_accum = -sign_accum
          END IF
          pivot = a(k, k + 1)
-         IF (ABS(pivot) <= 100.0_dp*EPSILON(1.0_dp)*MAXVAL(ABS(a(k:, k:)))) RETURN
+         IF (ABS(pivot) <= 100.0_dp*EPSILON(1.0_dp)*MAXVAL(ABS(a(k:n, k:)))) RETURN
          IF (pivot < 0.0_dp) sign_accum = -sign_accum
          DO j = k + 2, n
             DO i = k + 2, j - 1
@@ -840,7 +846,7 @@ CONTAINS
                a(j, i) = -a(i, j)
             END DO
          END DO
-         IF (.NOT. ALL(ieee_is_finite(a(k:, k:)))) RETURN
+         IF (.NOT. ALL(ieee_is_finite(a(k:n, k:)))) RETURN
       END DO
       pf_sign = sign_accum
       status = 0

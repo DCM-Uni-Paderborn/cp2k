@@ -811,6 +811,19 @@ CONTAINS
       CALL check_pfaffian(1.e-120_dp*a)
       CALL check_pfaffian(1.e120_dp*a)
       DEALLOCATE (a)
+      ! A 4 KiB column stride triggers padding. The end bond forces a pivot swap and Pf(A) = 1 - 2.
+      n = 512
+      ALLOCATE (a(n, n))
+      a = 0.0_dp
+      DO i = 1, n - 1
+         a(i, i + 1) = 1.0_dp
+         a(i + 1, i) = -1.0_dp
+      END DO
+      a(1, n) = -2.0_dp
+      a(n, 1) = 2.0_dp
+      CALL localizer_pfaffian_sign(a, sign, status)
+      IF (status /= 0 .OR. sign /= -1) ERROR STOP 'Padded dense Pfaffian failed'
+      DEALLOCATE (a)
       ! A numerically singular matrix whose graph still has perfect matchings.
       ALLOCATE (a(4, 4))
       a = 0.0_dp
