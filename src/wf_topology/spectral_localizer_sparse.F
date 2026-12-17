@@ -16,7 +16,8 @@ MODULE spectral_localizer_sparse
    USE localizer_sparse_inertia,        ONLY: sparse_inertia_count,&
                                               sparse_inertia_finish,&
                                               sparse_inertia_start,&
-                                              sparse_inertia_type
+                                              sparse_inertia_type,&
+                                              sparse_metric_solve
    USE message_passing,                 ONLY: mp_para_env_type
 
    IMPLICIT NONE
@@ -64,6 +65,11 @@ CONTAINS
                                                             mid, resolution, threshold, trials(2)
       REAL(KIND=dp), ALLOCATABLE                         :: sums(:, :), values(:)
 
+      LOGICAL, ALLOCATABLE                               :: in_metric(:)
+      INTEGER, ALLOCATABLE                               :: br(:), bc(:)
+      REAL(dp), ALLOCATABLE                              :: mass(:), unit(:)
+      REAL(dp)                                           :: estimate
+
       invariant = 0
       gap_lower = 0.0_dp
       gap_upper = 0.0_dp
@@ -77,6 +83,10 @@ CONTAINS
       IF (order < 4 .OR. MOD(order, 4) /= 0) invalid = 1
       IF (SIZE(rows) /= SIZE(cols) .OR. SIZE(rows) /= SIZE(a) .OR. &
           SIZE(rows) /= SIZE(b) .OR. SIZE(rows) /= SIZE(identity)) invalid = 1
+      IF (ANY(rows < 1) .OR. ANY(rows > order) .OR. ANY(cols < 1)) invalid = 1
+      IF (SIZE(cols) == SIZE(rows)) THEN
+         IF (ANY(cols > rows)) invalid = 1
+      END IF
       IF (.NOT. ALL(ieee_is_finite(a)) .OR. .NOT. ALL(ieee_is_finite(b))) invalid = 1
       IF (.NOT. ALL(ieee_is_finite(identity))) invalid = 1
       IF (.NOT. ALL(ieee_is_finite([metric_tol, gap_tol]))) invalid = 1
@@ -84,7 +94,14 @@ CONTAINS
       CALL para_env%max(invalid)
       status = -1
       IF (invalid /= 0) RETURN
-      CALL sparse_inertia_start(statistics, order, rows, cols, para_env, status, &
+      ! Exclude the often much denser localizer-only coordinates from the metric analysis.
+      in_metric = b /= 0.0_dp .OR. identity /= 0.0_dp
+      br = PACK(rows, in_metric)
+      bc = PACK(cols, in_metric)
+      mass = PACK(b, in_metric)
+      unit = PACK(identity, in_metric)
+      DEALLOCATE (in_metric)
+      CALL sparse_inertia_start(statistics, order, br, bc, para_env, status, &
                                 positive_definite=.TRUE., use_native=use_native)
       IF (status /= 0) THEN
          CALL sparse_inertia_finish(statistics)
@@ -101,7 +118,8 @@ CONTAINS
       bnorm = MAXVAL(sums(:, 2))
       status = -2
       IF (bnorm <= TINY(1.0_dp) .OR. .NOT. ieee_is_finite(bnorm)) GOTO 900
-      CALL sparse_inertia_count(statistics, b, para_env, negative, info)
+      statistics%retain = .FALSE.
+      CALL sparse_inertia_count(statistics, mass, para_env, negative, info)
       IF (info < 0) status = -4
       IF (info /= 0 .OR. negative /= 0) GOTO 900
       metric_min = 0.0_dp
@@ -110,8 +128,8 @@ CONTAINS
       ! MUMPS uses non-pivoted LDL for SYM=1, so success alone does NOT imply positive definiteness.
       DO iteration = 1, 100
          mid = MAX(mid, metric_tol*bnorm*(1.0_dp + 16.0_dp*EPSILON(1.0_dp)))
-         values(:) = b - mid*identity
-         CALL sparse_inertia_count(statistics, values, para_env, negative, info)
+         values(:SIZE(mass)) = mass - mid*unit
+         CALL sparse_inertia_count(statistics, values(:SIZE(mass)), para_env, negative, info)
          IF (info < 0) THEN
             status = -4
             GOTO 900
@@ -136,7 +154,9 @@ CONTAINS
       IF (status /= 0) GOTO 900
       status = -1
       IF (.NOT. ieee_is_finite(anorm)) GOTO 900
+      statistics%retain = .TRUE.
       CALL sparse_inertia_count(statistics, a, para_env, reference, info)
+      statistics%retain = .FALSE.
       status = -4
       IF (info < 0) GOTO 900
       status = 1
@@ -144,7 +164,23 @@ CONTAINS
       gap_upper = anorm/metric_min
       threshold = MAX(gap_tol, 100.0_dp*EPSILON(1.0_dp)*REAL(order, dp)*gap_upper)
       resolution = MAX(1.e-12_dp, 0.01_dp*gap_tol, 32.0_dp*EPSILON(1.0_dp)*gap_upper)
+      CALL inverse_ritz_gap(statistics, br, bc, mass, para_env, resolution, estimate)
+      ! A missed eigenspace or a poor Ritz estimate must never change the answer.
+      IF (estimate > resolution .AND. estimate < gap_upper) THEN
+         trials = estimate + [-0.45_dp, 0.45_dp]*resolution
+         DO probe = 1, 2
+            CALL classify_shift(trials(probe), classification)
+            IF (classification < 0) THEN
+               status = -4
+               GOTO 900
+            END IF
+            IF (classification == 0) gap_lower = MAX(gap_lower, trials(probe))
+            IF (classification == 1) gap_upper = MIN(gap_upper, trials(probe))
+            IF (classification /= probe - 1) EXIT
+         END DO
+      END IF
       DO iteration = 1, 100
+         IF (gap_upper - gap_lower <= resolution) EXIT
          mid = 0.5_dp*(gap_lower + gap_upper)
          CALL classify_shift(mid, classification)
          IF (classification < 0) THEN
@@ -214,5 +250,78 @@ CONTAINS
          IF (unresolved) classification = 2
       END SUBROUTINE classify_shift
    END SUBROUTINE localizer_sparse_evaluate
+
+! **************************************************************************************************
+!> \brief Estimate the nearest pole of A - x B with B-orthogonal inverse iteration.
+!> \param state Retained factors of the unshifted, indefinite localizer
+!> \param rows Distributed lower triangle of B
+!> \param cols Column indices of B
+!> \param b Additive metric entries
+!> \param para_env Matrix communicator
+!> \param resolution Requested absolute width of the inertia bracket
+!> \param estimate Candidate only, never used as a bound without shifted inertia tests
+! **************************************************************************************************
+   SUBROUTINE inverse_ritz_gap(state, rows, cols, b, para_env, resolution, estimate)
+      TYPE(sparse_inertia_type), INTENT(INOUT) :: state
+      INTEGER, INTENT(IN) :: rows(:), cols(:)
+      REAL(dp), INTENT(IN) :: b(:), resolution
+      TYPE(mp_para_env_type), POINTER :: para_env
+      REAL(dp), INTENT(OUT) :: estimate
+
+      INTEGER, PARAMETER :: max_steps = 32
+      INTEGER :: i, j, k, n, pass, info
+      REAL(dp) :: norm, coeff, theta, projected(max_steps, max_steps), vectors(max_steps, max_steps), &
+                  eig(max_steps), work(3*max_steps)
+      REAL(dp), ALLOCATABLE :: v(:, :), bv(:, :), z(:, :), bz(:)
+
+      n = state%order
+      estimate = 0.0_dp
+      ALLOCATE (v(n, MIN(n, max_steps)), bv(n, MIN(n, max_steps)), z(n, 1), bz(n))
+      DO i = 1, n
+         z(i, 1) = SIN(REAL(i, dp)) + COS(SQRT(2.0_dp)*REAL(i, dp))
+      END DO
+      projected = 0.0_dp
+      DO j = 0, MIN(n, max_steps)
+         bz = 0.0_dp
+         DO i = 1, SIZE(b)
+            bz(rows(i)) = bz(rows(i)) + b(i)*z(cols(i), 1)
+            IF (rows(i) /= cols(i)) bz(cols(i)) = bz(cols(i)) + b(i)*z(rows(i), 1)
+         END DO
+         CALL para_env%sum(bz)
+         norm = DOT_PRODUCT(bz, z(:, 1))
+         CALL para_env%bcast(norm, para_env%source)
+         IF (.NOT. ieee_is_finite(norm) .OR. norm < 0.0_dp) RETURN
+         norm = SQRT(norm)
+         IF (j > 0) THEN
+            ! A^{-1} B is self-adjoint in B. Only the small projection is dense.
+            IF (para_env%is_source()) THEN
+               vectors(:j, :j) = projected(:j, :j)
+               CALL dsyev('V', 'U', j, vectors, max_steps, eig, work, SIZE(work), info)
+               IF (info == 0) THEN
+                  k = MAXLOC(ABS(eig(:j)), DIM=1)
+                  theta = ABS(eig(k))
+                  IF (theta > TINY(theta)) THEN
+                     IF (norm*ABS(vectors(j, k))/theta <= 0.1_dp*resolution*theta) estimate = 1.0_dp/theta
+                  END IF
+               END IF
+            END IF
+            CALL para_env%bcast(estimate, para_env%source)
+            IF (estimate > 0.0_dp) RETURN
+         END IF
+         IF (j == MIN(n, max_steps) .OR. norm <= TINY(norm)) RETURN
+         v(:, j + 1) = z(:, 1)/norm
+         bv(:, j + 1) = bz/norm
+         z(:, 1) = bv(:, j + 1)
+         CALL sparse_metric_solve(state, z, para_env, info)
+         IF (info /= 0) RETURN
+         DO pass = 1, 2
+            DO k = 1, j + 1
+               coeff = DOT_PRODUCT(bv(:, k), z(:, 1))
+               projected(k, j + 1) = projected(k, j + 1) + coeff
+               z(:, 1) = z(:, 1) - coeff*v(:, k)
+            END DO
+         END DO
+      END DO
+   END SUBROUTINE inverse_ritz_gap
 
 END MODULE spectral_localizer_sparse

@@ -251,7 +251,8 @@ CONTAINS
 !> \brief Distributed duplicates and indefinite 2x2 factors must preserve inertia and solves.
 ! **************************************************************************************************
    SUBROUTINE factor_tests()
-      INTEGER, PARAMETER                                 :: n = 34
+      ! Cross a panel boundary and leave a partial row tile for the distributed solve.
+      INTEGER, PARAMETER                                 :: n = 66
 
       INTEGER                                            :: count, entry_index, i, j, k, negative, &
                                                             pass, status

@@ -49,7 +49,7 @@ MODULE localizer_dbcsr_factor
 CONTAINS
 
 ! **************************************************************************************************
-!> \brief Complete-pivoting block LDL on a distributed full-storage DBCSR Schur complement.
+!> \brief Blocked LDL with complete and rook pivots on a distributed full-storage DBCSR Schur complement.
 !> \param order Matrix dimension
 !> \param rows Distributed lower-triangle coordinates, with additive duplicates
 !> \param cols Distributed lower-triangle coordinates
@@ -63,7 +63,7 @@ CONTAINS
 !> \param tolerance Relative numerical pivot threshold
 !> \param pf_sign Pfaffian sign for skew input, zero if unresolved
 !> \param max_memory_bytes Per-rank numerical matrix/panel/work buffer limit, excluding COO and metadata
-!> \note No fill is dropped and no pivot is perturbed. Only two matrix columns are replicated.
+!> \note No fill is dropped and no pivot is perturbed. Replicated work is bounded by the panel width.
 ! **************************************************************************************************
    SUBROUTINE localizer_factorize(order, rows, cols, values, para_env, factor, negative, status, retain, &
                                   skew, tolerance, pf_sign, max_memory_bytes)
@@ -78,18 +78,21 @@ CONTAINS
       INTEGER, INTENT(OUT), OPTIONAL                     :: pf_sign
       INTEGER(int_8), INTENT(IN), OPTIONAL               :: max_memory_bytes
 
-      INTEGER                                            :: col, i, invalid, j, k, maximum(3), &
-                                                            minimum(3), nrows, p(2), parity, &
-                                                            remaining, row, sign_accum, step, width
+      INTEGER, PARAMETER                                 :: panel_width = 64
+
+      INTEGER                                            :: capacity, col, i, invalid, j, k, &
+                                                            maximum(3), minimum(3), nrows, p(2), &
+                                                            parity, pending, remaining, row, &
+                                                            sign_accum, step, width
       INTEGER(int_8)                                     :: candidate(2), key, limit_range(2), &
                                                             new_entries, panel_entries, reserved, &
                                                             stored
       LOGICAL                                            :: skew_mode
       LOGICAL, ALLOCATABLE                               :: active(:)
-      REAL(dp)                                           :: alpha, bound, d(2, 2), determinant, &
-                                                            eigenvalues(2), inverse(2, 2), &
-                                                            maxima(2), scale, threshold_range(2)
-      REAL(dp), ALLOCATABLE                              :: columns(:, :), multipliers(:, :)
+      REAL(dp) :: alpha, bound, d(2, 2), determinant, eigenvalues(2), inverse(2, 2), &
+         local_maxima(2), maxima(2), scale, threshold_range(2)
+      REAL(dp), ALLOCATABLE                              :: columns(:, :), left(:, :), &
+                                                            multipliers(:, :), right(:, :)
       REAL(dp), POINTER                                  :: block(:, :)
       TYPE(dbcsr_iterator_type)                          :: iterator
       TYPE(dbcsr_type)                                   :: matrix
@@ -146,6 +149,18 @@ CONTAINS
          CALL dbcsr_release(matrix)
          RETURN
       END IF
+      ! Narrow or genuinely sparse fronts do not amortize a replicated panel.
+      new_entries = stored
+      CALL para_env%sum(new_entries)
+      capacity = 0
+      IF (order >= panel_width .AND. new_entries >= INT(order, int_8)*order/8) THEN
+         capacity = panel_width
+         IF (stored + reserved + 2_int_8*order*capacity > factor%memory_limit/8_int_8) capacity = 0
+         CALL para_env%min(capacity)
+      END IF
+      reserved = reserved + 2_int_8*order*capacity
+      ALLOCATE (left(order, capacity), right(order, capacity))
+      pending = 0
       CALL reserve_buffers(stored + reserved, factor, para_env, status)
       IF (status /= 0) THEN
          CALL dbcsr_release(matrix)
@@ -160,70 +175,79 @@ CONTAINS
       step = 0
       sign_accum = 1
       DO WHILE (remaining > 0)
-         maxima = 0.0_dp
-         invalid = 0
-         stored = 0
-         CALL dbcsr_iterator_start(iterator, matrix)
-         DO WHILE (dbcsr_iterator_blocks_left(iterator))
-            CALL dbcsr_iterator_next_block(iterator, block=block, row_offset=row, col_offset=col)
-            stored = stored + SIZE(block, KIND=int_8)
-            IF (.NOT. ALL(ieee_is_finite(block))) invalid = 1
-            DO j = 1, SIZE(block, 2)
-               IF (.NOT. active(col + j - 1)) CYCLE
-               DO i = 1, SIZE(block, 1)
-                  IF (.NOT. active(row + i - 1)) CYCLE
-                  IF (row + i < col + j) CYCLE
-                  k = 2
-                  IF (row + i == col + j) k = 1
-                  maxima(k) = MAX(maxima(k), ABS(block(i, j)))
+         IF (pending == 0) THEN
+            local_maxima = 0.0_dp
+            candidate = HUGE(0_int_8)
+            invalid = 0
+            stored = 0
+            CALL dbcsr_iterator_start(iterator, matrix)
+            DO WHILE (dbcsr_iterator_blocks_left(iterator))
+               CALL dbcsr_iterator_next_block(iterator, block=block, row_offset=row, col_offset=col)
+               stored = stored + SIZE(block, KIND=int_8)
+               IF (.NOT. ALL(ieee_is_finite(block))) invalid = 1
+               DO j = 1, SIZE(block, 2)
+                  IF (.NOT. active(col + j - 1)) CYCLE
+                  DO i = 1, SIZE(block, 1)
+                     IF (.NOT. active(row + i - 1)) CYCLE
+                     IF (row + i < col + j) CYCLE
+                     k = 2
+                     IF (row + i == col + j) k = 1
+                     IF (ABS(block(i, j)) < local_maxima(k)) CYCLE
+                     key = INT(row + i - 1, int_8)
+                     IF (k == 2) key = key + INT(order, int_8)*INT(col + j - 2, int_8)
+                     IF (ABS(block(i, j)) > local_maxima(k)) THEN
+                        local_maxima(k) = ABS(block(i, j))
+                        candidate(k) = key
+                     ELSE
+                        candidate(k) = MIN(candidate(k), key)
+                     END IF
+                  END DO
                END DO
             END DO
-         END DO
-         CALL dbcsr_iterator_stop(iterator)
-         CALL reserve_buffers(stored + panel_entries + reserved, factor, para_env, status)
-         CALL para_env%sum(stored)
-         factor%workspace_entries = MAX(factor%workspace_entries, stored)
-         CALL para_env%max(invalid)
-         CALL para_env%max(maxima)
-         status = -4
-         IF (invalid /= 0) EXIT
-         status = 1
-         IF (MAXVAL(maxima) <= bound) EXIT
-         IF (skew_mode .AND. maxima(1) > bound) THEN
-            status = -1
-            EXIT
-         END IF
-         ! Bunch-Parlett selection bounds multipliers and forces indefinite 2x2 pivots.
-         width = 1
-         IF (maxima(1) < alpha*maxima(2)) width = 2
-         IF (skew_mode) width = 2
-         candidate = HUGE(0_int_8)
-         CALL dbcsr_iterator_start(iterator, matrix)
-         DO WHILE (dbcsr_iterator_blocks_left(iterator))
-            CALL dbcsr_iterator_next_block(iterator, block=block, row_offset=row, col_offset=col)
-            DO j = 1, SIZE(block, 2)
-               IF (.NOT. active(col + j - 1)) CYCLE
-               DO i = 1, SIZE(block, 1)
-                  IF (.NOT. active(row + i - 1)) CYCLE
-                  IF (row + i == col + j) THEN
-                     IF (ABS(block(i, j)) == maxima(1)) candidate(1) = MIN(candidate(1), INT(row + i - 1, int_8))
-                  ELSE IF (row + i > col + j) THEN
-                     key = INT(row + i - 1, int_8) + INT(order, int_8)*INT(col + j - 2, int_8)
-                     IF (ABS(block(i, j)) == maxima(2)) candidate(2) = MIN(candidate(2), key)
-                  END IF
-               END DO
-            END DO
-         END DO
-         CALL dbcsr_iterator_stop(iterator)
-         CALL para_env%min(candidate)
-         p = 0
-         IF (width == 1) THEN
-            p(1) = INT(candidate(1))
+            CALL dbcsr_iterator_stop(iterator)
+            CALL reserve_buffers(stored + panel_entries + reserved, factor, para_env, status)
+            IF (status /= 0) EXIT
+            new_entries = stored
+            CALL para_env%sum(stored)
+            factor%workspace_entries = MAX(factor%workspace_entries, stored)
+            CALL para_env%max(invalid)
+            maxima = local_maxima
+            CALL para_env%max(maxima)
+            status = -4
+            IF (invalid /= 0) EXIT
+            status = 1
+            IF (MAXVAL(maxima) <= bound) EXIT
+            IF (skew_mode .AND. maxima(1) > bound) THEN
+               status = -1
+               EXIT
+            END IF
+            ! Bunch-Parlett selection bounds multipliers and forces indefinite 2x2 pivots.
+            width = 1
+            IF (maxima(1) < alpha*maxima(2)) width = 2
+            IF (skew_mode) width = 2
+            ! Retain only ranks with a global maximum and break ties in original column order.
+            WHERE (local_maxima /= maxima) candidate = HUGE(0_int_8)
+            CALL para_env%min(candidate)
+            p = 0
+            IF (width == 1) THEN
+               p(1) = INT(candidate(1))
+            ELSE
+               p(1) = INT(MOD(candidate(2) - 1, INT(order, int_8))) + 1
+               p(2) = INT((candidate(2) - 1)/INT(order, int_8)) + 1
+            END IF
+            CALL get_columns(matrix, p(:width), para_env, columns(:, :width))
          ELSE
-            p(1) = INT(MOD(candidate(2) - 1, INT(order, int_8))) + 1
-            p(2) = INT((candidate(2) - 1)/INT(order, int_8)) + 1
+            CALL panel_pivot(matrix, active, left(:, :pending), right(:, :pending), skew_mode, alpha, bound, &
+                             para_env, p, width, columns)
+            IF (width == 0) THEN
+               CALL flush_panel(matrix, left(:, :pending), right(:, :pending), skew_mode, para_env, &
+                                new_entries, reserved + panel_entries, factor, status)
+               IF (status /= 0) EXIT
+               pending = 0
+               CYCLE
+            END IF
          END IF
-         CALL get_columns(matrix, p(:width), para_env, columns(:, :width))
+         status = 1
          d = 0.0_dp
          inverse = 0.0_dp
          DO i = 1, width
@@ -273,8 +297,7 @@ CONTAINS
             factor%entries = factor%entries + width*(width + 1)/2
          END IF
          IF (retain) THEN
-            CALL update_storage(matrix, order, columns(:, :width), multipliers(:, :width), para_env, new_entries)
-            ! Reserve the complete fill update and panel before either allocation.
+            ! Retained factors and the delayed Schur update share the memory budget.
             CALL reserve_buffers(new_entries + panel_entries + INT(nrows, int_8)*width + reserved, &
                                  factor, para_env, status)
             IF (status /= 0) EXIT
@@ -291,13 +314,27 @@ CONTAINS
                factor%panels(step)%values(nrows, :) = multipliers(i, :width)
             END DO
             panel_entries = panel_entries + INT(nrows, int_8)*width
-         ELSE
-            CALL update_storage(matrix, order, columns(:, :width), multipliers(:, :width), para_env, new_entries)
-            CALL reserve_buffers(new_entries + reserved, factor, para_env, status)
-            IF (status /= 0) EXIT
          END IF
-         CALL update_matrix(matrix, order, columns(:, :width), multipliers(:, :width), para_env, skew_mode)
          remaining = remaining - width
+         IF (capacity == 0) THEN
+            CALL flush_panel(matrix, multipliers(:, :width), columns(:, :width), skew_mode, para_env, &
+                             new_entries, reserved + panel_entries, factor, status)
+         ELSE
+            left(:, pending + 1:pending + width) = multipliers(:, :width)
+            right(:, pending + 1:pending + width) = columns(:, :width)
+            pending = pending + width
+            IF (pending + 2 <= capacity .AND. remaining > 0) CYCLE
+            ! The eliminated rows no longer participate in the Schur complement.
+            DO i = 1, order
+               IF (active(i)) CYCLE
+               left(i, :pending) = 0.0_dp
+               right(i, :pending) = 0.0_dp
+            END DO
+            CALL flush_panel(matrix, left(:, :pending), right(:, :pending), skew_mode, para_env, &
+                             new_entries, reserved + panel_entries, factor, status)
+            pending = 0
+         END IF
+         IF (status /= 0) EXIT
          status = 0
       END DO
       factor%steps = step
@@ -306,7 +343,7 @@ CONTAINS
       CALL para_env%max(factor%peak_memory_mb)
       CALL para_env%max(factor%peak_memory_bytes)
       CALL dbcsr_release(matrix)
-      IF (remaining > 0) THEN
+      IF (remaining > 0 .OR. status /= 0) THEN
          factor%valid = .FALSE.
          RETURN
       END IF
@@ -435,14 +472,20 @@ CONTAINS
          DEALLOCATE (grid, row_dist, col_dist, sizes)
          RETURN
       END IF
-      DO i = 1, SUM(recv_count)
-         row = (recv_index(1, i) - 1)/tile_size + 1
-         col = (recv_index(2, i) - 1)/tile_size + 1
-         ir = MOD(recv_index(1, i) - 1, tile_size) + 1
-         jc = MOD(recv_index(2, i) - 1, tile_size) + 1
+      ! Use the stable tile ordering above to accumulate duplicates in arrival order.
+      buffer = 0.0_dp
+      DO i = 1, SIZE(keys)
+         slot = key_order(i)
+         ir = MOD(recv_index(1, slot) - 1, tile_size) + 1
+         jc = MOD(recv_index(2, slot) - 1, tile_size) + 1
+         buffer(ir, jc) = buffer(ir, jc) + recv_value(slot)
+         IF (i < SIZE(keys)) THEN
+            IF (keys(i + 1) == keys(i)) CYCLE
+         END IF
+         row = INT((keys(i) - 1)/nb) + 1
+         col = INT(MOD(keys(i) - 1, INT(nb, int_8))) + 1
+         CALL dbcsr_put_block(matrix, row, col, buffer(:sizes(row), :sizes(col)))
          buffer = 0.0_dp
-         buffer(ir, jc) = recv_value(i)
-         CALL dbcsr_put_block(matrix, row, col, buffer(:sizes(row), :sizes(col)), summation=.TRUE.)
       END DO
       CALL dbcsr_finalize(matrix)
       DEALLOCATE (grid, row_dist, col_dist, sizes)
@@ -534,33 +577,119 @@ CONTAINS
    END SUBROUTINE reserve_buffers
 
 ! **************************************************************************************************
+!> \brief Rook pivot on the delayed Schur complement. A zero width requests complete pivoting.
+!> \param matrix Distributed matrix at the start of this panel
+!> \param active Uneliminated indices
+!> \param left Elimination multipliers for the pending pivots
+!> \param right Corresponding pivot columns
+!> \param skew Use the skew Schur complement
+!> \param alpha Diagonal dominance threshold
+!> \param bound Numerical pivot floor
+!> \param para_env Row-tile communicator
+!> \param p Pivot indices
+!> \param width Number of accepted pivots
+!> \param columns Corrected columns for the accepted pivot
+! **************************************************************************************************
+   SUBROUTINE panel_pivot(matrix, active, left, right, skew, alpha, bound, para_env, p, width, columns)
+      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
+      LOGICAL, INTENT(IN)                                :: active(:)
+      REAL(dp), INTENT(IN)                               :: left(:, :), right(:, :)
+      LOGICAL, INTENT(IN)                                :: skew
+      REAL(dp), INTENT(IN)                               :: alpha, bound
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(OUT)                               :: p(2), width
+      REAL(dp), INTENT(OUT)                              :: columns(:, :)
+
+      INTEGER                                            :: i, j, k, trial
+      REAL(dp)                                           :: off, previous
+
+      width = 0
+      p = 0
+      j = FINDLOC(active, .TRUE., DIM=1)
+      previous = 0.0_dp
+      ! After a short rook search, flush the panel instead of chasing weak columns.
+      DO trial = 1, 8
+         k = MIN(trial, 2)
+         p(k) = j
+         CALL get_columns(matrix, p(k:k), para_env, columns(:, k:k))
+         CALL dgemv('N', SIZE(active), SIZE(left, 2), MERGE(1.0_dp, -1.0_dp, skew), left, &
+                    SIZE(active), right(j, :), 1, 1.0_dp, columns(:, k), 1)
+         WHERE (.NOT. active) columns(:, k) = 0.0_dp
+         IF (.NOT. ALL(ieee_is_finite(columns(:, k)))) RETURN
+         i = MAXLOC(ABS(columns(:, k)), DIM=1)
+         off = ABS(columns(i, k))
+         IF (off <= bound) RETURN
+         IF (.NOT. skew .AND. ABS(columns(j, k)) >= alpha*off) THEN
+            IF (k == 2) columns(:, 1) = columns(:, 2)
+            p(1) = j
+            width = 1
+            RETURN
+         END IF
+         IF (i == j) RETURN
+         IF (trial > 1 .AND. off <= previous*(1.0_dp + 16.0_dp*EPSILON(1.0_dp))) THEN
+            IF (ABS(columns(p(1), 2)) < alpha*off) RETURN
+            width = 2
+            RETURN
+         END IF
+         IF (k == 2) THEN
+            columns(:, 1) = columns(:, 2)
+            p(1) = j
+         END IF
+         previous = off
+         j = i
+      END DO
+   END SUBROUTINE panel_pivot
+
+! **************************************************************************************************
+!> \brief Commit the pending rank-k update once, with no numerical dropping or unaccounted fill.
+!> \param matrix Schur complement
+!> \param left Elimination multipliers
+!> \param right Corresponding pivot columns
+!> \param skew Use the skew Schur complement
+!> \param para_env Row-tile communicator
+!> \param stored Local matrix slots before this update
+!> \param reserved Panel and work buffers
+!> \param factor Memory accounting
+!> \param status Error status
+! **************************************************************************************************
+   SUBROUTINE flush_panel(matrix, left, right, skew, para_env, stored, reserved, factor, status)
+      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
+      REAL(dp), INTENT(IN)                               :: left(:, :), right(:, :)
+      LOGICAL, INTENT(IN)                                :: skew
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER(int_8), INTENT(IN)                         :: stored, reserved
+      TYPE(localizer_factor_type), INTENT(INOUT)         :: factor
+      INTEGER, INTENT(OUT)                               :: status
+
+      INTEGER(int_8)                                     :: entries
+
+      entries = stored
+      CALL update_storage(matrix, SIZE(left, 1), right, left, para_env, entries)
+      CALL reserve_buffers(entries + reserved, factor, para_env, status)
+      IF (status /= 0) RETURN
+      CALL update_matrix(matrix, SIZE(left, 1), SIZE(left, 2), right, left, para_env, skew)
+   END SUBROUTINE flush_panel
+
+! **************************************************************************************************
 !> \brief Count local matrix slots after the impending update, without allocating new blocks.
 !> \param matrix Schur complement
 !> \param order Scalar dimension
 !> \param columns Pivot columns
 !> \param multipliers Update multipliers
 !> \param para_env Row-tile communicator
-!> \param entries Existing storage plus all required fill tiles
+!> \param entries On entry the local storage, on return including all required fill tiles
 ! **************************************************************************************************
    SUBROUTINE update_storage(matrix, order, columns, multipliers, para_env, entries)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
       INTEGER, INTENT(IN)                                :: order
       REAL(dp), INTENT(IN)                               :: columns(:, :), multipliers(:, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
-      INTEGER(int_8), INTENT(OUT)                        :: entries
+      INTEGER(int_8), INTENT(INOUT)                      :: entries
 
       INTEGER                                            :: col, finish, first, last, nb, row, start
       LOGICAL                                            :: found
       REAL(dp), POINTER                                  :: block(:, :)
-      TYPE(dbcsr_iterator_type)                          :: iterator
 
-      entries = 0
-      CALL dbcsr_iterator_start(iterator, matrix)
-      DO WHILE (dbcsr_iterator_blocks_left(iterator))
-         CALL dbcsr_iterator_next_block(iterator, block=block)
-         entries = entries + SIZE(block, KIND=int_8)
-      END DO
-      CALL dbcsr_iterator_stop(iterator)
       nb = (order - 1)/tile_size + 1
       DO row = 1, nb
          IF (MOD(row - 1, para_env%num_pe) /= para_env%mepos) CYCLE
@@ -720,7 +849,7 @@ CONTAINS
    END SUBROUTINE localizer_skew_coo
 
 ! **************************************************************************************************
-!> \brief Distributed real Pfaffian sign with complete pivoting and independent solve probes.
+!> \brief Distributed real Pfaffian sign with pivoting and independent solve probes.
 !> \param order Even matrix dimension
 !> \param rows Distributed additive full COO rows
 !> \param cols Distributed additive full COO columns
@@ -815,21 +944,23 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       REAL(dp), INTENT(OUT)                              :: columns(:, :)
 
-      INTEGER                                            :: col, k, row
+      INTEGER                                            :: col, first, j, k, last, row
+      LOGICAL                                            :: found
       REAL(dp), POINTER                                  :: block(:, :)
-      TYPE(dbcsr_iterator_type)                          :: iterator
 
+      ! import_matrix assigns cyclic block rows and keeps their columns together.
       columns = 0.0_dp
-      CALL dbcsr_iterator_start(iterator, matrix)
-      DO WHILE (dbcsr_iterator_blocks_left(iterator))
-         CALL dbcsr_iterator_next_block(iterator, block=block, row_offset=row, col_offset=col)
-         DO k = 1, SIZE(pivots)
-            IF (pivots(k) < col .OR. pivots(k) >= col + SIZE(block, 2)) CYCLE
-            columns(row:row + SIZE(block, 1) - 1, k) = columns(row:row + SIZE(block, 1) - 1, k) + &
-                                                       block(:, pivots(k) - col + 1)
+      DO k = 1, SIZE(pivots)
+         col = (pivots(k) - 1)/tile_size + 1
+         j = MOD(pivots(k) - 1, tile_size) + 1
+         DO row = para_env%mepos + 1, (SIZE(columns, 1) - 1)/tile_size + 1, para_env%num_pe
+            CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
+            IF (.NOT. found) CYCLE
+            first = (row - 1)*tile_size + 1
+            last = first + SIZE(block, 1) - 1
+            columns(first:last, k) = block(:, j)
          END DO
       END DO
-      CALL dbcsr_iterator_stop(iterator)
       CALL para_env%sum(columns)
    END SUBROUTINE get_columns
 
@@ -837,15 +968,17 @@ CONTAINS
 !> \brief Dense tile updates on distributed sparse storage, retaining all numerical fill.
 !> \param matrix Schur complement
 !> \param order Scalar order
+!> \param width Number of accumulated columns
 !> \param columns Active pivot columns
 !> \param multipliers Columns times inverse pivot block
 !> \param para_env Communicator defining row-tile ownership
 !> \param skew Use the skew Schur complement update
 ! **************************************************************************************************
-   SUBROUTINE update_matrix(matrix, order, columns, multipliers, para_env, skew)
+   SUBROUTINE update_matrix(matrix, order, width, columns, multipliers, para_env, skew)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      INTEGER, INTENT(IN)                                :: order
-      REAL(dp), INTENT(IN)                               :: columns(:, :), multipliers(:, :)
+      INTEGER, INTENT(IN)                                :: order, width
+      REAL(dp), INTENT(IN)                               :: columns(order, width), &
+                                                            multipliers(order, width)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       LOGICAL, INTENT(IN)                                :: skew
 
@@ -867,8 +1000,8 @@ CONTAINS
             finish = MIN(col*tile_size, order)
             IF (.NOT. ANY(columns(start:finish, :) /= 0.0_dp)) CYCLE
             nc = finish - start + 1
-            buffer(:nr, :nc) = -MATMUL(multipliers(first:last, :), TRANSPOSE(columns(start:finish, :)))
-            IF (skew) buffer(:nr, :nc) = -buffer(:nr, :nc)
+            CALL dgemm('N', 'T', nr, nc, width, MERGE(1.0_dp, -1.0_dp, skew), multipliers(first, 1), order, &
+                       columns(start, 1), order, 0.0_dp, buffer, tile_size)
             CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
             IF (found) THEN
                block = block + buffer(:nr, :nc)
@@ -893,8 +1026,8 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, INTENT(OUT)                               :: status
 
-      INTEGER                                            :: i, invalid, j, k, width
-      REAL(dp), ALLOCATABLE                              :: pivot_rhs(:, :), update(:, :)
+      INTEGER                                            :: i, invalid, j, k, row, width
+      REAL(dp), ALLOCATABLE                              :: pivot_rhs(:, :)
 
       status = -4
       invalid = 0
@@ -909,20 +1042,24 @@ CONTAINS
          status = -6
          RETURN
       END IF
-      ALLOCATE (update(SIZE(rhs, 1), SIZE(rhs, 2)), pivot_rhs(2, SIZE(rhs, 2)))
+      ALLOCATE (pivot_rhs(2, SIZE(rhs, 2)))
       rhs = rhs/factor%scale
       DO k = 1, factor%steps
          width = factor%panels(k)%width
-         pivot_rhs(:width, :) = rhs(factor%panels(k)%pivot(:width), :)
-         update = 0.0_dp
+         ! Row owners keep the evolving RHS. Replicate a row only when it becomes a pivot.
+         pivot_rhs = 0.0_dp
+         DO j = 1, width
+            row = factor%panels(k)%pivot(j)
+            IF (MOD((row - 1)/tile_size, para_env%num_pe) == para_env%mepos) pivot_rhs(j, :) = rhs(row, :)
+         END DO
+         CALL para_env%sum(pivot_rhs)
+         rhs(factor%panels(k)%pivot(:width), :) = pivot_rhs(:width, :)
          DO i = 1, SIZE(factor%panels(k)%rows)
+            row = factor%panels(k)%rows(i)
             DO j = 1, width
-               update(factor%panels(k)%rows(i), :) = update(factor%panels(k)%rows(i), :) + &
-                                                     factor%panels(k)%values(i, j)*pivot_rhs(j, :)
+               rhs(row, :) = rhs(row, :) - factor%panels(k)%values(i, j)*pivot_rhs(j, :)
             END DO
          END DO
-         CALL para_env%sum(update)
-         rhs = rhs - update
       END DO
       DO k = 1, factor%steps
          width = factor%panels(k)%width
@@ -933,9 +1070,10 @@ CONTAINS
          width = factor%panels(k)%width
          pivot_rhs = 0.0_dp
          DO i = 1, SIZE(factor%panels(k)%rows)
-            pivot_rhs(:width, :) = pivot_rhs(:width, :) + &
-                                   MATMUL(RESHAPE(factor%panels(k)%values(i, :), [width, 1]), &
-                                          rhs(factor%panels(k)%rows(i):factor%panels(k)%rows(i), :))
+            row = factor%panels(k)%rows(i)
+            DO j = 1, width
+               pivot_rhs(j, :) = pivot_rhs(j, :) + factor%panels(k)%values(i, j)*rhs(row, :)
+            END DO
          END DO
          CALL para_env%sum(pivot_rhs)
          rhs(factor%panels(k)%pivot(:width), :) = rhs(factor%panels(k)%pivot(:width), :) - pivot_rhs(:width, :)

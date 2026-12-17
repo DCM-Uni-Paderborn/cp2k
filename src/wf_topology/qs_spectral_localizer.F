@@ -91,9 +91,9 @@ CONTAINS
       INTEGER, PARAMETER :: plane_periodicity(3) = [use_perd_xy, use_perd_xz, use_perd_yz]
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: local_dense(:, :), metric_dense(:, :)
-      INTEGER :: after, axis, directions(3), flatten_handle, formulation, gap_solver, handle, ie, &
-         ik, invariant, ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, &
-         pfaffian_memory, plane, poisson_periodic, solver, spin_channel, status, topology
+      INTEGER :: after, axis, directions(3), formulation, gap_solver, handle, ie, ik, invariant, &
+         ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, plane, &
+         poisson_periodic, solver, solver_handle, spin_channel, status, topology
       INTEGER(int_8)                                     :: pfaffian_fill, pfaffian_peak
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
@@ -421,7 +421,7 @@ CONTAINS
       DO ie = 1, SIZE(energies)
          build_energy = energies(ie)
          IF (flatten) THEN
-            CALL timeset('localizer_spectral_flattening', flatten_handle)
+            CALL timeset('localizer_spectral_flattening', solver_handle)
             IF (periodic_localizer) THEN
                CALL localizer_flatten_bloch(physical_h(1), physical_metric, grid, MERGE(2, 1, do_soc), &
                                             energies(ie), flatten_scale, eps_flattening, eps_metric, eps_electronic_gap, &
@@ -433,7 +433,7 @@ CONTAINS
                                               eps_metric, eps_electronic_gap, solver /= 0, para_env, flat_hamiltonian, &
                                               electronic_gap, physical_ratio, flatten_residuals, status, use_native=.NOT. use_mumps)
             END IF
-            CALL timestop(flatten_handle)
+            CALL timestop(solver_handle)
             IF (output_unit > 0) THEN
                WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Flattening query [hartree]: ', energies(ie)
                WRITE (output_unit, '(T2,A,2ES23.14)') &
@@ -517,9 +517,11 @@ CONTAINS
                   END IF
                   CALL localizer_dbcsr_pencil(localizer, metric, para_env, order, rows, cols, &
                                               sparse_a, sparse_b, sparse_identity)
+                  CALL timeset('localizer_gap_and_metric', solver_handle)
                   CALL localizer_sparse_evaluate(order, rows, cols, sparse_a, sparse_b, sparse_identity, para_env, &
                                                  eps_metric, eps_gap, invariant, gap, gap_upper, metric_ratio, statistics, status, &
                                                  use_native=.NOT. use_mumps)
+                  CALL timestop(solver_handle)
                   pfaffian_residual = 0.0_dp
                   pfaffian_fill = 0
                   pfaffian_peak = 0
@@ -527,11 +529,13 @@ CONTAINS
                      IF (invariant /= 0) THEN
                         status = -3
                      ELSE
+                        CALL timeset('localizer_skew_pfaffian', solver_handle)
                         CALL sparse_z2_evaluate(order, rows, cols, sparse_a, sparse_b, para_env, &
                                                 matrix_tolerance, metric_ratio, gap, invariant, &
                                                 pfaffian_residual, pfaffian_fill, status, &
                                                 max_memory_bytes=INT(pfaffian_memory, int_8)*1024_int_8**2, &
                                                 peak_memory_bytes=pfaffian_peak, use_native=solver == 3)
+                        CALL timestop(solver_handle)
                      END IF
                   END IF
                   DEALLOCATE (rows, cols, sparse_a, sparse_b, sparse_identity)
