@@ -56,6 +56,7 @@ PROGRAM spectral_localizer_sparse_unittest
    CALL pfaffian_tests()
    IF (sparse_inertia_available()) THEN
       CALL factor_tests()
+      CALL block_factor_tests()
       CALL metric_tests()
       CALL shifted_gap_tests()
       length = 3
@@ -321,6 +322,67 @@ CONTAINS
          IF (status /= -5) ERROR STOP 'Unavailable MUMPS accepted'
       END IF
    END SUBROUTINE factor_tests
+
+! **************************************************************************************************
+!> \brief Partial last tile, coupled right hand sides and a pivot crossing a tile boundary.
+! **************************************************************************************************
+   SUBROUTINE block_factor_tests()
+      INTEGER, PARAMETER                                 :: n = 387, partners(3) = [2, 130, n]
+
+      INTEGER                                            :: i, j, k, negative, partner, status, trial
+      INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
+      REAL(dp)                                           :: ratio
+      REAL(dp), ALLOCATABLE                              :: exact(:, :), matrix(:, :), rhs(:, :), &
+                                                            values(:)
+      TYPE(localizer_factor_type)                        :: factors
+      TYPE(sparse_inertia_type)                          :: state
+
+      ALLOCATE (matrix(n, n), exact(n, 2), rhs(n, 2))
+      k = SUM([(i, i=para_env%mepos + 1, n, para_env%num_pe)])
+      ALLOCATE (rows(k), cols(k), values(k))
+      DO i = 1, n
+         exact(i, :) = [SIN(REAL(i, dp)), COS(REAL(i, dp))]
+      END DO
+      DO trial = 1, SIZE(partners)
+         partner = partners(trial)
+         ! The isolated exchange pair contributes one negative eigenvalue.
+         matrix = 0.125_dp/n
+         DO i = 1, n
+            matrix(i, i) = 1.0_dp
+         END DO
+         matrix([1, partner], :) = 0.0_dp
+         matrix(:, [1, partner]) = 0.0_dp
+         matrix(1, partner) = 1.0_dp
+         matrix(partner, 1) = 1.0_dp
+         k = 0
+         DO i = para_env%mepos + 1, n, para_env%num_pe
+            DO j = 1, i
+               k = k + 1
+               rows(k) = i
+               cols(k) = j
+               values(k) = matrix(i, j)
+            END DO
+         END DO
+         CALL localizer_factorize(n, rows, cols, values, para_env, factors, negative, status, .TRUE.)
+         IF (status /= 0 .OR. negative /= 1) ERROR STOP 'Block inertia mismatch'
+         rhs = MATMUL(matrix, exact)
+         CALL localizer_factor_solve(factors, rhs, para_env, status)
+         IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Block solve mismatch'
+         CALL localizer_factor_release(factors)
+      END DO
+
+      ! The edge pair has eigenvalues 0.5 and 2.5, so the first two metric shifts fail.
+      matrix(1, 1) = 1.5_dp
+      matrix(n, n) = 1.5_dp
+      WHERE (rows == cols .AND. (rows == 1 .OR. rows == n)) values = 1.5_dp
+      CALL sparse_metric_start(state, n, rows, cols, values, MERGE(1.0_dp, 0.0_dp, rows == cols), &
+                               1.e-10_dp, para_env, ratio, status)
+      IF (status /= 0 .OR. ABS(ratio - 0.125_dp) > 1.e-12_dp) ERROR STOP 'Block metric bound mismatch'
+      rhs = MATMUL(matrix, exact)
+      CALL sparse_metric_solve(state, rhs, para_env, status)
+      IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Block metric solve mismatch'
+      CALL sparse_inertia_finish(state)
+   END SUBROUTINE block_factor_tests
 
 ! **************************************************************************************************
 !> \brief Shifted LDL brackets must track generalized eigenvalues, not pivot sizes.

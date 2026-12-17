@@ -66,7 +66,8 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE                         :: sums(:, :), values(:)
 
       LOGICAL, ALLOCATABLE                               :: in_metric(:)
-      INTEGER, ALLOCATABLE                               :: br(:), bc(:)
+      INTEGER, ALLOCATABLE                               :: br(:), bc(:), permutation(:)
+      INTEGER                                            :: components, stride, r, c
       REAL(dp), ALLOCATABLE                              :: mass(:), unit(:)
       REAL(dp)                                           :: estimate
 
@@ -119,7 +120,7 @@ CONTAINS
       status = -2
       IF (bnorm <= TINY(1.0_dp) .OR. .NOT. ieee_is_finite(bnorm)) GOTO 900
       statistics%retain = .FALSE.
-      CALL sparse_inertia_count(statistics, mass, para_env, negative, info)
+      CALL sparse_inertia_count(statistics, mass, para_env, negative, info, positive_only=.TRUE.)
       IF (info < 0) status = -4
       IF (info /= 0 .OR. negative /= 0) GOTO 900
       metric_min = 0.0_dp
@@ -129,7 +130,7 @@ CONTAINS
       DO iteration = 1, 100
          mid = MAX(mid, metric_tol*bnorm*(1.0_dp + 16.0_dp*EPSILON(1.0_dp)))
          values(:SIZE(mass)) = mass - mid*unit
-         CALL sparse_inertia_count(statistics, values(:SIZE(mass)), para_env, negative, info)
+         CALL sparse_inertia_count(statistics, values(:SIZE(mass)), para_env, negative, info, positive_only=.TRUE.)
          IF (info < 0) THEN
             status = -4
             GOTO 900
@@ -154,6 +155,25 @@ CONTAINS
       IF (status /= 0) GOTO 900
       status = -1
       IF (.NOT. ieee_is_finite(anorm)) GOTO 900
+      ! Bring the real/imaginary and Clifford partners into the same diagonal
+      ! tiles. Apply the same congruence to every shift and to the Ritz metric.
+      ! The original COO ordering (in particular the Pfaffian orientation) is untouched.
+      IF (statistics%native_backend .AND. statistics%input_entries >= INT(order, int_8)*order/32) THEN
+         components = MERGE(8, 4, MOD(order, 8) == 0)
+         stride = order/components
+         ALLOCATE (permutation(order))
+         DO i = 1, order
+            permutation(i) = MOD(i - 1, stride)*components + (i - 1)/stride + 1
+         END DO
+         DO i = 1, SIZE(rows)
+            r = permutation(rows(i))
+            c = permutation(cols(i))
+            statistics%rows(i) = MAX(r, c)
+            statistics%cols(i) = MIN(r, c)
+         END DO
+         br(:) = permutation(br)
+         bc(:) = permutation(bc)
+      END IF
       statistics%retain = .TRUE.
       CALL sparse_inertia_count(statistics, a, para_env, reference, info)
       statistics%retain = .FALSE.
@@ -164,7 +184,7 @@ CONTAINS
       gap_upper = anorm/metric_min
       threshold = MAX(gap_tol, 100.0_dp*EPSILON(1.0_dp)*REAL(order, dp)*gap_upper)
       resolution = MAX(1.e-12_dp, 0.01_dp*gap_tol, 32.0_dp*EPSILON(1.0_dp)*gap_upper)
-      CALL inverse_ritz_gap(statistics, br, bc, mass, para_env, resolution, estimate)
+      CALL inverse_ritz_gap(statistics, br, bc, mass, para_env, resolution, estimate, permutation)
       ! A missed eigenspace or a poor Ritz estimate must never change the answer.
       IF (estimate > resolution .AND. estimate < gap_upper) THEN
          trials = estimate + [-0.45_dp, 0.45_dp]*resolution
@@ -260,13 +280,15 @@ CONTAINS
 !> \param para_env Matrix communicator
 !> \param resolution Requested absolute width of the inertia bracket
 !> \param estimate Candidate only, never used as a bound without shifted inertia tests
+!> \param permutation Optional change of coordinates for the starting vector
 ! **************************************************************************************************
-   SUBROUTINE inverse_ritz_gap(state, rows, cols, b, para_env, resolution, estimate)
+   SUBROUTINE inverse_ritz_gap(state, rows, cols, b, para_env, resolution, estimate, permutation)
       TYPE(sparse_inertia_type), INTENT(INOUT) :: state
       INTEGER, INTENT(IN) :: rows(:), cols(:)
       REAL(dp), INTENT(IN) :: b(:), resolution
       TYPE(mp_para_env_type), POINTER :: para_env
       REAL(dp), INTENT(OUT) :: estimate
+      INTEGER, INTENT(IN), OPTIONAL :: permutation(:)
 
       INTEGER, PARAMETER :: max_steps = 32
       INTEGER :: i, j, k, n, pass, info
@@ -280,6 +302,7 @@ CONTAINS
       DO i = 1, n
          z(i, 1) = SIN(REAL(i, dp)) + COS(SQRT(2.0_dp)*REAL(i, dp))
       END DO
+      IF (PRESENT(permutation)) z(permutation, 1) = z(:, 1)
       projected = 0.0_dp
       DO j = 0, MIN(n, max_steps)
          bz = 0.0_dp

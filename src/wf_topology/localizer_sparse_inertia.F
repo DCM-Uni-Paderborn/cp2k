@@ -182,13 +182,15 @@ CONTAINS
 !> \param values Local lower-triangle values
 !> \param para_env Communicator for collective calls
 !> \param negative Number of negative eigenvalues of the real matrix
-!> \param status 0 success, 1 singular, -4 numerical failure, -5 backend unavailable
+!> \param status 0 success, 1 singular or failed positivity test, -4 numerical failure, -5 backend unavailable
+!> \param positive_only Only require a positive definiteness test, without retaining solve factors
 ! **************************************************************************************************
-   SUBROUTINE sparse_inertia_count(state, values, para_env, negative, status)
+   SUBROUTINE sparse_inertia_count(state, values, para_env, negative, status, positive_only)
       TYPE(sparse_inertia_type), INTENT(INOUT)           :: state
       REAL(KIND=dp), INTENT(IN)                          :: values(:)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, INTENT(OUT)                               :: negative, status
+      LOGICAL, INTENT(IN), OPTIONAL                      :: positive_only
       INTEGER                                            :: invalid
 #if defined(__MUMPS)
       INTEGER                                            :: entries, attempt, i
@@ -216,7 +218,7 @@ CONTAINS
       IF (invalid /= 0) RETURN
       IF (state%native_backend) THEN
          CALL localizer_factorize(state%order, state%rows, state%cols, values, para_env, &
-                                  state%native, negative, status, state%retain)
+                                  state%native, negative, status, state%retain, positive_only=positive_only)
          state%factorizations = state%factorizations + 1
          state%factor_entries = MAX(state%factor_entries, state%native%entries)
          state%factor_workspace_entries = MAX(state%factor_workspace_entries, state%native%workspace_entries)
@@ -327,14 +329,16 @@ CONTAINS
       upper = MAXVAL(sums)
       status = -2
       IF (.NOT. ieee_is_finite(upper) .OR. upper <= TINY(1.0_dp)) RETURN
-      CALL sparse_inertia_count(state, values, para_env, negative, info)
+      ! Only the final unshifted metric is reused for linear solves.
+      state%retain = .FALSE.
+      CALL sparse_inertia_count(state, values, para_env, negative, info, positive_only=.TRUE.)
       IF (info < 0) status = info
       IF (info /= 0 .OR. negative /= 0) RETURN
       lower = 0.5_dp*upper
       DO i = 1, 100
          lower = MAX(lower, tolerance*upper*(1.0_dp + 16.0_dp*EPSILON(lower)))
          shifted(:) = values - lower*identity
-         CALL sparse_inertia_count(state, shifted, para_env, negative, info)
+         CALL sparse_inertia_count(state, shifted, para_env, negative, info, positive_only=.TRUE.)
          IF (info < 0) THEN
             status = info
             RETURN
@@ -347,6 +351,7 @@ CONTAINS
          lower = lower*0.5_dp
       END DO
       IF (ratio <= tolerance) RETURN
+      state%retain = .TRUE.
       CALL sparse_inertia_count(state, values, para_env, negative, status)
       IF (status == 0 .AND. negative /= 0) status = -2
    END SUBROUTINE sparse_metric_start
