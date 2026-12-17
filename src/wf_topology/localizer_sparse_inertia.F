@@ -151,6 +151,12 @@ CONTAINS
       state%solver%ICNTL(1:3) = -1
       state%solver%ICNTL(4) = 0
       state%solver%ICNTL(6) = 0
+      ! On nearly full localizer graphs PORD can spend more time finding separators
+      ! than the factorization itself. Use AMD when the lower triangle is over half full.
+      IF (state%solver%SYM == 2 .AND. &
+          state%input_entries > INT(order, int_8)*(order + 1_int_8)/4_int_8) THEN
+         state%solver%ICNTL(7) = 0
+      END IF
       state%solver%ICNTL(8) = 0
       ! The ScaLAPACK root-node LU does not report its inertia: force root LDL, retain other MPI work.
       state%solver%ICNTL(13) = 1
