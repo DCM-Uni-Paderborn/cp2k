@@ -13,8 +13,7 @@ MODULE localizer_sparse_pfaffian
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE localizer_dbcsr_factor,          ONLY: localizer_coo_norm,&
-                                              localizer_dbcsr_pfaffian
+   USE localizer_dbcsr_factor,          ONLY: localizer_lower_pfaffian
    USE message_passing,                 ONLY: mp_para_env_type
 
    IMPLICIT NONE
@@ -95,14 +94,11 @@ CONTAINS
       INTEGER                                            :: dimensions(2), i, invalid, k, n, pf, &
                                                             quarter
       INTEGER(int_8)                                     :: limits(2), current_peak
-      INTEGER, ALLOCATABLE                               :: tr_rows(:), tr_cols(:), &
-                                                            defect_rows(:), defect_cols(:)
+      INTEGER, ALLOCATABLE                               :: tr_rows(:), tr_cols(:)
       REAL(dp)                                           :: a_scale, b_scale, error_a, error_b, &
                                                             metric_min, norm_a, norm_b, &
-                                                            ranges(4, 2), symmetric_error
-      REAL(dp), ALLOCATABLE                              :: real_a(:), imag_a(:), real_b(:), &
-                                                            imag_b(:), bnorm(:), defect_values(:)
-      COMPLEX(dp)                                        :: av, bv
+                                                            ranges(4, 2), symmetric_error, skew_norm
+      REAL(dp), ALLOCATABLE                              :: real_a(:), bnorm(:)
 
       invariant = 0
       residual = 0.0_dp
@@ -158,43 +154,7 @@ CONTAINS
       metric_min = metric_ratio*MAXVAL(bnorm)
       DEALLOCATE (bnorm)
       peak = 8_int_8*order
-      ALLOCATE (tr_rows(8*SIZE(a)), tr_cols(8*SIZE(a)), real_a(8*SIZE(a)), imag_a(8*SIZE(a)), &
-                real_b(8*SIZE(a)), imag_b(8*SIZE(a)))
-      k = 0
-      DO i = 1, SIZE(a)
-         IF (rows(i) <= n) THEN
-            av = CMPLX(a(i)/a_scale, 0.0_dp, dp)
-            bv = CMPLX(b(i)/b_scale, 0.0_dp, dp)
-            CALL transform_entry(rows(i), cols(i), av, bv)
-            IF (rows(i) /= cols(i)) CALL transform_entry(cols(i), rows(i), av, bv)
-         ELSE IF (cols(i) <= n) THEN
-            av = CMPLX(0.0_dp, a(i)/a_scale, dp)
-            bv = CMPLX(0.0_dp, b(i)/b_scale, dp)
-            CALL transform_entry(rows(i) - n, cols(i), av, bv)
-         END IF
-      END DO
-      CALL localizer_coo_norm(n, tr_rows(:k), tr_cols(:k), real_a(:k), para_env, norm_a, current_peak, status, limit)
-      peak = MAX(peak, current_peak)
-      IF (status /= 0) RETURN
-      CALL localizer_coo_norm(n, tr_rows(:k), tr_cols(:k), imag_a(:k), para_env, error_a, current_peak, status, limit)
-      peak = MAX(peak, current_peak)
-      IF (status /= 0) RETURN
-      CALL localizer_coo_norm(n, tr_rows(:k), tr_cols(:k), real_b(:k), para_env, norm_b, current_peak, status, limit)
-      peak = MAX(peak, current_peak)
-      IF (status /= 0) RETURN
-      CALL localizer_coo_norm(n, tr_rows(:k), tr_cols(:k), imag_b(:k), para_env, error_b, current_peak, status, limit)
-      peak = MAX(peak, current_peak)
-      IF (status /= 0) RETURN
-      ALLOCATE (defect_rows(2*k), defect_cols(2*k), defect_values(2*k))
-      defect_rows(:k) = tr_rows(:k)
-      defect_rows(k + 1:) = tr_cols(:k)
-      defect_cols(:k) = tr_cols(:k)
-      defect_cols(k + 1:) = tr_rows(:k)
-      defect_values(:k) = 0.5_dp*real_a(:k)
-      defect_values(k + 1:) = defect_values(:k)
-      CALL localizer_coo_norm(n, defect_rows, defect_cols, defect_values, para_env, symmetric_error, &
-                              current_peak, status, limit)
-      peak = MAX(peak, current_peak)
+      CALL assemble_lower()
       IF (status /= 0) RETURN
       error_a = error_a + symmetric_error
       status = -3
@@ -204,7 +164,12 @@ CONTAINS
          ! Compare physical units logarithmically without overflow from disparate L/B scales.
          IF (LOG(error_a) + LOG(a_scale) >= LOG(0.25_dp) + LOG(gap) + LOG(metric_min) + LOG(b_scale)) RETURN
       END IF
-      CALL localizer_dbcsr_pfaffian(n, tr_rows(:k), tr_cols(:k), real_a(:k), para_env, tolerance, pf, residual, &
+      status = -1
+      IF (symmetric_error > tolerance*skew_norm) RETURN
+      status = 1
+      IF (skew_norm <= TINY(1.0_dp)) RETURN
+      current_peak = 0
+      CALL localizer_lower_pfaffian(n, tr_rows(:k), tr_cols(:k), real_a(:k), para_env, tolerance, pf, residual, &
                                     fill, status, limit, current_peak)
       peak = MAX(peak, current_peak)
       IF (status == 0) invariant = (1 - (-1)**quarter*pf)/2
@@ -212,40 +177,209 @@ CONTAINS
    CONTAINS
 
 ! **************************************************************************************************
-!> \brief Emit four coordinate contributions to i Q^H L Q and Q^H B Q.
-!> \param row Complex input row
-!> \param col Complex input column
-!> \param a_value Normalized complex localizer entry
-!> \param b_value Normalized complex metric entry
+!> \brief Route each unordered pair of charge-conjugate doublets to one rank before transforming.
+!> \param index Received original COO indices
+!> \param value Received normalized localizer and metric
+!> \param count Number of received entries, excluding MPI padding
 ! **************************************************************************************************
-      SUBROUTINE transform_entry(row, col, a_value, b_value)
-         INTEGER, INTENT(IN)                                :: row, col
-         COMPLEX(dp), INTENT(IN)                            :: a_value, b_value
+      SUBROUTINE distribute_doublets(index, value, count)
+         INTEGER, ALLOCATABLE, INTENT(OUT)                  :: index(:, :)
+         REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: value(:, :)
+         INTEGER, INTENT(OUT)                               :: count
 
-         COMPLEX(dp)                                        :: factors(4), va, vb
-         INTEGER                                            :: index, partner_col, partner_row
-         REAL(dp)                                           :: sign_col, sign_row
+         INTEGER                                            :: dest, j, np, pass, slot
+         INTEGER, ALLOCATABLE                               :: position(:), recv_count(:), &
+                                                               recv_disp(:), send_count(:), &
+                                                               send_disp(:), send_index(:, :)
+         REAL(dp), ALLOCATABLE                              :: send_value(:, :)
 
-         IF (ABS(a_value) == 0.0_dp .AND. ABS(b_value) == 0.0_dp) RETURN
-         partner_row = (3 - (row - 1)/quarter)*quarter + MOD(row - 1, quarter) + 1
-         partner_col = (3 - (col - 1)/quarter)*quarter + MOD(col - 1, quarter) + 1
-         sign_row = -1.0_dp
-         sign_col = -1.0_dp
-         IF ((row - 1)/quarter == 0 .OR. (row - 1)/quarter == 3) sign_row = 1.0_dp
-         IF ((col - 1)/quarter == 0 .OR. (col - 1)/quarter == 3) sign_col = 1.0_dp
-         tr_rows(k + 1:k + 4) = [row, partner_row, partner_row, row]
-         tr_cols(k + 1:k + 4) = [col, partner_col, col, partner_col]
-         factors = [CMPLX(1.0_dp, 0.0_dp, dp), CMPLX(sign_row*sign_col, 0.0_dp, dp), &
-                    CMPLX(0.0_dp, sign_row, dp), CMPLX(0.0_dp, -sign_col, dp)]
-         DO index = 1, 4
-            va = CMPLX(0.0_dp, 0.5_dp, dp)*a_value*factors(index)
-            vb = 0.5_dp*b_value*factors(index)
-            real_a(k + index) = REAL(va, dp)
-            imag_a(k + index) = AIMAG(va)
-            real_b(k + index) = REAL(vb, dp)
-            imag_b(k + index) = AIMAG(vb)
+         np = para_env%num_pe
+         ALLOCATE (send_count(0:np - 1), recv_count(0:np - 1), send_disp(0:np - 1), &
+                   recv_disp(0:np - 1), position(0:np - 1))
+         send_count = 0
+         send_disp = 0
+         status = -6
+         DO pass = 1, 2
+            position = send_disp
+            DO j = 1, SIZE(a)
+               ! The lower right realification block duplicates the real part.
+               IF (cols(j) > n .OR. (a(j) == 0.0_dp .AND. b(j) == 0.0_dp)) CYCLE
+               dest = MOD(MAX(group_id(rows(j)), group_id(cols(j))) - 1, np)
+               IF (pass == 1) THEN
+                  send_count(dest) = send_count(dest) + 1
+               ELSE
+                  position(dest) = position(dest) + 1
+                  slot = position(dest)
+                  send_index(:, slot) = [rows(j), cols(j)]
+                  send_value(:, slot) = [a(j)/a_scale, b(j)/b_scale]
+               END IF
+            END DO
+            IF (pass == 1) THEN
+               CALL para_env%alltoall(send_count, recv_count, 1)
+               invalid = MERGE(1, 0, SUM(INT(recv_count, int_8)) > HUGE(0)/8)
+               CALL para_env%max(invalid)
+               IF (invalid /= 0) RETURN
+               count = SUM(recv_count)
+               recv_disp(0) = 0
+               DO j = 1, np - 1
+                  send_disp(j) = send_disp(j - 1) + send_count(j - 1)
+                  recv_disp(j) = recv_disp(j - 1) + recv_count(j - 1)
+               END DO
+               ALLOCATE (send_index(2, MAX(1, SUM(send_count))), send_value(2, MAX(1, SUM(send_count))), &
+                         INDEX(2, MAX(1, count)), value(2, MAX(1, count)))
+            END IF
          END DO
-         k = k + 4
+         CALL para_env%alltoall(send_index, 2*send_count, 2*send_disp, index, 2*recv_count, 2*recv_disp)
+         CALL para_env%alltoall(send_value, 2*send_count, 2*send_disp, value, 2*recv_count, 2*recv_disp)
+         status = 0
+      END SUBROUTINE distribute_doublets
+
+! **************************************************************************************************
+!> \brief Representative of a pair under the signed block reversal C, ignoring realification.
+!> \param idx Original coordinate
+!> \return Pair representative in 1:n/2
+! **************************************************************************************************
+      PURE INTEGER FUNCTION group_id(idx)
+         INTEGER, INTENT(IN)                                :: idx
+
+         INTEGER                                            :: block
+
+         block = MOD((idx - 1)/quarter, 4)
+         group_id = MIN(block, 3 - block)*quarter + MOD(idx - 1, quarter) + 1
+      END FUNCTION group_id
+
+! **************************************************************************************************
+!> \brief Sum duplicates and measure all structure defects on one pair of doublets at a time.
+! **************************************************************************************************
+      SUBROUTINE assemble_lower()
+         COMPLEX(dp)                                        :: block(2, 4, 4), v(2)
+         INTEGER                                            :: col, coord(4), count, dim, g, h, hi, &
+                                                               j, l, lo, m, next, ntouched, r, &
+                                                               row, s
+         INTEGER(int_8)                                     :: capacity
+         INTEGER, ALLOCATABLE                               :: first(:), INDEX(:, :), link(:), &
+                                                               second(:), touched(:)
+         REAL(dp)                                           :: skew, weights(4)
+         REAL(dp), ALLOCATABLE                              :: norms(:, :), value(:, :)
+
+         status = -6
+         IF (10_int_8*n + 64 > limit/8_int_8) RETURN
+         CALL distribute_doublets(index, value, count)
+         IF (status /= 0) RETURN
+         peak = MAX(peak, 8_int_8*(10_int_8*n + 64))
+         ALLOCATE (first(n/2), second(n/2), touched(n/2), link(count), norms(n, 10))
+         first = 0
+         second = 0
+         norms = 0.0_dp
+         ! Two bucket passes group entries by (hi,lo) in arrival order, with linear storage.
+         capacity = 0
+         DO j = 1, count
+            hi = MAX(group_id(INDEX(1, j)), group_id(INDEX(2, j)))
+            IF (first(hi) == 0) capacity = capacity + hi
+            link(j) = first(hi)
+            first(hi) = j
+         END DO
+         m = 4*INT(MIN(capacity, INT(count, int_8)))
+         ALLOCATE (tr_rows(m), tr_cols(m), real_a(m))
+         k = 0
+         DO hi = 1, n/2
+            j = first(hi)
+            ntouched = 0
+            DO WHILE (j /= 0)
+               lo = MIN(group_id(INDEX(1, j)), group_id(INDEX(2, j)))
+               IF (second(lo) == 0) THEN
+                  ntouched = ntouched + 1
+                  touched(ntouched) = lo
+               END IF
+               next = link(j)
+               link(j) = second(lo)
+               second(lo) = j
+               j = next
+            END DO
+            DO l = 1, ntouched
+               lo = touched(l)
+               dim = MERGE(2, 4, lo == hi)
+               coord = [lo, lo + MERGE(3, 1, lo <= quarter)*quarter, &
+                        hi, hi + MERGE(3, 1, hi <= quarter)*quarter]
+               block = 0.0_dp
+               j = second(lo)
+               second(lo) = 0
+               DO WHILE (j /= 0)
+                  row = MOD(INDEX(1, j) - 1, n) + 1
+                  col = INDEX(2, j)
+                  g = group_id(row)
+                  h = group_id(col)
+                  r = MERGE(1, 3, g == lo) + MERGE(0, 1, row == g)
+                  s = MERGE(1, 3, h == lo) + MERGE(0, 1, col == h)
+                  v = [CMPLX(0.0_dp, 0.5_dp*value(1, j), dp), CMPLX(0.5_dp*value(2, j), 0.0_dp, dp)]
+                  IF (INDEX(1, j) > n) THEN
+                     v = CMPLX(0.0_dp, 1.0_dp, dp)*v
+                  ELSE IF (row /= col) THEN
+                     CALL transform_entry(block, s, r, h, g, v)
+                  END IF
+                  CALL transform_entry(block, r, s, g, h, v)
+                  j = link(j)
+               END DO
+
+               ! Both orientations are local. Only the strict lower skew part enters the factor.
+               DO s = 1, dim
+                  col = coord(s)
+                  DO r = 1, dim
+                     IF (dim == 4 .AND. (s <= 2 .EQV. r <= 2)) CYCLE
+                     row = coord(r)
+                     weights = ABS([REAL(block(1, r, s), dp), AIMAG(block(1, r, s)), &
+                                    REAL(block(2, r, s), dp), AIMAG(block(2, r, s))])
+                     norms(row, 1:4) = norms(row, 1:4) + weights
+                     norms(col, 5:8) = norms(col, 5:8) + weights
+                     norms(row, 9) = norms(row, 9) + ABS(0.5_dp*REAL(block(1, r, s) + block(1, s, r), dp))
+                     skew = 0.5_dp*REAL(block(1, r, s) - block(1, s, r), dp)
+                     norms(row, 10) = norms(row, 10) + ABS(skew)
+                     IF (row <= col .OR. skew == 0.0_dp) CYCLE
+                     k = k + 1
+                     tr_rows(k) = row
+                     tr_cols(k) = col
+                     real_a(k) = skew
+                  END DO
+               END DO
+            END DO
+         END DO
+         CALL para_env%sum(norms)
+         status = -1
+         IF (.NOT. ALL(ieee_is_finite(norms))) RETURN
+         norm_a = MAXVAL(norms(:, 1:5:4))
+         error_a = MAXVAL(norms(:, 2:6:4))
+         norm_b = MAXVAL(norms(:, 3:7:4))
+         error_b = MAXVAL(norms(:, 4:8:4))
+         symmetric_error = MAXVAL(norms(:, 9))
+         skew_norm = MAXVAL(norms(:, 10))
+         status = 0
+      END SUBROUTINE assemble_lower
+
+! **************************************************************************************************
+!> \brief Accumulate one contribution to i Q^H L Q and Q^H B Q in the doublet basis.
+!> \param block Local matrix pair in interleaved doublet order
+!> \param r Local row
+!> \param s Local column
+!> \param g Row representative
+!> \param h Column representative
+!> \param v Normalized entries including i/2 and 1/2, respectively
+! **************************************************************************************************
+      PURE SUBROUTINE transform_entry(block, r, s, g, h, v)
+         COMPLEX(dp), INTENT(INOUT)                         :: block(2, 4, 4)
+         INTEGER, INTENT(IN)                                :: r, s, g, h
+         COMPLEX(dp), INTENT(IN)                            :: v(2)
+
+         INTEGER                                            :: pr, ps
+         REAL(dp)                                           :: sc, sr
+
+         pr = IEOR(r - 1, 1) + 1
+         ps = IEOR(s - 1, 1) + 1
+         sr = MERGE(1.0_dp, -1.0_dp, g <= quarter)
+         sc = MERGE(1.0_dp, -1.0_dp, h <= quarter)
+         block(:, r, s) = block(:, r, s) + v
+         block(:, pr, ps) = block(:, pr, ps) + (sr*sc)*v
+         block(:, pr, s) = block(:, pr, s) + CMPLX(0.0_dp, sr, dp)*v
+         block(:, r, ps) = block(:, r, ps) - CMPLX(0.0_dp, sc, dp)*v
       END SUBROUTINE transform_entry
    END SUBROUTINE native_z2_evaluate
 

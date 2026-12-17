@@ -513,6 +513,12 @@ CONTAINS
                                           idx, residual, fill, status, max_memory_bytes=memory_limit)
                   IF (status /= -1) ERROR STOP 'Inconsistent Pfaffian memory limits accepted'
                END IF
+               ! These additive diagonal entries cancel only after collecting the entire doublet.
+               CALL sparse_z2_evaluate(order, [rows, 1, 1], [cols, 1, 1], &
+                                       [a, 1.0_dp/para_env%num_pe, MERGE(-1.0_dp, 0.0_dp, para_env%is_source())], &
+                                       [b, 0.0_dp, 0.0_dp], para_env, 1.e-10_dp, ratio, lower, &
+                                       idx, residual, fill, status)
+               IF (status /= 0 .OR. idx /= dense_idx) ERROR STOP 'Distributed AII duplicates changed the index'
             END IF
             CALL sparse_z2_evaluate(order, rows, cols, a, b, para_env, 1.e-10_dp, ratio, lower, &
                                     idx, residual, fill, status)

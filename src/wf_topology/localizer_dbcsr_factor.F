@@ -25,7 +25,7 @@ MODULE localizer_dbcsr_factor
    PRIVATE
    PUBLIC :: localizer_factor_type, localizer_factorize, localizer_factor_solve, &
              localizer_factor_release
-   PUBLIC :: localizer_skew_coo, localizer_dbcsr_pfaffian, localizer_coo_norm
+   PUBLIC :: localizer_skew_coo, localizer_dbcsr_pfaffian, localizer_lower_pfaffian
 
    INTEGER, PARAMETER :: tile_size = 16
 
@@ -240,7 +240,7 @@ CONTAINS
             CALL panel_pivot(matrix, active, left(:, :pending), right(:, :pending), skew_mode, alpha, bound, &
                              para_env, p, width, columns)
             IF (width == 0) THEN
-               CALL flush_panel(matrix, left(:, :pending), right(:, :pending), skew_mode, para_env, &
+               CALL flush_panel(matrix, order, pending, left, right, skew_mode, para_env, &
                                 new_entries, reserved + panel_entries, factor, status)
                IF (status /= 0) EXIT
                pending = 0
@@ -317,7 +317,7 @@ CONTAINS
          END IF
          remaining = remaining - width
          IF (capacity == 0) THEN
-            CALL flush_panel(matrix, multipliers(:, :width), columns(:, :width), skew_mode, para_env, &
+            CALL flush_panel(matrix, order, width, multipliers, columns, skew_mode, para_env, &
                              new_entries, reserved + panel_entries, factor, status)
          ELSE
             left(:, pending + 1:pending + width) = multipliers(:, :width)
@@ -330,7 +330,7 @@ CONTAINS
                left(i, :pending) = 0.0_dp
                right(i, :pending) = 0.0_dp
             END DO
-            CALL flush_panel(matrix, left(:, :pending), right(:, :pending), skew_mode, para_env, &
+            CALL flush_panel(matrix, order, pending, left, right, skew_mode, para_env, &
                              new_entries, reserved + panel_entries, factor, status)
             pending = 0
          END IF
@@ -365,10 +365,8 @@ CONTAINS
 !> \param reserved Other numerical buffers reserved by caller
 !> \param stored Number of local matrix scalar slots
 !> \param status 0 success, -6 requested numerical storage exceeds limit
-!> \param mirror_entries Mirror lower COO when true, otherwise import arbitrary full COO
 ! **************************************************************************************************
-   SUBROUTINE import_matrix(order, rows, cols, values, para_env, matrix, skew, limit, reserved, stored, status, &
-                            mirror_entries)
+   SUBROUTINE import_matrix(order, rows, cols, values, para_env, matrix, skew, limit, reserved, stored, status)
       INTEGER, INTENT(IN)                                :: order, rows(:), cols(:)
       REAL(dp), INTENT(IN)                               :: values(:)
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -377,12 +375,12 @@ CONTAINS
       INTEGER(int_8), INTENT(IN)                         :: limit, reserved
       INTEGER(int_8), INTENT(OUT)                        :: stored
       INTEGER, INTENT(OUT)                               :: status
-      LOGICAL, INTENT(IN), OPTIONAL                      :: mirror_entries
 
-      INTEGER                                            :: col, dest, i, invalid, ir, jc, mirror, &
-                                                            nb, nmirror, np, pass, row, slot
+      INTEGER                                            :: bucket, col, dest, i, invalid, ir, jc, &
+                                                            mirror, nb, np, pass, row, slot
+      INTEGER(int_8)                                     :: nbuckets
       INTEGER(int_8), ALLOCATABLE                        :: keys(:)
-      INTEGER, ALLOCATABLE :: key_order(:), position(:), recv_count(:), recv_disp(:), &
+      INTEGER, ALLOCATABLE :: key_order(:), offsets(:), position(:), recv_count(:), recv_disp(:), &
          recv_index(:, :), send_count(:), send_disp(:), send_index(:, :)
       INTEGER, CONTIGUOUS, POINTER                       :: col_dist(:), row_dist(:), sizes(:)
       INTEGER, POINTER                                   :: grid(:, :)
@@ -391,10 +389,6 @@ CONTAINS
       TYPE(dbcsr_distribution_type)                      :: distribution
 
       np = para_env%num_pe
-      nmirror = 2
-      IF (PRESENT(mirror_entries)) THEN
-         IF (.NOT. mirror_entries) nmirror = 1
-      END IF
       nb = (order - 1)/tile_size + 1
       ALLOCATE (grid(0:np - 1, 0:0), row_dist(nb), col_dist(nb), sizes(nb))
       grid(:, 0) = [(i, i=0, np - 1)]
@@ -415,7 +409,7 @@ CONTAINS
          position(:) = send_disp
          DO i = 1, SIZE(values)
             IF (values(i) == 0.0_dp) CYCLE
-            DO mirror = 1, nmirror
+            DO mirror = 1, 2
                IF (mirror == 2 .AND. rows(i) == cols(i)) CYCLE
                row = rows(i)
                col = cols(i)
@@ -449,13 +443,40 @@ CONTAINS
       END DO
       CALL para_env%alltoall(send_index, 2*send_count, 2*send_disp, recv_index, 2*recv_count, 2*recv_disp)
       CALL para_env%alltoall(send_value, send_count, send_disp, recv_value, recv_count, recv_disp)
+      DEALLOCATE (send_index, send_value)
       ALLOCATE (keys(SUM(recv_count)), key_order(SUM(recv_count)))
-      DO i = 1, SIZE(keys)
-         row = (recv_index(1, i) - 1)/tile_size + 1
-         col = (recv_index(2, i) - 1)/tile_size + 1
-         keys(i) = INT(row - 1, int_8)*nb + col
-      END DO
-      IF (SIZE(keys) > 0) CALL sort(keys, SIZE(keys), key_order)
+      ! Stable counting sort for populated tile grids. For very sparse matrices keep storage linear in nnz.
+      nbuckets = INT((nb - 1)/np + 1, int_8)*nb
+      IF (nbuckets <= SIZE(keys)) THEN
+         ALLOCATE (offsets(nbuckets))
+         offsets = 0
+         DO i = 1, SIZE(keys)
+            row = (recv_index(1, i) - 1)/tile_size
+            col = (recv_index(2, i) - 1)/tile_size + 1
+            bucket = (row/np)*nb + col
+            offsets(bucket) = offsets(bucket) + 1
+         END DO
+         DO i = 2, SIZE(offsets)
+            offsets(i) = offsets(i) + offsets(i - 1)
+         END DO
+         DO i = SIZE(keys), 1, -1
+            row = (recv_index(1, i) - 1)/tile_size
+            col = (recv_index(2, i) - 1)/tile_size + 1
+            bucket = (row/np)*nb + col
+            slot = offsets(bucket)
+            offsets(bucket) = slot - 1
+            keys(slot) = INT(row, int_8)*nb + col
+            key_order(slot) = i
+         END DO
+         DEALLOCATE (offsets)
+      ELSE
+         DO i = 1, SIZE(keys)
+            row = (recv_index(1, i) - 1)/tile_size
+            col = (recv_index(2, i) - 1)/tile_size + 1
+            keys(i) = INT(row, int_8)*nb + col
+         END DO
+         IF (SIZE(keys) > 0) CALL sort(keys, SIZE(keys), key_order)
+      END IF
       stored = 0
       DO i = 1, SIZE(keys)
          IF (i > 1) THEN
@@ -491,66 +512,6 @@ CONTAINS
       DEALLOCATE (grid, row_dist, col_dist, sizes)
       status = 0
    END SUBROUTINE import_matrix
-
-! **************************************************************************************************
-!> \brief Bound the spectral norm after distributed addition of arbitrary full COO entries.
-!> \param order Scalar dimension, validated by caller
-!> \param rows Distributed full COO rows, validated by caller
-!> \param cols Distributed full COO columns
-!> \param values Finite additive entries
-!> \param para_env Communicator
-!> \param norm Maximum of the assembled one- and infinity-norms
-!> \param peak Peak accepted numerical matrix/work bytes
-!> \param status 0 success, -1 nonfinite aggregate, -6 memory limit
-!> \param limit Per-rank numerical buffer byte limit
-! **************************************************************************************************
-   SUBROUTINE localizer_coo_norm(order, rows, cols, values, para_env, norm, peak, status, limit)
-      INTEGER, INTENT(IN)                                :: order, rows(:), cols(:)
-      REAL(dp), INTENT(IN)                               :: values(:)
-      TYPE(mp_para_env_type), POINTER                    :: para_env
-      REAL(dp), INTENT(OUT)                              :: norm
-      INTEGER(int_8), INTENT(OUT)                        :: peak
-      INTEGER, INTENT(OUT)                               :: status
-      INTEGER(int_8), INTENT(IN)                         :: limit
-
-      INTEGER                                            :: col, invalid, row
-      INTEGER(int_8)                                     :: reserved, stored
-      REAL(dp), ALLOCATABLE                              :: col_norm(:), row_norm(:)
-      REAL(dp), POINTER                                  :: block(:, :)
-      TYPE(dbcsr_iterator_type)                          :: iterator
-      TYPE(dbcsr_type)                                   :: matrix
-
-      norm = 0.0_dp
-      peak = 0
-      reserved = 2_int_8*order + tile_size**2
-      status = -6
-      IF (reserved > limit/8_int_8) RETURN
-      ALLOCATE (row_norm(order), col_norm(order))
-      row_norm = 0.0_dp
-      col_norm = 0.0_dp
-      peak = 8_int_8*reserved
-      CALL import_matrix(order, rows, cols, values, para_env, matrix, .FALSE., limit, reserved, stored, status, &
-                         mirror_entries=.FALSE.)
-      IF (status == 0) THEN
-         peak = 8_int_8*(stored + reserved)
-         invalid = 0
-         CALL dbcsr_iterator_start(iterator, matrix)
-         DO WHILE (dbcsr_iterator_blocks_left(iterator))
-            CALL dbcsr_iterator_next_block(iterator, block=block, row_offset=row, col_offset=col)
-            IF (.NOT. ALL(ieee_is_finite(block))) invalid = 1
-            row_norm(row:row + SIZE(block, 1) - 1) = row_norm(row:row + SIZE(block, 1) - 1) + SUM(ABS(block), DIM=2)
-            col_norm(col:col + SIZE(block, 2) - 1) = col_norm(col:col + SIZE(block, 2) - 1) + SUM(ABS(block), DIM=1)
-         END DO
-         CALL dbcsr_iterator_stop(iterator)
-         CALL para_env%sum(row_norm)
-         CALL para_env%sum(col_norm)
-         CALL para_env%max(invalid)
-         norm = MAX(MAXVAL(row_norm), MAXVAL(col_norm))
-         IF (invalid /= 0 .OR. .NOT. ieee_is_finite(norm)) status = -1
-      END IF
-      CALL dbcsr_release(matrix)
-      CALL para_env%max(peak)
-   END SUBROUTINE localizer_coo_norm
 
 ! **************************************************************************************************
 !> \brief Check collective numerical buffer budget before allocating matrix fill or factor panels.
@@ -643,6 +604,8 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Commit the pending rank-k update once, with no numerical dropping or unaccounted fill.
 !> \param matrix Schur complement
+!> \param order Scalar order
+!> \param width Number of accumulated columns
 !> \param left Elimination multipliers
 !> \param right Corresponding pivot columns
 !> \param skew Use the skew Schur complement
@@ -652,59 +615,78 @@ CONTAINS
 !> \param factor Memory accounting
 !> \param status Error status
 ! **************************************************************************************************
-   SUBROUTINE flush_panel(matrix, left, right, skew, para_env, stored, reserved, factor, status)
+   SUBROUTINE flush_panel(matrix, order, width, left, right, skew, para_env, stored, reserved, factor, status)
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      REAL(dp), INTENT(IN)                               :: left(:, :), right(:, :)
+      INTEGER, INTENT(IN)                                :: order, width
+      REAL(dp), INTENT(IN)                               :: left(order, width), right(order, width)
       LOGICAL, INTENT(IN)                                :: skew
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER(int_8), INTENT(IN)                         :: stored, reserved
       TYPE(localizer_factor_type), INTENT(INOUT)         :: factor
       INTEGER, INTENT(OUT)                               :: status
 
+      INTEGER                                            :: col, first, i, j, last, local_rows, nb, &
+                                                            nc, ncol, nr, nrow, pass, row, start
       INTEGER(int_8)                                     :: entries
-
-      entries = stored
-      CALL update_storage(matrix, SIZE(left, 1), right, left, para_env, entries)
-      CALL reserve_buffers(entries + reserved, factor, para_env, status)
-      IF (status /= 0) RETURN
-      CALL update_matrix(matrix, SIZE(left, 1), SIZE(left, 2), right, left, para_env, skew)
-   END SUBROUTINE flush_panel
-
-! **************************************************************************************************
-!> \brief Count local matrix slots after the impending update, without allocating new blocks.
-!> \param matrix Schur complement
-!> \param order Scalar dimension
-!> \param columns Pivot columns
-!> \param multipliers Update multipliers
-!> \param para_env Row-tile communicator
-!> \param entries On entry the local storage, on return including all required fill tiles
-! **************************************************************************************************
-   SUBROUTINE update_storage(matrix, order, columns, multipliers, para_env, entries)
-      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      INTEGER, INTENT(IN)                                :: order
-      REAL(dp), INTENT(IN)                               :: columns(:, :), multipliers(:, :)
-      TYPE(mp_para_env_type), POINTER                    :: para_env
-      INTEGER(int_8), INTENT(INOUT)                      :: entries
-
-      INTEGER                                            :: col, finish, first, last, nb, row, start
+      INTEGER, ALLOCATABLE                               :: col_tiles(:), row_tiles(:)
       LOGICAL                                            :: found
+      REAL(dp)                                           :: buffer(tile_size, tile_size)
       REAL(dp), POINTER                                  :: block(:, :)
 
       nb = (order - 1)/tile_size + 1
-      DO row = 1, nb
-         IF (MOD(row - 1, para_env%num_pe) /= para_env%mepos) CYCLE
-         first = (row - 1)*tile_size + 1
-         last = MIN(row*tile_size, order)
-         IF (.NOT. ANY(multipliers(first:last, :) /= 0.0_dp)) CYCLE
-         DO col = 1, nb
-            start = (col - 1)*tile_size + 1
-            finish = MIN(col*tile_size, order)
-            IF (.NOT. ANY(columns(start:finish, :) /= 0.0_dp)) CYCLE
-            CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
-            IF (.NOT. found) entries = entries + INT(last - first + 1, int_8)*(finish - start + 1)
+      ALLOCATE (row_tiles(nb), col_tiles(nb))
+      ! The same active tiles determine both the exact fill budget and the numerical update.
+      nrow = 0
+      ncol = 0
+      local_rows = 0
+      DO i = 1, nb
+         first = (i - 1)*tile_size + 1
+         last = MIN(first + tile_size - 1, order)
+         IF (ANY(right(first:last, :) /= 0.0_dp)) THEN
+            ncol = ncol + 1
+            col_tiles(ncol) = i
+         END IF
+         IF (MOD(i - 1, para_env%num_pe) /= para_env%mepos) CYCLE
+         local_rows = local_rows + last - first + 1
+         IF (ANY(left(first:last, :) /= 0.0_dp)) THEN
+            nrow = nrow + 1
+            row_tiles(nrow) = i
+         END IF
+      END DO
+
+      entries = stored
+      DO pass = 1, 2
+         IF (pass == 2) THEN
+            CALL reserve_buffers(entries + reserved, factor, para_env, status)
+            IF (status /= 0) RETURN
+         ELSE IF (stored == INT(local_rows, int_8)*order) THEN
+            CYCLE
+         END IF
+         DO i = 1, nrow
+            row = row_tiles(i)
+            first = (row - 1)*tile_size + 1
+            nr = MIN(tile_size, order - first + 1)
+            DO j = 1, ncol
+               col = col_tiles(j)
+               start = (col - 1)*tile_size + 1
+               nc = MIN(tile_size, order - start + 1)
+               CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
+               IF (pass == 1) THEN
+                  IF (.NOT. found) entries = entries + nr*nc
+                  CYCLE
+               END IF
+               CALL dgemm('N', 'T', nr, nc, width, MERGE(1.0_dp, -1.0_dp, skew), left(first, 1), order, &
+                          right(start, 1), order, 0.0_dp, buffer, tile_size)
+               IF (found) THEN
+                  block = block + buffer(:nr, :nc)
+               ELSE
+                  CALL dbcsr_put_block(matrix, row, col, buffer(:nr, :nc))
+               END IF
+            END DO
          END DO
       END DO
-   END SUBROUTINE update_storage
+      CALL dbcsr_finalize(matrix)
+   END SUBROUTINE flush_panel
 
 ! **************************************************************************************************
 !> \brief Validate additive full COO collectively and extract its projected skew lower triangle.
@@ -876,11 +858,9 @@ CONTAINS
       INTEGER(int_8), INTENT(IN)                         :: limit
       INTEGER(int_8), INTENT(OUT)                        :: peak
 
-      INTEGER                                            :: i, j, negative, pf
       INTEGER, ALLOCATABLE                               :: lower_cols(:), lower_rows(:)
-      REAL(dp)                                           :: defect, rhs_norm
-      REAL(dp), ALLOCATABLE                              :: lower_values(:), probes(:, :), rhs(:, :)
-      TYPE(localizer_factor_type)                        :: factor
+      REAL(dp)                                           :: defect
+      REAL(dp), ALLOCATABLE                              :: lower_values(:)
 
       sign = 0
       residual = 0.0_dp
@@ -888,7 +868,46 @@ CONTAINS
       CALL localizer_skew_coo(order, rows, cols, values, para_env, tolerance, lower_rows, lower_cols, &
                               lower_values, defect, peak, status, limit)
       IF (status /= 0) RETURN
-      CALL localizer_factorize(order, lower_rows, lower_cols, lower_values, para_env, factor, negative, status, &
+      CALL localizer_lower_pfaffian(order, lower_rows, lower_cols, lower_values, para_env, tolerance, sign, &
+                                    residual, fill, status, limit, peak)
+   END SUBROUTINE localizer_dbcsr_pfaffian
+
+! **************************************************************************************************
+!> \brief Factor a validated real skew lower triangle and verify the solve independently.
+!> \param order Even matrix dimension
+!> \param rows Distributed strictly lower COO rows
+!> \param cols Distributed strictly lower COO columns
+!> \param values Real skew matrix entries
+!> \param para_env Communicator
+!> \param tolerance Structure, pivot and relative solve tolerance
+!> \param sign Pfaffian sign, zero if unresolved or rejected
+!> \param residual Largest independent solve relative residual
+!> \param fill Stored factor scalar entries over all ranks
+!> \param status 0 success, 1 unresolved, -1 input, -4 numerical failure, -6 memory limit
+!> \param limit Per-rank numerical matrix/panel/work bytes, excluding COO and metadata
+!> \param peak Peak accepted numerical buffer bytes
+! **************************************************************************************************
+   SUBROUTINE localizer_lower_pfaffian(order, rows, cols, values, para_env, tolerance, sign, residual, &
+                                       fill, status, limit, peak)
+      INTEGER, INTENT(IN)                                :: order, rows(:), cols(:)
+      REAL(dp), INTENT(IN)                               :: values(:)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      REAL(dp), INTENT(IN)                               :: tolerance
+      INTEGER, INTENT(OUT)                               :: sign
+      REAL(dp), INTENT(OUT)                              :: residual
+      INTEGER(int_8), INTENT(OUT)                        :: fill
+      INTEGER, INTENT(OUT)                               :: status
+      INTEGER(int_8), INTENT(IN)                         :: limit
+      INTEGER(int_8), INTENT(INOUT)                      :: peak
+
+      INTEGER                                            :: i, j, negative, pf
+      REAL(dp)                                           :: rhs_norm
+      REAL(dp), ALLOCATABLE                              :: probes(:, :), rhs(:, :)
+      TYPE(localizer_factor_type)                        :: factor
+
+      sign = 0
+      residual = 0.0_dp
+      CALL localizer_factorize(order, rows, cols, values, para_env, factor, negative, status, &
                                retain=.TRUE., skew=.TRUE., tolerance=tolerance, pf_sign=pf, max_memory_bytes=limit)
       fill = factor%entries
       peak = MAX(peak, factor%peak_memory_bytes)
@@ -908,9 +927,9 @@ CONTAINS
                DO j = 1, 4
                   rhs_norm = SQRT(SUM(probes(:, j)**2))
                   probes(:, j) = 0.0_dp
-                  DO i = 1, SIZE(lower_values)
-                     probes(lower_rows(i), j) = probes(lower_rows(i), j) + lower_values(i)*rhs(lower_cols(i), j)
-                     probes(lower_cols(i), j) = probes(lower_cols(i), j) - lower_values(i)*rhs(lower_rows(i), j)
+                  DO i = 1, SIZE(values)
+                     probes(rows(i), j) = probes(rows(i), j) + values(i)*rhs(cols(i), j)
+                     probes(cols(i), j) = probes(cols(i), j) - values(i)*rhs(rows(i), j)
                   END DO
                   CALL para_env%sum(probes(:, j))
                   DO i = 1, order
@@ -929,7 +948,7 @@ CONTAINS
       peak = MAX(peak, factor%peak_memory_bytes)
       CALL para_env%max(peak)
       CALL localizer_factor_release(factor)
-   END SUBROUTINE localizer_dbcsr_pfaffian
+   END SUBROUTINE localizer_lower_pfaffian
 
 ! **************************************************************************************************
 !> \brief Collect at most two pivot columns, not the global matrix.
@@ -963,55 +982,6 @@ CONTAINS
       END DO
       CALL para_env%sum(columns)
    END SUBROUTINE get_columns
-
-! **************************************************************************************************
-!> \brief Dense tile updates on distributed sparse storage, retaining all numerical fill.
-!> \param matrix Schur complement
-!> \param order Scalar order
-!> \param width Number of accumulated columns
-!> \param columns Active pivot columns
-!> \param multipliers Columns times inverse pivot block
-!> \param para_env Communicator defining row-tile ownership
-!> \param skew Use the skew Schur complement update
-! **************************************************************************************************
-   SUBROUTINE update_matrix(matrix, order, width, columns, multipliers, para_env, skew)
-      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix
-      INTEGER, INTENT(IN)                                :: order, width
-      REAL(dp), INTENT(IN)                               :: columns(order, width), &
-                                                            multipliers(order, width)
-      TYPE(mp_para_env_type), POINTER                    :: para_env
-      LOGICAL, INTENT(IN)                                :: skew
-
-      INTEGER                                            :: col, finish, first, last, nb, nc, nr, &
-                                                            row, start
-      LOGICAL                                            :: found
-      REAL(dp)                                           :: buffer(tile_size, tile_size)
-      REAL(dp), POINTER                                  :: block(:, :)
-
-      nb = (order - 1)/tile_size + 1
-      DO row = 1, nb
-         IF (MOD(row - 1, para_env%num_pe) /= para_env%mepos) CYCLE
-         first = (row - 1)*tile_size + 1
-         last = MIN(row*tile_size, order)
-         IF (.NOT. ANY(multipliers(first:last, :) /= 0.0_dp)) CYCLE
-         nr = last - first + 1
-         DO col = 1, nb
-            start = (col - 1)*tile_size + 1
-            finish = MIN(col*tile_size, order)
-            IF (.NOT. ANY(columns(start:finish, :) /= 0.0_dp)) CYCLE
-            nc = finish - start + 1
-            CALL dgemm('N', 'T', nr, nc, width, MERGE(1.0_dp, -1.0_dp, skew), multipliers(first, 1), order, &
-                       columns(start, 1), order, 0.0_dp, buffer, tile_size)
-            CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
-            IF (found) THEN
-               block = block + buffer(:nr, :nc)
-            ELSE
-               CALL dbcsr_put_block(matrix, row, col, buffer(:nr, :nc))
-            END IF
-         END DO
-      END DO
-      CALL dbcsr_finalize(matrix)
-   END SUBROUTINE update_matrix
 
 ! **************************************************************************************************
 !> \brief Repeated solves with distributed LDL panels and replicated right hand sides.
