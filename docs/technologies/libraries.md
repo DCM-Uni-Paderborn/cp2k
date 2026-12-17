@@ -234,12 +234,6 @@ typically SuperLU_DIST together with ParMETIS or PT-Scotch.
   Manual builds are also possible when a compatible PEXSI installation and its dependencies are
   available to CMake. It's not supported to install PEXSI through toolchain
 
-## MUMPS (optional sparse spectral localizers)
-
-`CP2K_USE_MUMPS=ON` enables MUMPS for distributed sparse inertia and generalized gap brackets in
-spectral localizers. It is off by default. The native DBCSR solver works without MUMPS. See
-[MUMPS](mumps.md) for dependencies, tested versions and limitations.
-
 ## PLUMED (enables various enhanced sampling methods)
 
 PLUMED is a plugin library for enhanced sampling and free energy algorithms in molecular dynamics.

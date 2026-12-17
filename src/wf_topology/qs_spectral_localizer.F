@@ -43,8 +43,7 @@ MODULE qs_spectral_localizer
                                               section_vals_val_get
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE localizer_sparse_inertia,        ONLY: sparse_inertia_available,&
-                                              sparse_inertia_type
+   USE localizer_sparse_inertia,        ONLY: sparse_inertia_type
    USE localizer_sparse_pfaffian,       ONLY: sparse_z2_evaluate
    USE mathconstants,                   ONLY: twopi
    USE message_passing,                 ONLY: mp_para_env_type
@@ -90,15 +89,14 @@ CONTAINS
       INTEGER, PARAMETER :: plane_periodicity(3) = [use_perd_xy, use_perd_xz, use_perd_yz]
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: local_dense(:, :), metric_dense(:, :)
-      INTEGER :: after, axis, directions(3), formulation, gap_solver, handle, ie, ik, invariant, &
-         ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, plane, &
+      INTEGER :: after, axis, directions(3), formulation, handle, ie, ik, invariant, ip, iw, &
+         max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, plane, &
          poisson_periodic, solver, solver_handle, spin_channel, status, topology
       INTEGER(int_8)                                     :: pfaffian_fill, pfaffian_peak
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
-      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_gap_solver, explicit_scale, flatten, &
-         omit_headers, periodic_localizer, print_position, print_soc, time_reversal, torus, &
-         use_mumps, valid
+      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_scale, flatten, omit_headers, &
+         periodic_localizer, print_position, print_soc, time_reversal, torus, valid
       REAL(dp) :: build_energy, electronic_gap(2), eps_electronic_gap, eps_flattening, &
          flatten_residuals(4), flatten_scale, local_point(3), pfaffian_residual, physical_ratio
       REAL(KIND=dp)                                      :: eps_gap, eps_metric, gap, gap_upper, &
@@ -212,25 +210,12 @@ CONTAINS
          CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
          CALL section_vals_val_get(section, 'INVARIANT', i_val=topology)
          aii = topology == 1
-         CALL section_vals_val_get(section, 'GAP_SOLVER', i_val=gap_solver, explicit=explicit_gap_solver)
          IF (ndim == 3 .AND. .NOT. aii) CPABORT('DIMENSION 3 requires INVARIANT Z2.')
          IF (ndim == 3 .AND. solver /= 0) THEN
             CPABORT('The 3D determinant path requires SOLVER DENSE.')
          END IF
-         IF (aii .AND. solver == 1) THEN
-            CALL cp_abort(__LOCATION__, &
-                          'MUMPS cannot compute Pfaffians. Use GAP_SOLVER MUMPS with SOLVER DBCSR.')
-         END IF
-         IF (explicit_gap_solver .AND. (.NOT. aii .OR. solver == 0)) THEN
-            CPABORT('GAP_SOLVER requires 2D INVARIANT Z2 with SOLVER DBCSR.')
-         END IF
          CALL section_vals_val_get(section, 'PFAFFIAN_MEMORY', i_val=pfaffian_memory)
          IF (pfaffian_memory <= 0) CPABORT('PFAFFIAN_MEMORY must be positive.')
-         use_mumps = solver == 1 .OR. gap_solver == 1
-         IF (use_mumps .AND. .NOT. sparse_inertia_available(use_native=.FALSE.)) THEN
-            CALL cp_abort(__LOCATION__, &
-                          'MUMPS requires an MPI build with CP2K_USE_MUMPS. Use DBCSR instead.')
-         END IF
          IF (.NOT. qs_env%scf_convergence_available .OR. .NOT. qs_env%scf_converged) THEN
             CPABORT('SPECTRAL_LOCALIZER requires a converged SCF calculation.')
          END IF
@@ -369,11 +354,7 @@ CONTAINS
                WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| LAPACK LDL inertia with eigenvalue validation.'
             END IF
          ELSE
-            IF (use_mumps) THEN
-               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| MUMPS sparse inertia and generalized gap brackets.'
-            ELSE
-               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR LDL inertia and generalized gap brackets.'
-            END IF
+            WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR LDL inertia and generalized gap brackets.'
             IF (aii) THEN
                WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR sparse Pfaffian.'
             END IF
@@ -422,7 +403,7 @@ CONTAINS
             ELSE
                CALL localizer_flatten_checked(physical_h(1), physical_metric, energies(ie), flatten_scale, eps_flattening, &
                                               eps_metric, eps_electronic_gap, solver /= 0, para_env, flat_hamiltonian, &
-                                              electronic_gap, physical_ratio, flatten_residuals, status, use_native=.NOT. use_mumps)
+                                              electronic_gap, physical_ratio, flatten_residuals, status)
             END IF
             CALL timestop(solver_handle)
             IF (output_unit > 0) THEN
@@ -510,8 +491,7 @@ CONTAINS
                                               sparse_a, sparse_b, sparse_identity)
                   CALL timeset('localizer_gap_and_metric', solver_handle)
                   CALL localizer_sparse_evaluate(order, rows, cols, sparse_a, sparse_b, sparse_identity, para_env, &
-                                                 eps_metric, eps_gap, invariant, gap, gap_upper, metric_ratio, statistics, status, &
-                                                 use_native=.NOT. use_mumps)
+                                                 eps_metric, eps_gap, invariant, gap, gap_upper, metric_ratio, statistics, status)
                   CALL timestop(solver_handle)
                   pfaffian_residual = 0.0_dp
                   pfaffian_fill = 0
@@ -536,10 +516,7 @@ CONTAINS
                CALL para_env%bcast(status, para_env%source)
                IF (status < 0 .OR. status > 1) THEN
                   IF (solver /= 0 .AND. output_unit > 0) THEN
-                     IF (statistics%error_code /= 0 .OR. statistics%error_detail /= 0) THEN
-                        WRITE (output_unit, '(T2,A,2I12)') 'SPECTRAL_LOCALIZER| Sparse solver error code/detail: ', &
-                           statistics%error_code, statistics%error_detail
-                     END IF
+                     WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Sparse solver status: ', status
                   END IF
                   SELECT CASE (status)
                   CASE (-2)
@@ -570,18 +547,12 @@ CONTAINS
                      WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Metric ratio lower bound: ', metric_ratio
                      WRITE (output_unit, '(T2,A,2ES23.14)') 'SPECTRAL_LOCALIZER| Gap bracket [hartree]: ', gap, gap_upper
                      WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Sparse factorizations: ', statistics%factorizations
-                     WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Workspace retries: ', statistics%workspace_retries
                      WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Sparse input entries: ', statistics%input_entries
                      WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Factor entries: ', statistics%factor_entries
                      WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Factor real workspace entries: ', &
                         statistics%factor_workspace_entries
-                     IF (statistics%native_backend) THEN
-                        WRITE (output_unit, '(T2,A,F14.3)') &
-                           'SPECTRAL_LOCALIZER| LDL real buffers estimate [MiB/rank]: ', statistics%peak_memory_mb
-                     ELSE
-                        WRITE (output_unit, '(T2,A,F14.3)') 'SPECTRAL_LOCALIZER| Solver memory sum [MB]: ', &
-                           statistics%peak_memory_mb
-                     END IF
+                     WRITE (output_unit, '(T2,A,F14.3)') &
+                        'SPECTRAL_LOCALIZER| LDL real buffers estimate [MiB/rank]: ', statistics%peak_memory_mb
                      IF (aii) THEN
                         WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Pfaffian solve residual: ', pfaffian_residual
                         WRITE (output_unit, '(T2,A,I0)') 'SPECTRAL_LOCALIZER| Pfaffian scalar panel entries: ', pfaffian_fill

@@ -23,8 +23,7 @@ PROGRAM quadratic_pseudospectrum_dbcsr_unittest
    USE ieee_arithmetic,                 ONLY: ieee_quiet_nan,&
                                               ieee_value
    USE kinds,                           ONLY: dp
-   USE localizer_sparse_inertia,        ONLY: sparse_inertia_available,&
-                                              sparse_inertia_finish,&
+   USE localizer_sparse_inertia,        ONLY: sparse_inertia_finish,&
                                               sparse_inertia_type,&
                                               sparse_metric_start
    USE machine,                         ONLY: default_output_unit
@@ -150,7 +149,6 @@ PROGRAM quadratic_pseudospectrum_dbcsr_unittest
       backend%use_sparse = use_sparse
       backend%wrong_adjoint = .FALSE.
       IF (use_sparse) THEN
-         IF (.NOT. sparse_inertia_available()) CYCLE
          CALL localizer_dbcsr_pencil(metric, metric, para_env, order, rows, cols, a, b, diagonal)
          CALL sparse_metric_start(factors, order, rows, cols, b, diagonal, 1.e-10_dp, para_env, ratio, status)
          IF (status /= 0) ERROR STOP 'Distributed quadratic sparse metric failed'

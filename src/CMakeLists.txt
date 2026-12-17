@@ -297,7 +297,6 @@ target_link_libraries(
             $<$<BOOL:${CP2K_USE_HDF5}>:HDF5::HDF5
             hdf5::hdf5_fortran>
             wignernj::wignernj
-            $<$<BOOL:${CP2K_USE_MUMPS}>:MUMPS::MUMPS>
             DBCSR::dbcsr
             $<$<BOOL:${CP2K_USE_MPI}>:cp2k::SCALAPACK::scalapack>
             cp2k_linalg_libs
@@ -363,7 +362,6 @@ target_compile_definitions(
     $<$<BOOL:${CP2K_USE_DFTD4}>:__DFTD4>
     $<$<BOOL:${CP2K_USE_DEEPMD}>:__DEEPMD>
     $<$<BOOL:${CP2K_USE_PEXSI}>:__PEXSI>
-    $<$<BOOL:${CP2K_USE_MUMPS}>:__MUMPS>
     $<$<BOOL:${CP2K_USE_ACE}>:__ACE>
     $<$<BOOL:${CP2K_USE_SIRIUS}>:__SIRIUS>
     $<$<BOOL:${CP2K_USE_LIBVDWXC}>:__LIBVDWXC>

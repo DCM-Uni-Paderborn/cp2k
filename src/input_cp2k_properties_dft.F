@@ -3387,18 +3387,9 @@ CONTAINS
       CALL keyword_create(keyword, __LOCATION__, name="SOLVER", type_of_var=enum_t, &
                           description="DENSE uses LAPACK LDL inertia checked against generalized eigenvalues. "// &
                           "For DIMENSION 3 it uses real LU/QR determinant signs and a generalized chiral gap. "// &
-                          "DBCSR uses distributed native pivoted LDL and shifted-factorization gap brackets for CHERN, "// &
-                          "and oriented skew LDL Pfaffians for 2D Z2, without an external sparse-solver library. "// &
-                          "MUMPS computes inertia and gap brackets for CHERN in MPI builds with CP2K_USE_MUMPS. "// &
-                          "For sparse Z2 calculations, GAP_SOLVER selects the gap factorization.", &
-                          enum_c_vals=s2a("DENSE", "MUMPS", "DBCSR"), enum_i_vals=[0, 1, 3], default_i_val=0)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-      CALL keyword_create(keyword, __LOCATION__, name="GAP_SOLVER", type_of_var=enum_t, &
-                          description="Metric checks and generalized gap brackets for 2D INVARIANT Z2 with "// &
-                          "SOLVER DBCSR. DBCSR uses native distributed LDL. MUMPS requires an MPI "// &
-                          "build with CP2K_USE_MUMPS. DBCSR computes the Pfaffian sign in both cases.", &
-                          enum_c_vals=s2a("DBCSR", "MUMPS"), enum_i_vals=[0, 1], default_i_val=0)
+                          "For 2D localizers, DBCSR uses distributed pivoted LDL for metric checks, inertia and "// &
+                          "gap brackets, and a skew factorization for the Z2 Pfaffian sign.", &
+                          enum_c_vals=s2a("DENSE", "DBCSR"), enum_i_vals=[0, 3], default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="INVARIANT", type_of_var=enum_t, &

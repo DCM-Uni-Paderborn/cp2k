@@ -145,9 +145,6 @@ cmake_dependent_option(CP2K_USE_MPI_F08 "Enable MPI Fortran 2008 interface"
                        ${CP2K_USE_EVERYTHING} "CP2K_USE_MPI" OFF)
 cmake_dependent_option(CP2K_USE_PEXSI "Enable PEXSI support"
                        ${CP2K_USE_EVERYTHING} "CP2K_USE_MPI" OFF)
-cmake_dependent_option(
-  CP2K_USE_MUMPS "Enable sparse spectral-localizer inertia with MUMPS" OFF
-  "CP2K_USE_MPI" OFF)
 cmake_dependent_option(CP2K_USE_PLUMED "Enable PLUMED2 support"
                        ${CP2K_USE_EVERYTHING} "CP2K_USE_MPI" OFF)
 cmake_dependent_option(CP2K_USE_SIRIUS "Enable SIRIUS support"
@@ -887,10 +884,6 @@ if(CP2K_USE_DEEPMD)
   find_package(DeePMD REQUIRED CONFIG)
 endif()
 
-if(CP2K_USE_MUMPS)
-  find_package(MUMPS REQUIRED)
-endif()
-
 if(CP2K_USE_PEXSI)
   find_package(PEXSI REQUIRED CONFIG)
   get_target_property(CP2K_PEXSI_INCLUDE_DIRS PEXSI::PEXSI
@@ -1196,11 +1189,6 @@ if(CP2K_USE_PEXSI)
           "    - Libraries: ${CP2K_PEXSI_LINK_LIBRARIES}\n")
 endif()
 
-if(CP2K_USE_MUMPS)
-  message("  - MUMPS\n" "    - Include directories: ${MUMPS_INCLUDE_DIR}\n"
-          "    - Libraries: ${MUMPS_LIBRARIES}\n")
-endif()
-
 if(CP2K_USE_ACE)
   message(
     "  - ACE\n"
@@ -1300,10 +1288,6 @@ endif()
 if(NOT CP2K_USE_PEXSI)
   message("  - PEXSI")
 endif()
-if(NOT CP2K_USE_MUMPS)
-  message("  - MUMPS")
-endif()
-
 if(NOT CP2K_USE_ACE)
   message("  - ACE (libpace)")
 endif()

@@ -42,11 +42,10 @@ CONTAINS
 !> \param gap_upper Upper bound on that eigenvalue
 !> \param metric_ratio Conservative lower bound on lambda_min(B)/lambda_max(B)
 !> \param statistics Factorization counts, workspace and input size (context is closed on return)
-!> \param status 0 resolved, 1 unresolved, -1 input, -2 metric, -4 solver, -5 unavailable
-!> \param use_native Use native DBCSR LDL (default), otherwise MUMPS
+!> \param status 0 resolved, 1 unresolved, -1 input, -2 metric, -4 solver
 ! **************************************************************************************************
    SUBROUTINE localizer_sparse_evaluate(order, rows, cols, a, b, identity, para_env, metric_tol, gap_tol, &
-                                        invariant, gap_lower, gap_upper, metric_ratio, statistics, status, use_native)
+                                        invariant, gap_lower, gap_upper, metric_ratio, statistics, status)
       INTEGER, INTENT(IN)                                :: order, rows(:), cols(:)
       REAL(KIND=dp), INTENT(IN)                          :: a(:), b(:), identity(:)
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -55,10 +54,9 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT)                         :: gap_lower, gap_upper, metric_ratio
       TYPE(sparse_inertia_type), INTENT(INOUT)           :: statistics
       INTEGER, INTENT(OUT)                               :: status
-      LOGICAL, INTENT(IN), OPTIONAL                      :: use_native
 
       INTEGER                                            :: i, info, invalid, iteration, classification, probe, &
-                                                            metric_factorizations, metric_retries, &
+                                                            metric_factorizations, &
                                                             negative, reference
       INTEGER(KIND=int_8)                                :: metric_entries, metric_workspace
       REAL(KIND=dp)                                      :: anorm, bnorm, metric_memory, metric_min, &
@@ -76,7 +74,6 @@ CONTAINS
       gap_upper = 0.0_dp
       metric_ratio = 0.0_dp
       metric_factorizations = 0
-      metric_retries = 0
       metric_entries = 0
       metric_workspace = 0
       metric_memory = 0.0_dp
@@ -103,7 +100,7 @@ CONTAINS
       unit = PACK(identity, in_metric)
       DEALLOCATE (in_metric)
       CALL sparse_inertia_start(statistics, order, br, bc, para_env, status, &
-                                positive_definite=.TRUE., use_native=use_native)
+                                positive_definite=.TRUE.)
       IF (status /= 0) THEN
          CALL sparse_inertia_finish(statistics)
          RETURN
@@ -126,7 +123,6 @@ CONTAINS
       metric_min = 0.0_dp
       mid = 0.5_dp*bnorm
       ! A conservative bound needs only one successful shifted SPD factorization, not an eigenvalue.
-      ! MUMPS uses non-pivoted LDL for SYM=1, so success alone does NOT imply positive definiteness.
       DO iteration = 1, 100
          mid = MAX(mid, metric_tol*bnorm*(1.0_dp + 16.0_dp*EPSILON(1.0_dp)))
          values(:SIZE(mass)) = mass - mid*unit
@@ -145,35 +141,32 @@ CONTAINS
       metric_ratio = metric_min/bnorm
       IF (metric_ratio <= metric_tol) GOTO 900
       metric_factorizations = statistics%factorizations
-      metric_retries = statistics%workspace_retries
       metric_entries = statistics%factor_entries
       metric_workspace = statistics%factor_workspace_entries
       metric_memory = statistics%peak_memory_mb
       CALL sparse_inertia_finish(statistics)
       ! The localizer and its energy shifts are indefinite and must retain numerical pivoting.
-      CALL sparse_inertia_start(statistics, order, rows, cols, para_env, status, use_native=use_native)
+      CALL sparse_inertia_start(statistics, order, rows, cols, para_env, status)
       IF (status /= 0) GOTO 900
       status = -1
       IF (.NOT. ieee_is_finite(anorm)) GOTO 900
       ! Bring the real/imaginary and Clifford partners into the same diagonal
       ! tiles. Apply the same congruence to every shift and to the Ritz metric.
       ! The original COO ordering (in particular the Pfaffian orientation) is untouched.
-      IF (statistics%native_backend) THEN
-         components = MERGE(8, 4, MOD(order, 8) == 0)
-         stride = order/components
-         ALLOCATE (permutation(order))
-         DO i = 1, order
-            permutation(i) = MOD(i - 1, stride)*components + (i - 1)/stride + 1
-         END DO
-         DO i = 1, SIZE(rows)
-            r = permutation(rows(i))
-            c = permutation(cols(i))
-            statistics%rows(i) = MAX(r, c)
-            statistics%cols(i) = MIN(r, c)
-         END DO
-         br(:) = permutation(br)
-         bc(:) = permutation(bc)
-      END IF
+      components = MERGE(8, 4, MOD(order, 8) == 0)
+      stride = order/components
+      ALLOCATE (permutation(order))
+      DO i = 1, order
+         permutation(i) = MOD(i - 1, stride)*components + (i - 1)/stride + 1
+      END DO
+      DO i = 1, SIZE(rows)
+         r = permutation(rows(i))
+         c = permutation(cols(i))
+         statistics%rows(i) = MAX(r, c)
+         statistics%cols(i) = MIN(r, c)
+      END DO
+      br(:) = permutation(br)
+      bc(:) = permutation(bc)
       statistics%retain = .TRUE.
       CALL sparse_inertia_count(statistics, a, para_env, reference, info)
       statistics%retain = .FALSE.
@@ -233,7 +226,6 @@ CONTAINS
 900   CONTINUE
       CALL sparse_inertia_finish(statistics)
       statistics%factorizations = statistics%factorizations + metric_factorizations
-      statistics%workspace_retries = statistics%workspace_retries + metric_retries
       statistics%factor_entries = MAX(statistics%factor_entries, metric_entries)
       statistics%factor_workspace_entries = MAX(statistics%factor_workspace_entries, metric_workspace)
       statistics%peak_memory_mb = MAX(statistics%peak_memory_mb, metric_memory)
@@ -280,7 +272,7 @@ CONTAINS
 !> \param para_env Matrix communicator
 !> \param resolution Requested absolute width of the inertia bracket
 !> \param estimate Candidate only, never used as a bound without shifted inertia tests
-!> \param permutation Optional change of coordinates for the starting vector
+!> \param permutation Change of coordinates for the starting vector
 ! **************************************************************************************************
    SUBROUTINE inverse_ritz_gap(state, rows, cols, b, para_env, resolution, estimate, permutation)
       TYPE(sparse_inertia_type), INTENT(INOUT) :: state
@@ -288,7 +280,7 @@ CONTAINS
       REAL(dp), INTENT(IN) :: b(:), resolution
       TYPE(mp_para_env_type), POINTER :: para_env
       REAL(dp), INTENT(OUT) :: estimate
-      INTEGER, INTENT(IN), OPTIONAL :: permutation(:)
+      INTEGER, INTENT(IN) :: permutation(:)
 
       INTEGER, PARAMETER :: max_steps = 32
       INTEGER :: i, j, k, n, pass, info
@@ -302,7 +294,7 @@ CONTAINS
       DO i = 1, n
          z(i, 1) = SIN(REAL(i, dp)) + COS(SQRT(2.0_dp)*REAL(i, dp))
       END DO
-      IF (PRESENT(permutation)) z(permutation, 1) = z(:, 1)
+      z(permutation, 1) = z(:, 1)
       projected = 0.0_dp
       DO j = 0, MIN(n, max_steps)
          bz = 0.0_dp

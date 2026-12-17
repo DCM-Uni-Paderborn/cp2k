@@ -20,8 +20,7 @@ PROGRAM spectral_localizer_sparse_unittest
                                               localizer_factor_solve,&
                                               localizer_factor_type,&
                                               localizer_factorize
-   USE localizer_sparse_inertia,        ONLY: sparse_inertia_available,&
-                                              sparse_inertia_count,&
+   USE localizer_sparse_inertia,        ONLY: sparse_inertia_count,&
                                               sparse_inertia_finish,&
                                               sparse_inertia_start,&
                                               sparse_inertia_type,&
@@ -54,95 +53,93 @@ PROGRAM spectral_localizer_sparse_unittest
    CALL dbcsr_init_lib(para_env%get_handle(), io)
    CALL native_skew_tests()
    CALL pfaffian_tests()
-   IF (sparse_inertia_available()) THEN
-      CALL factor_tests()
-      CALL block_factor_tests()
-      CALL metric_tests()
-      CALL shifted_gap_tests()
-      length = 3
-      n = 2*length**2
-      ALLOCATE (h(n, n), metric(n, n), matrix(2*n, 2*n))
-      h = 0.0_dp
-      metric = 0.0_dp
-      matrix = 0.0_dp
-      tx = RESHAPE([CMPLX(0.5_dp, 0.0_dp, dp), CMPLX(0.0_dp, -0.5_dp, dp), &
-                    CMPLX(0.0_dp, -0.5_dp, dp), CMPLX(-0.5_dp, 0.0_dp, dp)], [2, 2])
-      ty = RESHAPE([0.5_dp, 0.5_dp, -0.5_dp, -0.5_dp], [2, 2])
-      DO y = 1, length
-         DO x = 1, length
-            i = 2*((y - 1)*length + x) - 1
-            h(i, i) = -1.0_dp
-            h(i + 1, i + 1) = 1.0_dp
-            metric(i, i) = 1.0_dp
-            metric(i + 1, i + 1) = 1.0_dp
-            coordinate = 0.25_dp*CMPLX(x - 0.5_dp*(length + 1), -(y - 0.5_dp*(length + 1)), dp)
-            matrix(i, n + i) = coordinate
-            matrix(i + 1, n + i + 1) = coordinate
-            IF (x < length) THEN
-               j = i + 2
-               h(i:i + 1, j:j + 1) = tx
-               h(j:j + 1, i:i + 1) = CONJG(TRANSPOSE(tx))
-            END IF
-            IF (y < length) THEN
-               j = i + 2*length
-               h(i:i + 1, j:j + 1) = ty
-               h(j:j + 1, i:i + 1) = CONJG(TRANSPOSE(ty))
-            END IF
-         END DO
+   CALL factor_tests()
+   CALL block_factor_tests()
+   CALL metric_tests()
+   CALL shifted_gap_tests()
+   length = 3
+   n = 2*length**2
+   ALLOCATE (h(n, n), metric(n, n), matrix(2*n, 2*n))
+   h = 0.0_dp
+   metric = 0.0_dp
+   matrix = 0.0_dp
+   tx = RESHAPE([CMPLX(0.5_dp, 0.0_dp, dp), CMPLX(0.0_dp, -0.5_dp, dp), &
+                 CMPLX(0.0_dp, -0.5_dp, dp), CMPLX(-0.5_dp, 0.0_dp, dp)], [2, 2])
+   ty = RESHAPE([0.5_dp, 0.5_dp, -0.5_dp, -0.5_dp], [2, 2])
+   DO y = 1, length
+      DO x = 1, length
+         i = 2*((y - 1)*length + x) - 1
+         h(i, i) = -1.0_dp
+         h(i + 1, i + 1) = 1.0_dp
+         metric(i, i) = 1.0_dp
+         metric(i + 1, i + 1) = 1.0_dp
+         coordinate = 0.25_dp*CMPLX(x - 0.5_dp*(length + 1), -(y - 0.5_dp*(length + 1)), dp)
+         matrix(i, n + i) = coordinate
+         matrix(i + 1, n + i + 1) = coordinate
+         IF (x < length) THEN
+            j = i + 2
+            h(i:i + 1, j:j + 1) = tx
+            h(j:j + 1, i:i + 1) = CONJG(TRANSPOSE(tx))
+         END IF
+         IF (y < length) THEN
+            j = i + 2*length
+            h(i:i + 1, j:j + 1) = ty
+            h(j:j + 1, i:i + 1) = CONJG(TRANSPOSE(ty))
+         END IF
       END DO
-      matrix(:n, :n) = h
-      matrix(n + 1:, n + 1:) = -h
-      matrix(n + 1:, :n) = CONJG(TRANSPOSE(matrix(:n, n + 1:)))
-      CALL compare(matrix, metric, -1, 'QWZ')
-      CALL aii_tests(h, matrix, metric)
-      DO i = 1, n
-         factor = 0.7_dp + 0.1_dp*MOD(i, 5)
-         matrix(i, :) = factor*matrix(i, :)
-         matrix(:, i) = factor*matrix(:, i)
-         matrix(n + i, :) = factor*matrix(n + i, :)
-         matrix(:, n + i) = factor*matrix(:, n + i)
-         metric(i, i) = factor**2
-      END DO
-      CALL compare(matrix, metric, -1, 'QWZ nonorthogonal')
-      DEALLOCATE (h, metric, matrix)
-      ALLOCATE (matrix(4, 4), metric(2, 2))
-      metric = 0.0_dp
-      metric(1, 1) = 1.0_dp
-      metric(2, 2) = 1.0_dp
-      matrix = 0.0_dp
-      matrix(1, 1) = 1.e-6_dp
-      matrix(2, 2) = 2.0_dp
-      matrix(3, 3) = -matrix(1, 1)
-      matrix(4, 4) = -2.0_dp
-      CALL compare(matrix, metric, 0, 'near closing')
-      matrix(1, 1) = 1.e-10_dp
-      matrix(3, 3) = -matrix(1, 1)
-      CALL compare(matrix, metric, 0, 'unresolved')
-      matrix(1, 1) = 0.0_dp
-      matrix(3, 3) = 0.0_dp
-      CALL compare(matrix, metric, 0, 'singular')
-      matrix = 0.0_dp
-      matrix(1, 2) = CMPLX(0.0_dp, 1.0_dp, dp)
-      matrix(2, 1) = CONJG(matrix(1, 2))
-      matrix(3, 4) = matrix(1, 2)
-      matrix(4, 3) = matrix(2, 1)
-      CALL compare(matrix, metric, 0, 'complex zero-diagonal pivots')
-      tx = RESHAPE([CMPLX(1.0_dp, 0.0_dp, dp), CMPLX(0.0_dp, 0.0_dp, dp), &
-                    CMPLX(0.0_dp, 0.2_dp, dp), CMPLX(0.8_dp, 0.0_dp, dp)], [2, 2])
-      matrix(:2, :2) = MATMUL(CONJG(TRANSPOSE(tx)), MATMUL(matrix(:2, :2), tx))
-      matrix(3:, 3:) = matrix(:2, :2)
-      metric(:, :) = MATMUL(CONJG(TRANSPOSE(tx)), tx)
-      CALL compare(matrix, metric, 0, 'complex metric')
-      metric = 0.0_dp
-      metric(1, 1) = 1.0_dp
-      metric(2, 2) = -1.0_dp
-      CALL compare(matrix, metric, 0, 'indefinite metric')
-      metric(2, 2) = 0.0_dp
-      CALL compare(matrix, metric, 0, 'singular metric')
-      metric(2, 2) = 1.e-12_dp
-      CALL compare(matrix, metric, 0, 'ill-conditioned metric')
-      DEALLOCATE (matrix, metric)
-   END IF
+   END DO
+   matrix(:n, :n) = h
+   matrix(n + 1:, n + 1:) = -h
+   matrix(n + 1:, :n) = CONJG(TRANSPOSE(matrix(:n, n + 1:)))
+   CALL compare(matrix, metric, -1, 'QWZ')
+   CALL aii_tests(h, matrix, metric)
+   DO i = 1, n
+      factor = 0.7_dp + 0.1_dp*MOD(i, 5)
+      matrix(i, :) = factor*matrix(i, :)
+      matrix(:, i) = factor*matrix(:, i)
+      matrix(n + i, :) = factor*matrix(n + i, :)
+      matrix(:, n + i) = factor*matrix(:, n + i)
+      metric(i, i) = factor**2
+   END DO
+   CALL compare(matrix, metric, -1, 'QWZ nonorthogonal')
+   DEALLOCATE (h, metric, matrix)
+   ALLOCATE (matrix(4, 4), metric(2, 2))
+   metric = 0.0_dp
+   metric(1, 1) = 1.0_dp
+   metric(2, 2) = 1.0_dp
+   matrix = 0.0_dp
+   matrix(1, 1) = 1.e-6_dp
+   matrix(2, 2) = 2.0_dp
+   matrix(3, 3) = -matrix(1, 1)
+   matrix(4, 4) = -2.0_dp
+   CALL compare(matrix, metric, 0, 'near closing')
+   matrix(1, 1) = 1.e-10_dp
+   matrix(3, 3) = -matrix(1, 1)
+   CALL compare(matrix, metric, 0, 'unresolved')
+   matrix(1, 1) = 0.0_dp
+   matrix(3, 3) = 0.0_dp
+   CALL compare(matrix, metric, 0, 'singular')
+   matrix = 0.0_dp
+   matrix(1, 2) = CMPLX(0.0_dp, 1.0_dp, dp)
+   matrix(2, 1) = CONJG(matrix(1, 2))
+   matrix(3, 4) = matrix(1, 2)
+   matrix(4, 3) = matrix(2, 1)
+   CALL compare(matrix, metric, 0, 'complex zero-diagonal pivots')
+   tx = RESHAPE([CMPLX(1.0_dp, 0.0_dp, dp), CMPLX(0.0_dp, 0.0_dp, dp), &
+                 CMPLX(0.0_dp, 0.2_dp, dp), CMPLX(0.8_dp, 0.0_dp, dp)], [2, 2])
+   matrix(:2, :2) = MATMUL(CONJG(TRANSPOSE(tx)), MATMUL(matrix(:2, :2), tx))
+   matrix(3:, 3:) = matrix(:2, :2)
+   metric(:, :) = MATMUL(CONJG(TRANSPOSE(tx)), tx)
+   CALL compare(matrix, metric, 0, 'complex metric')
+   metric = 0.0_dp
+   metric(1, 1) = 1.0_dp
+   metric(2, 2) = -1.0_dp
+   CALL compare(matrix, metric, 0, 'indefinite metric')
+   metric(2, 2) = 0.0_dp
+   CALL compare(matrix, metric, 0, 'singular metric')
+   metric(2, 2) = 1.e-12_dp
+   CALL compare(matrix, metric, 0, 'ill-conditioned metric')
+   DEALLOCATE (matrix, metric)
    CALL dbcsr_finalize_lib()
    CALL cp_rm_default_logger()
    CALL cp_logger_release(logger)
@@ -308,19 +305,6 @@ CONTAINS
       CALL sparse_inertia_count(state, values, para_env, negative, status)
       IF (status /= 0 .OR. negative /= n/2) ERROR STOP 'Duplicate inertia mismatch'
       CALL sparse_inertia_finish(state)
-      CALL sparse_inertia_start(state, n, rows, cols, para_env, status, use_native=.FALSE.)
-      IF (sparse_inertia_available(use_native=.FALSE.)) THEN
-         IF (status /= 0) ERROR STOP 'Optional MUMPS initialization failed'
-         CALL sparse_inertia_count(state, values, para_env, negative, status)
-         IF (status /= 0 .OR. negative /= n/2) ERROR STOP 'Native/MUMPS inertia mismatch'
-         rhs = MATMUL(a, exact)
-         CALL sparse_metric_solve(state, rhs, para_env, status)
-         IF (status /= 0) ERROR STOP 'Optional MUMPS solve failed'
-         IF (MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Native/MUMPS solution mismatch'
-         CALL sparse_inertia_finish(state)
-      ELSE
-         IF (status /= -5) ERROR STOP 'Unavailable MUMPS accepted'
-      END IF
    END SUBROUTINE factor_tests
 
 ! **************************************************************************************************
@@ -395,7 +379,7 @@ CONTAINS
             cols(k) = j
          END DO
       END DO
-      CALL sparse_inertia_start(state, n, rows(:k), cols(:k), para_env, status, positive_definite=.TRUE., use_native=.TRUE.)
+      CALL sparse_inertia_start(state, n, rows(:k), cols(:k), para_env, status, positive_definite=.TRUE.)
       IF (status /= 0) ERROR STOP 'Sparse pattern initialization failed'
       DO trial = 0, 1
          DO i = 1, n
@@ -631,7 +615,6 @@ CONTAINS
          IF (para_env%is_source()) THEN
             WRITE (*, '(A,2I6,3ES16.7,I8)') TRIM(label)//' status(dense,sparse)/metric/gap/count ', &
                dense_status, status, ratio, lower, upper, stats%factorizations
-            WRITE (*, '(A,2I12)') 'Sparse backend error code/detail: ', stats%error_code, stats%error_detail
          END IF
          ERROR STOP 'Sparse/dense resolution mismatch'
       END IF
@@ -643,9 +626,6 @@ CONTAINS
          END IF
       END IF
       IF (para_env%is_source()) THEN
-         IF (stats%workspace_retries > 0) THEN
-            WRITE (*, '(A,I6)') TRIM(label)//' workspace retries: ', stats%workspace_retries
-         END IF
          WRITE (*, '(A,A,I8,2F12.5,3ES16.7,4I12,F12.3)') TRIM(label), &
             ' order/time(dense,sparse)/gap/nnz/factor/work/count/MB ', &
             order, dense_seconds, sparse_seconds, gap, lower, upper, stats%input_entries, &

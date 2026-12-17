@@ -57,11 +57,10 @@ CONTAINS
 !> \param metric_ratio Overlap eigenvalue ratio, or a conservative lower bound for sparse LDL
 !> \param residuals Four matrix-sign residuals
 !> \param status 0 success, 1 unresolved input gap, -1 input, -2 metric, -4 solver,
-!>        -5 unavailable sparse backend, -6 matrix-sign iteration or structure failure
-!> \param use_native Use native DBCSR LDL (default) instead of MUMPS for sparse gap checks
+!>        -6 matrix-sign iteration or structure failure
 ! **************************************************************************************************
    SUBROUTINE localizer_flatten_checked(h, s, energy, scale, tolerance, metric_tolerance, gap_tolerance, sparse, &
-                                        para_env, flattened, gap, metric_ratio, residuals, status, use_native)
+                                        para_env, flattened, gap, metric_ratio, residuals, status)
       TYPE(localizer_matrix_type), INTENT(INOUT)         :: h, s
       REAL(dp), INTENT(IN)                               :: energy, scale, tolerance, &
                                                             metric_tolerance, gap_tolerance
@@ -70,7 +69,6 @@ CONTAINS
       TYPE(localizer_matrix_type), INTENT(OUT)           :: flattened
       REAL(dp), INTENT(OUT)                              :: gap(2), metric_ratio, residuals(4)
       INTEGER, INTENT(OUT)                               :: status
-      LOGICAL, INTENT(IN), OPTIONAL                      :: use_native
 
       COMPLEX(dp), ALLOCATABLE                           :: dense(:, :), dense_metric(:, :)
       INTEGER                                            :: invariant, n, ns, order
@@ -98,7 +96,7 @@ CONTAINS
       IF (sparse) THEN
          CALL localizer_dbcsr_pencil(pencil, metric, para_env, order, rows, cols, a, b, identity)
          CALL localizer_sparse_evaluate(order, rows, cols, a, b, identity, para_env, metric_tolerance, gap_tolerance, &
-                                        invariant, gap(1), gap(2), metric_ratio, statistics, status, use_native=use_native)
+                                        invariant, gap(1), gap(2), metric_ratio, statistics, status)
       ELSE
          CALL localizer_dbcsr_dense(pencil, para_env, dense)
          CALL localizer_dbcsr_dense(metric, para_env, dense_metric)

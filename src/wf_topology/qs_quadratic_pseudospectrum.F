@@ -32,8 +32,7 @@ MODULE qs_quadratic_pseudospectrum
                                               section_vals_type,&
                                               section_vals_val_get
    USE kinds,                           ONLY: dp
-   USE localizer_sparse_inertia,        ONLY: sparse_inertia_available,&
-                                              sparse_inertia_finish,&
+   USE localizer_sparse_inertia,        ONLY: sparse_inertia_finish,&
                                               sparse_inertia_type,&
                                               sparse_metric_solve,&
                                               sparse_metric_start
@@ -218,9 +217,6 @@ CONTAINS
       END IF
       ALLOCATE (operators(nobs), shift(nobs), weights(nobs))
       CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
-      IF (solver == 1 .AND. .NOT. sparse_inertia_available()) THEN
-         CPABORT('ITERATIVE requires sparse metric factorization.')
-      END IF
       CALL section_vals_val_get(section, 'SPIN_CHANNEL', i_val=spin)
       IF (spin < 1 .OR. spin > SIZE(matrix_ks)) THEN
          CPABORT('Quadratic SPIN_CHANNEL is unavailable.')
