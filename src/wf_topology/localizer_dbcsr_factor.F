@@ -25,9 +25,20 @@ MODULE localizer_dbcsr_factor
    PRIVATE
    PUBLIC :: localizer_factor_type, localizer_factorize, localizer_factor_solve, &
              localizer_factor_release
+   PUBLIC :: localizer_analyze, localizer_pattern_type
    PUBLIC :: localizer_skew_coo, localizer_dbcsr_pfaffian, localizer_lower_pfaffian
 
    INTEGER, PARAMETER :: tile_size = 16, ldl_tile = 128, max_pivot_tiles = 3
+
+   TYPE symbolic_front_type
+      INTEGER, ALLOCATABLE :: rows(:)
+   END TYPE symbolic_front_type
+
+   TYPE localizer_pattern_type
+      INTEGER :: tile = 0
+      INTEGER, ALLOCATABLE :: permutation(:)
+      TYPE(symbolic_front_type), ALLOCATABLE :: front(:)
+   END TYPE localizer_pattern_type
 
    TYPE factor_panel_type
       INTEGER :: pivot(2) = 0, width = 0
@@ -37,6 +48,7 @@ MODULE localizer_dbcsr_factor
    END TYPE factor_panel_type
 
    TYPE localizer_factor_type
+      INTEGER :: tile = ldl_tile
       TYPE(factor_panel_type), ALLOCATABLE :: panels(:)
       INTEGER :: order = 0, steps = 0
       ! Real-buffer estimate excludes COO routing buffers and DBCSR metadata.
@@ -47,6 +59,106 @@ MODULE localizer_dbcsr_factor
    END TYPE localizer_factor_type
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Simulate block elimination once for the union of all shifted COO patterns.
+!>        Compare natural and minimum-degree orders. The cost combines frontal updates,
+!>        panel traffic and a fixed per-pivot cost expressed in small tile operations.
+!> \param n Real matrix order
+!> \param rows Distributed lower triangle, permuted in place
+!> \param cols Distributed lower triangle, permuted in place
+!> \param entries Global COO count
+!> \param para_env Matrix communicator
+!> \param plan Reusable symbolic columns and original-to-factor permutation
+! **************************************************************************************************
+   SUBROUTINE localizer_analyze(n, rows, cols, entries, para_env, plan)
+      INTEGER, INTENT(IN)                                :: n
+      INTEGER, INTENT(INOUT)                             :: rows(:), cols(:)
+      INTEGER(int_8), INTENT(IN)                         :: entries
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(localizer_pattern_type), INTENT(OUT)          :: plan
+
+      INTEGER                                            :: bs, col, i, j, k, mode, nb, p, row, width
+      INTEGER, ALLOCATABLE                               :: adjacency(:, :), degree(:), graph(:, :), &
+                                                            INDEX(:), SEQUENCE(:)
+      LOGICAL, ALLOCATABLE                               :: live(:)
+      REAL(dp)                                           :: best, cost, front
+
+      IF (n < 2*ldl_tile .OR. entries >= INT(n, int_8)*n/32) RETURN
+      best = HUGE(1.0_dp)
+      bs = tile_size
+      DO WHILE (bs <= ldl_tile)
+         nb = (n - 1)/bs + 1
+         ! Do not replicate a tile graph larger than the sparse input or MPI count.
+         IF (INT(nb, int_8)*nb <= MIN(entries, INT(HUGE(nb), int_8))) THEN
+            ALLOCATE (adjacency(nb, nb), graph(nb, nb), degree(nb), SEQUENCE(nb), live(nb), INDEX(nb))
+            adjacency = 0
+            DO i = 1, SIZE(rows)
+               row = (rows(i) - 1)/bs + 1
+               col = (cols(i) - 1)/bs + 1
+               IF (row == col) CYCLE
+               adjacency(row, col) = 1
+            END DO
+            CALL para_env%sum(adjacency)
+            index = [(i, i=1, nb)]
+            DO mode = 1, 2
+               graph = MERGE(1, 0, adjacency /= 0 .OR. TRANSPOSE(adjacency) /= 0)
+               degree = SUM(graph, DIM=1)
+               live = .TRUE.
+               cost = 0.0_dp
+               DO k = 1, nb
+                  p = k
+                  IF (mode == 2 .AND. k < nb) THEN
+                     ! The ragged tile must stay last to preserve the element strides.
+                     p = MINLOC(degree(:n/bs), DIM=1, MASK=live(:n/bs))
+                  ELSE IF (mode == 2) THEN
+                     p = FINDLOC(live, .TRUE., DIM=1)
+                  END IF
+                  SEQUENCE(k) = p
+                  live(p) = .FALSE.
+                  width = MIN(bs, n - (p - 1)*bs)
+                  front = REAL(degree(p), dp)*bs
+                  cost = cost + width*(front + width)**2 + 2*tile_size*width*(front + width) + (9*tile_size)**3
+                  IF (cost >= best) EXIT
+                  ! Newly adjacent live neighbours are the structural Schur fill.
+                  DO j = 1, nb
+                     IF (.NOT. live(j) .OR. graph(j, p) == 0) CYCLE
+                     degree(j) = degree(j) - 1
+                     DO i = j + 1, nb
+                        IF (.NOT. live(i) .OR. graph(i, p) == 0 .OR. graph(i, j) /= 0) CYCLE
+                        graph(i, j) = 1
+                        graph(j, i) = 1
+                        degree(i) = degree(i) + 1
+                        degree(j) = degree(j) + 1
+                     END DO
+                  END DO
+               END DO
+               IF (cost >= best) CYCLE
+               best = cost
+               plan%tile = bs
+               IF (ALLOCATED(plan%front)) DEALLOCATE (plan%front, plan%permutation)
+               ALLOCATE (plan%front(nb), plan%permutation(n))
+               DO k = 1, nb
+                  p = SEQUENCE(k)
+                  width = MIN(bs, n - (p - 1)*bs)
+                  DO j = 1, width
+                     plan%permutation((p - 1)*bs + j) = (k - 1)*bs + j
+                  END DO
+                  plan%front(k)%rows = PACK(INDEX(k:), graph(SEQUENCE(k:), p) /= 0 .OR. INDEX(k:) == k)
+               END DO
+            END DO
+            DEALLOCATE (adjacency, graph, degree, SEQUENCE, live, index)
+         END IF
+         bs = 2*bs
+      END DO
+      IF (.NOT. ALLOCATED(plan%front)) RETURN
+      DO i = 1, SIZE(rows)
+         row = plan%permutation(rows(i))
+         col = plan%permutation(cols(i))
+         rows(i) = MAX(row, col)
+         cols(i) = MIN(row, col)
+      END DO
+   END SUBROUTINE localizer_analyze
 
 ! **************************************************************************************************
 !> \brief Blocked LDL with complete and rook pivots on a distributed full-storage DBCSR Schur complement.
@@ -64,10 +176,11 @@ CONTAINS
 !> \param pf_sign Pfaffian sign for skew input, zero if unresolved
 !> \param max_memory_bytes Per-rank numerical matrix/panel/work buffer limit, excluding COO and metadata
 !> \param positive_only Allow early rejection of a nonpositive metric without counting every pivot
+!> \param plan Optional symbolic analysis for this permuted pattern
 !> \note No fill is dropped and no pivot is perturbed. Replicated work is bounded by the panel width.
 ! **************************************************************************************************
    SUBROUTINE localizer_factorize(order, rows, cols, values, para_env, factor, negative, status, retain, &
-                                  skew, tolerance, pf_sign, max_memory_bytes, positive_only)
+                                  skew, tolerance, pf_sign, max_memory_bytes, positive_only, plan)
       INTEGER, INTENT(IN)                                :: order, rows(:), cols(:)
       REAL(dp), INTENT(IN)                               :: values(:)
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -79,6 +192,7 @@ CONTAINS
       INTEGER, INTENT(OUT), OPTIONAL                     :: pf_sign
       INTEGER(int_8), INTENT(IN), OPTIONAL               :: max_memory_bytes
       LOGICAL, INTENT(IN), OPTIONAL                      :: positive_only
+      TYPE(localizer_pattern_type), INTENT(IN), OPTIONAL :: plan
 
       INTEGER, PARAMETER                                 :: panel_width = 64
 
@@ -89,7 +203,7 @@ CONTAINS
       INTEGER(int_8)                                     :: candidate(2), key, limit_range(2), &
                                                             new_entries, panel_entries, reserved, &
                                                             stored
-      LOGICAL                                            :: check_spd, skew_mode
+      LOGICAL                                            :: check_spd, planned, skew_mode
       LOGICAL, ALLOCATABLE                               :: active(:)
       REAL(dp) :: alpha, bound, d(2, 2), determinant, eigenvalues(2), inverse(2, 2), &
          local_maxima(2), maxima(2), scale, threshold_range(2)
@@ -148,10 +262,15 @@ CONTAINS
       ! Use larger diagonal pivots only for populated symmetric pencils. A rejected
       ! panel restarts from the original COO with unrestricted inter-tile pivoting.
       IF (.NOT. skew_mode .AND. order >= 2*ldl_tile) THEN
-         new_entries = COUNT(values /= 0.0_dp, KIND=int_8)
-         CALL para_env%sum(new_entries)
-         IF (new_entries >= INT(order, int_8)*order/32) THEN
-            CALL distributed_block_ldl(rows, cols, values, para_env, factor, negative, status, retain, check_spd, bound)
+         planned = .FALSE.
+         IF (PRESENT(plan)) planned = ALLOCATED(plan%front)
+         IF (.NOT. planned) THEN
+            new_entries = COUNT(values /= 0.0_dp, KIND=int_8)
+            CALL para_env%sum(new_entries)
+            planned = new_entries >= INT(order, int_8)*order/32
+         END IF
+         IF (planned) THEN
+            CALL distributed_block_ldl(rows, cols, values, para_env, factor, negative, status, retain, check_spd, bound, plan)
             IF (status == 0 .OR. status == 1) RETURN
             IF (ALLOCATED(factor%panels)) DEALLOCATE (factor%panels)
             factor%entries = 0
@@ -383,8 +502,9 @@ CONTAINS
 !> \param retain Save panel multipliers and factored diagonal blocks for solves
 !> \param check_spd Only check whether a non-retained metric is positive definite
 !> \param bound Relative pivot floor
+!> \param plan Optional filled block pattern for sparse pencils
 ! **************************************************************************************************
-   SUBROUTINE distributed_block_ldl(rows, cols, values, para_env, factor, negative, status, retain, check_spd, bound)
+   SUBROUTINE distributed_block_ldl(rows, cols, values, para_env, factor, negative, status, retain, check_spd, bound, plan)
       INTEGER, INTENT(IN)                                :: rows(:), cols(:)
       REAL(dp), INTENT(IN)                               :: values(:)
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -392,15 +512,15 @@ CONTAINS
       INTEGER, INTENT(OUT)                               :: negative, status
       LOGICAL, INTENT(IN)                                :: retain, check_spd
       REAL(dp), INTENT(IN)                               :: bound
+      TYPE(localizer_pattern_type), INTENT(IN), OPTIONAL :: plan
 
-      INTEGER, PARAMETER                                 :: bs = ldl_tile
-
-      INTEGER                                            :: capacity, col, first, i, info, j, k, &
+      INTEGER                                            :: bs, capacity, col, first, i, info, j, k, &
                                                             last, m, n, nb, nc, np, nr, offset, &
-                                                            pass, row, start, trial_negative, width
+                                                            owner, packed, pass, row, start, t, &
+                                                            trial_negative, width
       INTEGER(int_8)                                     :: reserved, stored
-      INTEGER, ALLOCATABLE                               :: ipiv(:), sizes(:)
-      LOGICAL                                            :: found, test_spd
+      INTEGER, ALLOCATABLE                               :: ipiv(:), sizes(:), slots(:)
+      LOGICAL                                            :: found, predicted, symbolic, test_spd
       LOGICAL, ALLOCATABLE                               :: active(:)
       REAL(dp)                                           :: eigen(2), growth
       REAL(dp), ALLOCATABLE                              :: diagonal(:, :), multipliers(:, :), &
@@ -411,23 +531,40 @@ CONTAINS
       TYPE(dbcsr_type)                                   :: matrix
 
       n = factor%order
+      symbolic = .FALSE.
+      IF (PRESENT(plan)) symbolic = ALLOCATED(plan%front)
+      bs = ldl_tile
+      IF (symbolic) bs = plan%tile
+      factor%tile = bs
       nb = (n - 1)/bs + 1
       np = para_env%num_pe
       negative = 0
       test_spd = check_spd .AND. .NOT. retain
       capacity = bs*MERGE(1, MIN(max_pivot_tiles, nb), test_spd)
-      ALLOCATE (sizes(nb), active(nb), ipiv(capacity))
+      ALLOCATE (sizes(nb), active(nb), ipiv(capacity), slots(nb))
       sizes = bs
       sizes(nb) = n - (nb - 1)*bs
       m = SUM(sizes(para_env%mepos + 1:nb:np))
       reserved = (INT(n, int_8) + m + capacity + 64)*capacity + bs**2
       CALL reserve_buffers(reserved, factor, para_env, status)
       IF (status /= 0) RETURN
-      CALL import_matrix(n, rows, cols, values/factor%scale, para_env, matrix, .FALSE., factor%memory_limit, &
-                         reserved, stored, status, lower_block_size=bs)
+      IF (symbolic) THEN
+         ! Store the upper triangle by block row. Each sparse pivot panel has one owner.
+         CALL import_matrix(n, cols, rows, values/factor%scale, para_env, matrix, .FALSE., factor%memory_limit, &
+                            reserved, stored, status, lower_block_size=bs)
+      ELSE
+         CALL import_matrix(n, rows, cols, values/factor%scale, para_env, matrix, .FALSE., factor%memory_limit, &
+                            reserved, stored, status, lower_block_size=bs)
+      END IF
       IF (status /= 0) THEN
          CALL dbcsr_release(matrix)
          RETURN
+      END IF
+      IF (symbolic) THEN
+         stored = 0
+         DO col = para_env%mepos + 1, nb, np
+            stored = stored + INT(sizes(col), int_8)*SUM(sizes(plan%front(col)%rows))
+         END DO
       END IF
       CALL reserve_buffers(stored + reserved, factor, para_env, status)
       IF (status /= 0) THEN
@@ -437,6 +574,20 @@ CONTAINS
       ALLOCATE (storage(INT(capacity, int_8)*n), multipliers(capacity, m), diagonal(capacity, capacity), &
                 update(bs, bs), work(64*capacity))
       IF (retain) ALLOCATE (factor%panels(nb))
+      IF (symbolic) THEN
+         ! Reserve the complete symbolic fill once, including entries zero at this shift.
+         update = 0.0_dp
+         DO col = para_env%mepos + 1, nb, np
+            DO t = 1, SIZE(plan%front(col)%rows)
+               row = plan%front(col)%rows(t)
+               CALL dbcsr_get_block_p(matrix, col, row, block, found=found)
+               IF (.NOT. found) CALL dbcsr_put_block(matrix, col, row, update(:sizes(col), :sizes(row)))
+            END DO
+         END DO
+         CALL dbcsr_finalize(matrix)
+      END IF
+      predicted = symbolic
+      slots = [((j - 1)*bs + 1, j=1, nb)]
       diagonal = 0.0_dp
       k = 1
       DO WHILE (k <= nb)
@@ -447,42 +598,87 @@ CONTAINS
          DO last = k, MIN(nb, k + capacity/bs - 1)
             width = SUM(sizes(k:last))
             column(1:width, 1:n) => storage
-            column(:, first:) = 0.0_dp
-            DO col = k, last
-               offset = (col - k)*bs + 1
-               DO row = para_env%mepos + 1, nb, np
-                  IF (row < col) CYCLE
-                  CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
-                  IF (.NOT. found) CYCLE
-                  start = (row - 1)*bs + 1
-                  column(offset:offset + sizes(col) - 1, start:start + sizes(row) - 1) = TRANSPOSE(block)
+            ! Merging adjacent pivots may create edges absent from the symbolic graph.
+            ! Keep the accepted factors but discover subsequent fill numerically.
+            IF (predicted .AND. last > k) THEN
+               predicted = .FALSE.
+               slots = [((j - 1)*bs + 1, j=1, nb)]
+            END IF
+            IF (predicted) THEN
+               owner = MOD(k - 1, np)
+               slots = 0
+               packed = 0
+               DO t = 1, SIZE(plan%front(k)%rows)
+                  row = plan%front(k)%rows(t)
+                  slots(row) = packed + 1
+                  IF (para_env%mepos == owner) THEN
+                     CALL dbcsr_get_block_p(matrix, k, row, block, found=found)
+                     column(:, packed + 1:packed + sizes(row)) = block
+                  END IF
+                  packed = packed + sizes(row)
                END DO
-            END DO
-            CALL para_env%sum(column(:, first:))
-            IF (.NOT. ALL(ieee_is_finite(column(:, first:)))) EXIT
+            ELSE IF (symbolic) THEN
+               owner = MOD(k - 1, np)
+               column(:, first:) = 0.0_dp
+               DO col = k, last
+                  IF (MOD(col - 1, np) /= para_env%mepos) CYCLE
+                  offset = (col - k)*bs + 1
+                  DO row = col, nb
+                     CALL dbcsr_get_block_p(matrix, col, row, block, found=found)
+                     IF (.NOT. found) CYCLE
+                     start = slots(row)
+                     column(offset:offset + sizes(col) - 1, start:start + sizes(row) - 1) = block
+                  END DO
+               END DO
+               IF (last > k) CALL para_env%sum(column(:, first:))
+               packed = n
+            ELSE
+               owner = para_env%source
+               column(:, first:) = 0.0_dp
+               DO col = k, last
+                  offset = (col - k)*bs + 1
+                  DO row = para_env%mepos + 1, nb, np
+                     IF (row < col) CYCLE
+                     CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
+                     IF (.NOT. found) CYCLE
+                     start = (row - 1)*bs + 1
+                     column(offset:offset + sizes(col) - 1, start:start + sizes(row) - 1) = TRANSPOSE(block)
+                  END DO
+               END DO
+               CALL para_env%sum(column(:, first:))
+               IF (.NOT. ALL(ieee_is_finite(column(:, first:)))) EXIT
+            END IF
             trial_negative = negative
             ! Make one collective pivot decision, even with heterogeneous BLAS implementations.
             info = 0
-            IF (para_env%is_source()) THEN
-               diagonal(:width, :width) = TRANSPOSE(column(:width, first:first + width - 1))
+            IF (para_env%mepos == owner) THEN
+               diagonal(:width, :width) = TRANSPOSE(column(:width, slots(k):slots(k) + width - 1))
                IF (test_spd) THEN
                   CALL dpotrf('L', width, diagonal, capacity, info)
                ELSE
                   CALL dsytrf('L', width, diagonal, capacity, ipiv, work, SIZE(work), info)
                END IF
             END IF
-            CALL para_env%bcast(info, para_env%source)
+            CALL para_env%bcast(info, owner)
             IF (info /= 0) THEN
                ! A failed leading principal minor suffices to reject a trial metric shift.
                IF (test_spd .AND. info > 0) status = 1
                CYCLE
             END IF
-            CALL para_env%bcast(diagonal(:, :width), para_env%source)
+            IF (symbolic) THEN
+               start = slots(k)
+               IF (para_env%mepos == owner) column(:, start:start + width - 1) = diagonal(:width, :width)
+               CALL para_env%bcast(column(:, start:packed), owner)
+               IF (.NOT. ALL(ieee_is_finite(column(:, start:packed)))) EXIT
+               diagonal(:width, :width) = column(:, start:start + width - 1)
+            ELSE
+               CALL para_env%bcast(diagonal(:, :width), owner)
+            END IF
             IF (.NOT. ALL(ieee_is_finite(diagonal(:width, :width)))) EXIT
             IF (test_spd) THEN
                IF (ANY([(diagonal(i, i)**2 <= bound, i=1, width)])) EXIT
             ELSE
-               CALL para_env%bcast(ipiv(:width), para_env%source)
+               CALL para_env%bcast(ipiv(:width), owner)
                i = 1
                DO WHILE (i <= width)
                   IF (ipiv(i) > 0) THEN
@@ -499,8 +695,10 @@ CONTAINS
                IF (i <= width) CYCLE
             END IF
             m = 0
+            active = .FALSE.
             DO row = last + 1, nb
-               start = (row - 1)*bs + 1
+               start = slots(row)
+               IF (start == 0) CYCLE
                nr = sizes(row)
                active(row) = ANY(column(:, start:start + nr - 1) /= 0.0_dp)
                IF (.NOT. active(row) .OR. MOD(row - 1, np) /= para_env%mepos) CYCLE
@@ -533,8 +731,8 @@ CONTAINS
          IF (retain) factor%retained_entries = factor%retained_entries + INT(width, int_8)*(m + width)
          IF (MOD(k - 1, np) == para_env%mepos) factor%entries = factor%entries + width*(width + 1)/2
          factor%entries = factor%entries + INT(m, int_8)*width
-         ! Preflight all fill before updating the owned lower triangle.
-         DO pass = 1, 2
+         ! The symbolic fill is already reserved. Preflight dynamic fill before writing.
+         DO pass = MERGE(2, 1, predicted), 2
             IF (pass == 2) THEN
                CALL reserve_buffers(reserved + stored + factor%retained_entries, factor, para_env, status)
                IF (status /= 0) EXIT
@@ -556,7 +754,7 @@ CONTAINS
                IF (pass == 2 .AND. retain) THEN
                   factor%panels(factor%steps)%rows(offset:offset + nr - 1) = [((row - 1)*bs + j, j=1, nr)]
                END IF
-               DO col = last + 1, row
+               DO col = MERGE(row, last + 1, symbolic), MERGE(nb, row, symbolic)
                   IF (.NOT. active(col)) CYCLE
                   nc = sizes(col)
                   CALL dbcsr_get_block_p(matrix, row, col, block, found=found)
@@ -564,7 +762,7 @@ CONTAINS
                      IF (.NOT. found) stored = stored + nr*nc
                      CYCLE
                   END IF
-                  start = (col - 1)*bs + 1
+                  start = slots(col)
                   CALL dgemm('T', 'N', nr, nc, width, -1.0_dp, multipliers(1, offset), capacity, &
                              column(1, start), width, 0.0_dp, update, bs)
                   IF (found) THEN
@@ -577,7 +775,7 @@ CONTAINS
             END DO
          END DO
          IF (status /= 0) EXIT
-         CALL dbcsr_finalize(matrix)
+         IF (.NOT. predicted) CALL dbcsr_finalize(matrix)
          k = last + 1
       END DO
       CALL dbcsr_release(matrix)
@@ -616,9 +814,9 @@ CONTAINS
             first = panel%pivot(1)
             last = first + width - 1
             pivot = 0.0_dp
-            DO p = first, last, ldl_tile
-               IF (MOD((p - 1)/ldl_tile, para_env%num_pe) /= para_env%mepos) CYCLE
-               q = MIN(last, p + ldl_tile - 1)
+            DO p = first, last, factor%tile
+               IF (MOD((p - 1)/factor%tile, para_env%num_pe) /= para_env%mepos) CYCLE
+               q = MIN(last, p + factor%tile - 1)
                pivot(p - first + 1:q - first + 1, :) = rhs(p:q, :)
             END DO
             CALL para_env%sum(pivot)

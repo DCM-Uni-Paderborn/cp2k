@@ -13,10 +13,12 @@ MODULE localizer_sparse_inertia
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE localizer_dbcsr_factor,          ONLY: localizer_factor_release,&
+   USE localizer_dbcsr_factor,          ONLY: localizer_analyze,&
+                                              localizer_factor_release,&
                                               localizer_factor_solve,&
                                               localizer_factor_type,&
-                                              localizer_factorize
+                                              localizer_factorize,&
+                                              localizer_pattern_type
    USE message_passing,                 ONLY: mp_para_env_type
 #include "../base/base_uses.f90"
 
@@ -34,6 +36,7 @@ MODULE localizer_sparse_inertia
       TYPE(DMUMPS_STRUC) :: solver
 #endif
       TYPE(localizer_factor_type) :: native
+      TYPE(localizer_pattern_type) :: plan
       INTEGER, ALLOCATABLE :: rows(:), cols(:)
       LOGICAL :: retain = .FALSE.
       LOGICAL :: native_backend = .TRUE.
@@ -217,8 +220,11 @@ CONTAINS
       status = -4
       IF (invalid /= 0) RETURN
       IF (state%native_backend) THEN
+         IF (state%factorizations == 0) THEN
+            CALL localizer_analyze(state%order, state%rows, state%cols, state%input_entries, para_env, state%plan)
+         END IF
          CALL localizer_factorize(state%order, state%rows, state%cols, values, para_env, &
-                                  state%native, negative, status, state%retain, positive_only=positive_only)
+                                  state%native, negative, status, state%retain, positive_only=positive_only, plan=state%plan)
          state%factorizations = state%factorizations + 1
          state%factor_entries = MAX(state%factor_entries, state%native%entries)
          state%factor_workspace_entries = MAX(state%factor_workspace_entries, state%native%workspace_entries)
@@ -384,7 +390,9 @@ CONTAINS
       status = -4
       IF (invalid /= 0) RETURN
       IF (state%native_backend) THEN
+         IF (ALLOCATED(state%plan%permutation)) rhs(state%plan%permutation, :) = rhs
          CALL localizer_factor_solve(state%native, rhs, para_env, status)
+         IF (ALLOCATED(state%plan%permutation)) rhs = rhs(state%plan%permutation, :)
          RETURN
       END IF
       status = -5
@@ -424,6 +432,7 @@ CONTAINS
       IF (.NOT. state%initialized) RETURN
       IF (state%native_backend) THEN
          CALL localizer_factor_release(state%native)
+         state%plan = localizer_pattern_type()
          IF (ALLOCATED(state%rows)) DEALLOCATE (state%rows, state%cols)
       ELSE
 #if defined(__MUMPS)

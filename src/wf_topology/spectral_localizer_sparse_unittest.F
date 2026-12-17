@@ -382,6 +382,44 @@ CONTAINS
       CALL sparse_metric_solve(state, rhs, para_env, status)
       IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Block metric solve mismatch'
       CALL sparse_inertia_finish(state)
+
+      ! A hub ordered first would connect all leaves. Reuse its filled graph
+      ! with a coupled edge pair on the ragged last tile and two permuted RHS.
+      matrix = 0.0_dp
+      k = 0
+      DO i = para_env%mepos + 1, n, para_env%num_pe
+         DO j = 1, i
+            IF (j /= 1 .AND. j /= i) CYCLE
+            k = k + 1
+            rows(k) = i
+            cols(k) = j
+         END DO
+      END DO
+      CALL sparse_inertia_start(state, n, rows(:k), cols(:k), para_env, status, positive_definite=.TRUE., use_native=.TRUE.)
+      IF (status /= 0) ERROR STOP 'Sparse pattern initialization failed'
+      DO trial = 0, 1
+         DO i = 1, n
+            matrix(i, 1) = 0.5_dp/n
+            matrix(1, i) = matrix(i, 1)
+            matrix(i, i) = 1.0_dp
+         END DO
+         IF (trial == 1) THEN
+            ! A weak hub forces a joint pivot with the last, partial block.
+            matrix(1, 1) = 0.0_dp
+            matrix(n, n) = 0.0_dp
+            matrix(1, n) = 0.5_dp
+            matrix(n, 1) = 0.5_dp
+         END IF
+         DO j = 1, k
+            values(j) = matrix(rows(j), cols(j))
+         END DO
+         CALL sparse_inertia_count(state, values(:k), para_env, negative, status)
+         IF (status /= 0 .OR. negative /= trial) ERROR STOP 'Sparse pattern inertia mismatch'
+         rhs = MATMUL(matrix, exact)
+         CALL sparse_metric_solve(state, rhs, para_env, status)
+         IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Permuted solve mismatch'
+      END DO
+      CALL sparse_inertia_finish(state)
    END SUBROUTINE block_factor_tests
 
 ! **************************************************************************************************

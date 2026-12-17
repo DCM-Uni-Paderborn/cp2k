@@ -158,7 +158,7 @@ CONTAINS
       ! Bring the real/imaginary and Clifford partners into the same diagonal
       ! tiles. Apply the same congruence to every shift and to the Ritz metric.
       ! The original COO ordering (in particular the Pfaffian orientation) is untouched.
-      IF (statistics%native_backend .AND. statistics%input_entries >= INT(order, int_8)*order/32) THEN
+      IF (statistics%native_backend) THEN
          components = MERGE(8, 4, MOD(order, 8) == 0)
          stride = order/components
          ALLOCATE (permutation(order))
