@@ -1780,9 +1780,3 @@ list(
   wf_topology/spectral_localizer_extended_unittest.F
   wf_topology/spectral_localizer_sparse_unittest.F
   wf_topology/spectral_localizer_unittest.F)
-
-if(CP2K_USE_TACHO)
-  list(APPEND CP2K_SRCS_CPP wf_topology/tacho_c_api.cpp)
-else()
-  list(APPEND CP2K_EXCLUDED_SRCS_CPP wf_topology/tacho_c_api.cpp)
-endif()

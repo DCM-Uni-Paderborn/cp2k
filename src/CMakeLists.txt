@@ -427,10 +427,6 @@ if(CP2K_USE_CUDA
 endif()
 
 add_dependencies(cp2k cp2k_build_info)
-if(CP2K_USE_TACHO)
-  target_link_libraries(cp2k PRIVATE ShyLU_NodeTacho::all_libs Boost::headers)
-  target_compile_definitions(cp2k PUBLIC __TACHO)
-endif()
 
 # add an alias for the FetchContent. Note that FindPackage will automatically
 # have this alias available.

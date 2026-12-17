@@ -148,8 +148,6 @@ cmake_dependent_option(CP2K_USE_PEXSI "Enable PEXSI support"
 cmake_dependent_option(
   CP2K_USE_MUMPS "Enable sparse spectral-localizer inertia with MUMPS" OFF
   "CP2K_USE_MPI" OFF)
-option(CP2K_USE_TACHO
-       "Enable sparse Z2 Pfaffians with the Tacho skew-LDL extension" OFF)
 cmake_dependent_option(CP2K_USE_PLUMED "Enable PLUMED2 support"
                        ${CP2K_USE_EVERYTHING} "CP2K_USE_MPI" OFF)
 cmake_dependent_option(CP2K_USE_SIRIUS "Enable SIRIUS support"
@@ -892,10 +890,6 @@ endif()
 if(CP2K_USE_MUMPS)
   find_package(MUMPS REQUIRED)
 endif()
-if(CP2K_USE_TACHO)
-  find_package(ShyLU_NodeTacho CONFIG REQUIRED)
-  find_package(Boost CONFIG REQUIRED)
-endif()
 
 if(CP2K_USE_PEXSI)
   find_package(PEXSI REQUIRED CONFIG)
@@ -1207,11 +1201,6 @@ if(CP2K_USE_MUMPS)
           "    - Libraries: ${MUMPS_LIBRARIES}\n")
 endif()
 
-if(CP2K_USE_TACHO)
-  message("  - Tacho sparse Pfaffian adapter\n"
-          "    - Package: ${ShyLU_NodeTacho_DIR}\n")
-endif()
-
 if(CP2K_USE_ACE)
   message(
     "  - ACE\n"
@@ -1313,9 +1302,6 @@ if(NOT CP2K_USE_PEXSI)
 endif()
 if(NOT CP2K_USE_MUMPS)
   message("  - MUMPS")
-endif()
-if(NOT CP2K_USE_TACHO)
-  message("  - Tacho")
 endif()
 
 if(NOT CP2K_USE_ACE)

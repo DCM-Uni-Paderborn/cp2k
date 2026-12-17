@@ -15,7 +15,8 @@ PROGRAM spectral_localizer_sparse_unittest
                                               cp_rm_default_logger
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE localizer_dbcsr_factor,          ONLY: localizer_factor_release,&
+   USE localizer_dbcsr_factor,          ONLY: localizer_dbcsr_pfaffian,&
+                                              localizer_factor_release,&
                                               localizer_factor_solve,&
                                               localizer_factor_type,&
                                               localizer_factorize
@@ -26,9 +27,7 @@ PROGRAM spectral_localizer_sparse_unittest
                                               sparse_inertia_type,&
                                               sparse_metric_solve,&
                                               sparse_metric_start
-   USE localizer_sparse_pfaffian,       ONLY: sparse_pfaffian_available,&
-                                              sparse_pfaffian_sign,&
-                                              sparse_z2_evaluate
+   USE localizer_sparse_pfaffian,       ONLY: sparse_z2_evaluate
    USE machine,                         ONLY: default_output_unit
    USE message_passing,                 ONLY: mp_para_env_type,&
                                               mp_world_finalize,&
@@ -45,7 +44,6 @@ PROGRAM spectral_localizer_sparse_unittest
    COMPLEX(KIND=dp) :: tx(2, 2), ty(2, 2), coordinate
    INTEGER :: length, n, i, j, x, y, io
    REAL(KIND=dp) :: factor
-   LOGICAL :: pf_native = .FALSE.
 
    ALLOCATE (para_env)
    CALL mp_world_init(para_env)
@@ -55,8 +53,7 @@ PROGRAM spectral_localizer_sparse_unittest
    CALL cp_add_default_logger(logger)
    CALL dbcsr_init_lib(para_env%get_handle(), io)
    CALL native_skew_tests()
-   CALL pfaffian_tests(.TRUE.)
-   IF (sparse_pfaffian_available()) CALL pfaffian_tests(.FALSE.)
+   CALL pfaffian_tests()
    IF (sparse_inertia_available()) THEN
       CALL factor_tests()
       CALL metric_tests()
@@ -620,10 +617,8 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Exercise size parity, disconnected components, non-bipartite graphs and pivoting.
-!> \param native Test native distributed factors instead of optional Tacho
 ! **************************************************************************************************
-   SUBROUTINE pfaffian_tests(native)
-      LOGICAL, INTENT(IN)                                :: native
+   SUBROUTINE pfaffian_tests()
 
       INTEGER                                            :: case_number, i, j, k, n, sign, status
       INTEGER(int_8)                                     :: fill, peak
@@ -632,8 +627,6 @@ CONTAINS
       REAL(dp), ALLOCATABLE                              :: a(:, :), blocks(:, :), lower(:, :), &
                                                             values(:)
 
-      pf_native = native
-      IF (.NOT. native .AND. .NOT. para_env%is_source()) RETURN
       DO n = 2, 24, 2
          ALLOCATE (a(n, n))
          DO case_number = 1, 4
@@ -684,8 +677,7 @@ CONTAINS
       CALL check_pfaffian(1.e-120_dp*a, expected_zero=.TRUE.)
       CALL check_pfaffian(1.e120_dp*a, expected_zero=.TRUE.)
       DEALLOCATE (a, blocks, lower)
-      ! Pf(A)=3 by exact recursive expansion. The fixed-front library cannot
-      ! factor this connected graph even though its smallest singular value is 0.39.
+      ! This connected graph has Pf(A)=3 by recursive expansion.
       ALLOCATE (a(8, 8))
       a = 0.0_dp
       a(1, 2) = -1.0_dp
@@ -716,8 +708,7 @@ CONTAINS
       CALL check_pfaffian(1.e-120_dp*a)
       CALL check_pfaffian(1.e120_dp*a)
       DEALLOCATE (a)
-      ! Pf(A)=60 exactly. Integer abs in Tacho's pivot search misses nonzero
-      ! Schur-complement candidates after the adapter normalizes the entries.
+      ! Pf(A)=60 exactly. Pivot selection must preserve fractional Schur-complement entries.
       ALLOCATE (a(8, 8))
       a = 0.0_dp
       a(1, 2:) = [5.0_dp, -4.0_dp, 4.0_dp, -3.0_dp, 1.0_dp, -4.0_dp, -4.0_dp]
@@ -763,34 +754,32 @@ CONTAINS
                              [1.0_dp, -1.0_dp, 2.0_dp, -2.0_dp, 3.0_dp, -3.0_dp, 0.5_dp, -0.5_dp, 1.e-6_dp], &
                              1.e-10_dp, sign, residual, fill, status)
       IF (status /= -1 .OR. sign /= 0) ERROR STOP 'Non-skew coupling between components accepted'
-      IF (native) THEN
-         ! The even nearest-neighbor chain has Pf(A)=1 by recursive expansion.
-         ! Its dense matrix alone would need 8 MiB, exceeding this 2 MiB budget.
-         n = 1024
-         ALLOCATE (rows(2*(n - 1)), cols(2*(n - 1)), values(2*(n - 1)))
-         DO i = 1, n - 1
-            k = 2*i - 1
-            rows(k:k + 1) = [i, i + 1]
-            cols(k:k + 1) = [i + 1, i]
-            values(k:k + 1) = [1.0_dp, -1.0_dp]
-         END DO
-         CALL evaluate_pfaffian(n, rows, cols, values, 1.e-10_dp, sign, residual, fill, status, &
-                                max_memory_bytes=2_int_8*1024**2, peak_memory_bytes=peak)
-         IF (status /= 0 .OR. sign /= 1 .OR. residual > 1.e-10_dp .OR. fill >= INT(n, int_8)**2) THEN
-            ERROR STOP 'Distributed sparse chain Pfaffian failed'
-         END IF
-         IF (peak <= 0 .OR. peak > 2_int_8*1024**2) ERROR STOP 'Sparse chain numerical budget failed'
-         IF (para_env%is_source()) WRITE (*, '(A,I0,ES14.5,2I12)') 'Native chain order/residual/fill/bytes ', &
-            n, residual, fill, peak
-         DEALLOCATE (rows, cols, values)
+      ! The even nearest-neighbor chain has Pf(A)=1 by recursive expansion.
+      ! Its dense matrix alone would need 8 MiB, exceeding this 2 MiB budget.
+      n = 1024
+      ALLOCATE (rows(2*(n - 1)), cols(2*(n - 1)), values(2*(n - 1)))
+      DO i = 1, n - 1
+         k = 2*i - 1
+         rows(k:k + 1) = [i, i + 1]
+         cols(k:k + 1) = [i + 1, i]
+         values(k:k + 1) = [1.0_dp, -1.0_dp]
+      END DO
+      CALL evaluate_pfaffian(n, rows, cols, values, 1.e-10_dp, sign, residual, fill, status, &
+                             max_memory_bytes=2_int_8*1024**2, peak_memory_bytes=peak)
+      IF (status /= 0 .OR. sign /= 1 .OR. residual > 1.e-10_dp .OR. fill >= INT(n, int_8)**2) THEN
+         ERROR STOP 'Distributed sparse chain Pfaffian failed'
       END IF
+      IF (peak <= 0 .OR. peak > 2_int_8*1024**2) ERROR STOP 'Sparse chain numerical budget failed'
+      IF (para_env%is_source()) WRITE (*, '(A,I0,ES14.5,2I12)') 'Native chain order/residual/fill/bytes ', &
+         n, residual, fill, peak
+      DEALLOCATE (rows, cols, values)
       IF (para_env%is_source()) THEN
-         WRITE (*, '(A,L2)') 'Sparse Pfaffian polynomial/permutation/scale/component tests passed, native=', native
+         WRITE (*, '(A)') 'Sparse Pfaffian polynomial/permutation/scale/component tests passed'
       END IF
    END SUBROUTINE pfaffian_tests
 
 ! **************************************************************************************************
-!> \brief Numerical buffer limits include both fronts and solve workspaces.
+!> \brief Numerical buffer limits include both factors and solve workspaces.
 !> \param a Nonsingular connected fixture
 ! **************************************************************************************************
    SUBROUTINE pfaffian_memory_test(a)
@@ -912,17 +901,16 @@ CONTAINS
       INTEGER(int_8), INTENT(OUT), OPTIONAL              :: peak_memory_bytes
 
       INTEGER                                            :: i
+      INTEGER(int_8)                                     :: limit, peak
       INTEGER, ALLOCATABLE                               :: owned(:)
 
-      IF (pf_native) THEN
-         ALLOCATE (owned, SOURCE=PACK([(i, i=1, SIZE(values))], &
-                                      [(MOD(i - 1, para_env%num_pe) == para_env%mepos, i=1, SIZE(values))]))
-         CALL sparse_pfaffian_sign(order, rows(owned), cols(owned), values(owned), tolerance, sign, residual, &
-                                   fill, status, max_memory_bytes, peak_memory_bytes, para_env)
-      ELSE
-         CALL sparse_pfaffian_sign(order, rows, cols, values, tolerance, sign, residual, fill, status, &
-                                   max_memory_bytes, peak_memory_bytes)
-      END IF
+      limit = 4096_int_8*1024_int_8**2
+      IF (PRESENT(max_memory_bytes)) limit = max_memory_bytes
+      ALLOCATE (owned, SOURCE=PACK([(i, i=1, SIZE(values))], &
+                                   [(MOD(i - 1, para_env%num_pe) == para_env%mepos, i=1, SIZE(values))]))
+      CALL localizer_dbcsr_pfaffian(order, rows(owned), cols(owned), values(owned), para_env, tolerance, &
+                                    sign, residual, fill, status, limit, peak)
+      IF (PRESENT(peak_memory_bytes)) peak_memory_bytes = peak
    END SUBROUTINE evaluate_pfaffian
 
 END PROGRAM spectral_localizer_sparse_unittest

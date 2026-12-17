@@ -3390,15 +3390,14 @@ CONTAINS
                           "DBCSR uses distributed native pivoted LDL and shifted-factorization gap brackets for CHERN, "// &
                           "and oriented skew LDL Pfaffians for 2D Z2, without an external sparse-solver library. "// &
                           "MUMPS computes inertia and gap brackets for CHERN in MPI builds with CP2K_USE_MUMPS. "// &
-                          "TACHO computes 2D Z2 Pfaffians on the source rank and requires CP2K_USE_TACHO. "// &
-                          "For sparse Z2 calculations, GAP_SOLVER independently selects the gap factorization.", &
-                          enum_c_vals=s2a("DENSE", "MUMPS", "TACHO", "DBCSR"), enum_i_vals=[0, 1, 2, 3], default_i_val=0)
+                          "For sparse Z2 calculations, GAP_SOLVER selects the gap factorization.", &
+                          enum_c_vals=s2a("DENSE", "MUMPS", "DBCSR"), enum_i_vals=[0, 1, 3], default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="GAP_SOLVER", type_of_var=enum_t, &
                           description="Metric checks and generalized gap brackets for 2D INVARIANT Z2 with "// &
-                          "SOLVER DBCSR or TACHO. DBCSR uses native distributed LDL. MUMPS requires an MPI "// &
-                          "build with CP2K_USE_MUMPS. The Pfaffian sign is always computed by SOLVER.", &
+                          "SOLVER DBCSR. DBCSR uses native distributed LDL. MUMPS requires an MPI "// &
+                          "build with CP2K_USE_MUMPS. DBCSR computes the Pfaffian sign in both cases.", &
                           enum_c_vals=s2a("DBCSR", "MUMPS"), enum_i_vals=[0, 1], default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
@@ -3515,9 +3514,8 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="PFAFFIAN_MEMORY", &
-                          description="Limit in MiB for numerical Pfaffian factor, frontal, update and solve buffers "// &
-                          "with SOLVER TACHO or DBCSR. The DBCSR limit applies per rank. "// &
-                          "Excludes COO input/routing, matrix metadata, symbolic ordering and separate inertia factors. "// &
+                          description="Per-rank limit in MiB for numerical Pfaffian factor, update and solve buffers "// &
+                          "with SOLVER DBCSR. Excludes COO input/routing, matrix metadata and separate inertia factors. "// &
                           "Exceeding this limit aborts without reporting an index.", default_i_val=4096)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)

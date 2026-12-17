@@ -45,8 +45,7 @@ MODULE qs_spectral_localizer
                                               int_8
    USE localizer_sparse_inertia,        ONLY: sparse_inertia_available,&
                                               sparse_inertia_type
-   USE localizer_sparse_pfaffian,       ONLY: sparse_pfaffian_available,&
-                                              sparse_z2_evaluate
+   USE localizer_sparse_pfaffian,       ONLY: sparse_z2_evaluate
    USE mathconstants,                   ONLY: twopi
    USE message_passing,                 ONLY: mp_para_env_type
    USE qs_environment_types,            ONLY: get_qs_env,&
@@ -220,13 +219,10 @@ CONTAINS
          END IF
          IF (aii .AND. solver == 1) THEN
             CALL cp_abort(__LOCATION__, &
-                          'MUMPS cannot compute Pfaffians. Use GAP_SOLVER MUMPS with SOLVER DBCSR or TACHO.')
-         END IF
-         IF (.NOT. aii .AND. solver == 2) THEN
-            CPABORT('SOLVER TACHO requires INVARIANT Z2.')
+                          'MUMPS cannot compute Pfaffians. Use GAP_SOLVER MUMPS with SOLVER DBCSR.')
          END IF
          IF (explicit_gap_solver .AND. (.NOT. aii .OR. solver == 0)) THEN
-            CPABORT('GAP_SOLVER requires 2D INVARIANT Z2 with SOLVER DBCSR or TACHO.')
+            CPABORT('GAP_SOLVER requires 2D INVARIANT Z2 with SOLVER DBCSR.')
          END IF
          CALL section_vals_val_get(section, 'PFAFFIAN_MEMORY', i_val=pfaffian_memory)
          IF (pfaffian_memory <= 0) CPABORT('PFAFFIAN_MEMORY must be positive.')
@@ -234,9 +230,6 @@ CONTAINS
          IF (use_mumps .AND. .NOT. sparse_inertia_available(use_native=.FALSE.)) THEN
             CALL cp_abort(__LOCATION__, &
                           'MUMPS requires an MPI build with CP2K_USE_MUMPS. Use DBCSR instead.')
-         END IF
-         IF (solver == 2 .AND. .NOT. sparse_pfaffian_available()) THEN
-            CPABORT('SOLVER TACHO requires CP2K_USE_TACHO and the skew-LDL extension.')
          END IF
          IF (.NOT. qs_env%scf_convergence_available .OR. .NOT. qs_env%scf_converged) THEN
             CPABORT('SPECTRAL_LOCALIZER requires a converged SCF calculation.')
@@ -381,9 +374,7 @@ CONTAINS
             ELSE
                WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR LDL inertia and generalized gap brackets.'
             END IF
-            IF (solver == 2) THEN
-               WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Tacho sparse Pfaffian on source rank.'
-            ELSE IF (aii) THEN
+            IF (aii) THEN
                WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Native DBCSR sparse Pfaffian.'
             END IF
          END IF
@@ -534,7 +525,7 @@ CONTAINS
                                                 matrix_tolerance, metric_ratio, gap, invariant, &
                                                 pfaffian_residual, pfaffian_fill, status, &
                                                 max_memory_bytes=INT(pfaffian_memory, int_8)*1024_int_8**2, &
-                                                peak_memory_bytes=pfaffian_peak, use_native=solver == 3)
+                                                peak_memory_bytes=pfaffian_peak)
                         CALL timestop(solver_handle)
                      END IF
                   END IF
