@@ -3347,8 +3347,9 @@ CONTAINS
       TYPE(section_type), POINTER                        :: section
 
       TYPE(keyword_type), POINTER                        :: keyword
+      TYPE(section_type), POINTER                        :: print_key
 
-      NULLIFY (keyword)
+      NULLIFY (keyword, print_key)
       CALL section_create(section, __LOCATION__, name="SPECTRAL_LOCALIZER", &
                        description="Spectral localizer for isolated or two- and three-dimensionally periodic GPW/GAPW systems. "// &
                           "Uses the full converged AO Hamiltonian, overlap, and analytic position or Berry integrals. "// &
@@ -3478,6 +3479,12 @@ CONTAINS
                           "Both retain the original AO basis and can increase fill-in.", default_l_val=.FALSE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="FLATTENING_FRACTION", &
+                          description="For SPECTRAL_FLATTENING, mix this fraction of the fully flattened operator "// &
+                          "with the original H-ENERGY*S. Values from zero to one preserve the occupied projector.", &
+                          default_r_val=1.0_dp)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="FLATTENING_SCALE", &
                           description="Positive energy assigned to the positive bands by SPECTRAL_FLATTENING; "// &
                           "negative bands receive its negative. ETA or KAPPA and output gaps retain their normal "// &
@@ -3517,6 +3524,23 @@ CONTAINS
                           "Exceeding this limit aborts without reporting an index.", default_i_val=4096)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
+      CALL cp_print_key_section_create(print_key, __LOCATION__, name="GEOMETRY_CUBES", &
+                                       description="For each finite 2D GPW probe print the physical marker density and the "// &
+                                       "symmetrized in-plane metric density of states below ENERGY. Requires QUANTUM_GEOMETRY "// &
+                                       "and a resolved projector. File indices follow ENERGY, POSITION and KAPPA, respectively.", &
+                                       print_level=debug_print_level + 1, filename="")
+      CALL keyword_create(keyword, __LOCATION__, name="STRIDE", &
+                          description="Sampling stride along each axis of the auxiliary grid.", &
+                          n_var=3, default_i_vals=[1, 1, 1], type_of_var=integer_t)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="LEADING_MODES", &
+                          description="If positive, also print the unweighted projector density of this many leading "// &
+                          "right singular modes. Do not split a degenerate multiplet.", default_i_val=0)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL section_add_subsection(section, print_key)
+      CALL section_release(print_key)
    END SUBROUTINE create_spectral_localizer_section
 
 ! **************************************************************************************************

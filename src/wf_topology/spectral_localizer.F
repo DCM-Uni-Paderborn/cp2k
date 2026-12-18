@@ -545,17 +545,27 @@ CONTAINS
 !> \param s Positive definite overlap of one physical block
 !> \param sigma Largest singular value of the normalized coupling
 !> \param weight Sum of squared singular values at one probe, not a local density
-!> \param status 0 resolved, 1 rank deficient, -1 invalid dimensions, -2 bad metric, -4 solver failure
+!> \param status 0 resolved, 1 rank deficient, -1 bad input, -2 bad metric, -4 solver, -5 projector, -6 modes
+!> \param fields Optional finite marker and symmetrized projector metric AO kernels
+!> \param kappa Finite probe scale for the metric
+!> \param eps_energy Minimum distance from a level for the projector reference
+!> \param modes Optional dimension of the leading right singular subspace
 ! **************************************************************************************************
-   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status)
+   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status, fields, kappa, eps_energy, modes)
       COMPLEX(dp), INTENT(IN)                            :: localizer(:, :), s(:, :)
       REAL(dp), INTENT(OUT)                              :: sigma, weight
       INTEGER, INTENT(OUT)                               :: status
+      REAL(dp), OPTIONAL, INTENT(OUT)                    :: fields(:, :, :)
+      REAL(dp), OPTIONAL, INTENT(IN)                     :: kappa, eps_energy
+      INTEGER, OPTIONAL, INTENT(IN)                      :: modes
+      INTEGER                                            :: keep
 
       COMPLEX(dp), PARAMETER                             :: one = (1.0_dp, 0.0_dp), &
                                                             zero = (0.0_dp, 0.0_dp)
 
       COMPLEX(dp)                                        :: dummy_u(1, 1), dummy_v(1, 1)
+      COMPLEX(dp), ALLOCATABLE                           :: rotation(:, :), tmp(:, :), &
+                                                            kernel(:, :)
       COMPLEX(dp), ALLOCATABLE                           :: columns(:, :), overlap(:, :), tau(:), &
                                                             work(:)
       INTEGER                                            :: i, info, n
@@ -571,6 +581,16 @@ CONTAINS
       n = SIZE(s, 1)
       IF (n < 1 .OR. SIZE(s, 2) /= n) RETURN
       IF (ANY(SHAPE(localizer) /= [2*n, 2*n])) RETURN
+      keep = 0
+      IF (PRESENT(modes)) keep = modes
+      IF (keep < 0 .OR. keep > n .OR. (keep > 0 .AND. .NOT. PRESENT(fields))) RETURN
+      IF (PRESENT(fields)) THEN
+         IF (ANY(SHAPE(fields) /= [n, n, MERGE(3, 2, keep > 0)])) RETURN
+         IF (.NOT. PRESENT(kappa) .OR. .NOT. PRESENT(eps_energy)) RETURN
+         IF (.NOT. ALL(ieee_is_finite([kappa, eps_energy]))) RETURN
+         IF (kappa <= 0.0_dp .OR. eps_energy <= 0.0_dp) RETURN
+         ALLOCATE (rotation(n, n), tmp(n, n), kernel(n, n))
+      END IF
       ALLOCATE (columns(2*n, 2*n), overlap(n, n), tau(n), work(64*n), rwork(5*n), values(n))
       overlap = s
       ! Vendor BLAS and LAPACK can raise floating-point flags for internal intermediates.
@@ -606,6 +626,10 @@ CONTAINS
          ! The overlap of the two frames has the singular values of Q+^(-1/2) C Q-^(-1/2).
          status = -4
          tol = 64.0_dp*REAL(n, dp)*EPSILON(1.0_dp)
+         IF (PRESENT(fields)) THEN
+            CALL metric_kernel()
+            IF (info /= 0 .OR. status == -5) RETURN
+         END IF
          DO i = 1, n + 1, n
             CALL zgeqrf(2*n, n, columns(1, i), 2*n, tau, work, SIZE(work), info)
             IF (info /= 0) RETURN
@@ -615,16 +639,89 @@ CONTAINS
                status = 1
                RETURN
             END IF
+            IF (PRESENT(fields) .AND. i == n + 1) THEN
+               ! The right QR frame differs from the physical polar frame by polar(R).
+               ! Compute this unitary without squaring the condition number.
+               kernel = zero
+               CALL zlacpy('U', n, n, columns(1, i), 2*n, kernel, n)
+               CALL zgesvd('A', 'A', n, n, kernel, n, values, rotation, n, tmp, n, work, SIZE(work), rwork, info)
+               IF (info /= 0) RETURN
+               kernel = MATMUL(rotation, tmp)
+               rotation = kernel
+            END IF
             CALL zungqr(2*n, n, n, columns(1, i), 2*n, tau, work, SIZE(work), info)
             IF (info /= 0) RETURN
          END DO
-         CALL zgemm('C', 'N', n, n, 2*n, one, columns, 2*n, columns(1, n + 1), 2*n, zero, overlap, n)
-         CALL zgesvd('N', 'N', n, n, overlap, n, values, dummy_u, 1, dummy_v, 1, work, SIZE(work), rwork, info)
+         IF (PRESENT(fields)) THEN
+            CALL zgemm('C', 'N', n, n, 2*n, one, columns, 2*n, columns(1, n + 1), 2*n, zero, tmp, n)
+            CALL zgemm('N', 'N', n, n, n, one, tmp, n, rotation, n, zero, columns, 2*n)
+            CALL zgemm('C', 'N', n, n, n, one, columns, 2*n, columns, 2*n, zero, kernel, n)
+            CALL restore_kernel(1)
+            IF (keep > 0) THEN
+               CALL zgesvd('N', 'A', n, n, columns, 2*n, values, dummy_u, 1, rotation, n, work, SIZE(work), rwork, info)
+               IF (info /= 0) RETURN
+               IF (.NOT. ALL(ieee_is_finite(values))) RETURN
+               status = -6
+               IF (values(keep) <= tol) RETURN
+               IF (keep < n) THEN
+                  IF (values(keep) - values(keep + 1) <= MAX(tol, SQRT(EPSILON(1.0_dp))*values(1))) RETURN
+               END IF
+               CALL zgemm('C', 'N', n, n, keep, one, rotation, n, rotation, n, zero, kernel, n)
+               CALL restore_kernel(3)
+               status = -4
+            ELSE
+               overlap = tmp
+            END IF
+         ELSE
+            CALL zgemm('C', 'N', n, n, 2*n, one, columns, 2*n, columns(1, n + 1), 2*n, zero, overlap, n)
+         END IF
+         IF (keep == 0) THEN
+            CALL zgesvd('N', 'N', n, n, overlap, n, values, dummy_u, 1, dummy_v, 1, work, SIZE(work), rwork, info)
+         END IF
          IF (info /= 0) RETURN
          IF (.NOT. ALL(ieee_is_finite(values))) RETURN
          IF (values(1) > 1.0_dp + tol) RETURN
          status = 0
       END SUBROUTINE principal_cosines
+
+! **************************************************************************************************
+!> \brief Symmetrized in-plane metric of the projector below the probe energy.
+! **************************************************************************************************
+      SUBROUTINE metric_kernel()
+         INTEGER                                            :: occupied
+
+         tmp = columns(:n, :n)
+         CALL zheev('V', 'U', n, tmp, n, values, work, SIZE(work), rwork, info)
+         IF (info /= 0) RETURN
+         IF (.NOT. ALL(ieee_is_finite(values)) .OR. &
+             MINVAL(ABS(values)) <= MAX(eps_energy, tol*MAXVAL(ABS(values)))) THEN
+            status = -5
+            RETURN
+         END IF
+         occupied = COUNT(values < 0.0_dp)
+         fields(:, :, 2) = 0.0_dp
+         IF (occupied == 0 .OR. occupied == n) RETURN
+         CALL zgemm('N', 'C', n, n, occupied, one, tmp, n, tmp, n, zero, rotation, n)
+         ! T = [P,X-iY]. (T^H T + T T^H)/4 cancels the mixed terms.
+         CALL zgemm('N', 'N', n, n, n, one, rotation, n, columns(1, n + 1), 2*n, zero, tmp, n)
+         CALL zgemm('N', 'N', n, n, n, -one, columns(1, n + 1), 2*n, rotation, n, one, tmp, n)
+         tmp = tmp/(2.0_dp*kappa)
+         CALL zgemm('C', 'N', n, n, n, one, tmp, n, tmp, n, zero, kernel, n)
+         CALL zgemm('N', 'C', n, n, n, one, tmp, n, tmp, n, one, kernel, n)
+         CALL restore_kernel(2)
+      END SUBROUTINE metric_kernel
+
+! **************************************************************************************************
+!> \brief Return the real AO kernel U^-1 B U^-H for collocation with real basis functions.
+!> \param idx Field number
+! **************************************************************************************************
+      SUBROUTINE restore_kernel(idx)
+         INTEGER, INTENT(IN)                                :: idx
+
+         CALL ztrsm('L', 'U', 'N', 'N', n, n, one, overlap, n, kernel, n)
+         CALL ztrsm('R', 'U', 'C', 'N', n, n, one, overlap, n, kernel, n)
+         fields(:, :, idx) = REAL(kernel, dp)
+      END SUBROUTINE restore_kernel
    END SUBROUTINE localizer_geometry
 
 ! **************************************************************************************************

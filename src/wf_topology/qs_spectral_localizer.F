@@ -21,10 +21,10 @@ MODULE qs_spectral_localizer
                                               use_perd_xz,&
                                               use_perd_yz
    USE cp_control_types,                ONLY: dft_control_type
-   USE cp_dbcsr_api,                    ONLY: dbcsr_create,&
-                                              dbcsr_get_info,&
-                                              dbcsr_p_type,&
-                                              dbcsr_set
+   USE cp_dbcsr_api,                    ONLY: &
+        dbcsr_add, dbcsr_copy, dbcsr_create, dbcsr_get_info, dbcsr_iterator_blocks_left, &
+        dbcsr_iterator_next_block, dbcsr_iterator_start, dbcsr_iterator_stop, dbcsr_iterator_type, &
+        dbcsr_p_type, dbcsr_release, dbcsr_set, dbcsr_type
    USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl
    USE cp_dbcsr_operations,             ONLY: dbcsr_deallocate_matrix_set
    USE cp_dbcsr_output,                 ONLY: cp_dbcsr_write_sparse_matrix
@@ -35,10 +35,12 @@ MODULE qs_spectral_localizer
                                               cp_print_key_finished_output,&
                                               cp_print_key_should_output,&
                                               cp_print_key_unit_nr
+   USE cp_realspace_grid_cube,          ONLY: cp_pw_to_cube
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE input_constants,                 ONLY: do_method_gapw,&
                                               do_method_gpw
-   USE input_section_types,             ONLY: section_vals_get_subs_vals,&
+   USE input_section_types,             ONLY: section_get_ivals,&
+                                              section_vals_get_subs_vals,&
                                               section_vals_type,&
                                               section_vals_val_get
    USE kinds,                           ONLY: dp,&
@@ -47,13 +49,27 @@ MODULE qs_spectral_localizer
    USE localizer_sparse_pfaffian,       ONLY: sparse_z2_evaluate
    USE mathconstants,                   ONLY: twopi
    USE message_passing,                 ONLY: mp_para_env_type
+   USE particle_list_types,             ONLY: particle_list_type
+   USE pw_env_types,                    ONLY: pw_env_get,&
+                                              pw_env_type
+   USE pw_pool_types,                   ONLY: pw_pool_type
+   USE pw_types,                        ONLY: pw_c1d_gs_type,&
+                                              pw_r3d_rs_type
+   USE qs_collocate_density,            ONLY: calculate_rho_elec
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_finite_ao,                    ONLY: finite_ao_positions,&
                                               finite_ao_soc
+   USE qs_kind_types,                   ONLY: get_qs_kind,&
+                                              qs_kind_type
+   USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_localizer_torus,              ONLY: localizer_torus_operators
    USE qs_moments,                      ONLY: build_berry_moment_matrix
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
+   USE qs_rho_types,                    ONLY: qs_rho_get,&
+                                              qs_rho_type
+   USE qs_subsys_types,                 ONLY: qs_subsys_get,&
+                                              qs_subsys_type
    USE reference_manager,               ONLY: cite_reference
    USE spectral_localizer,              ONLY: localizer_3d_matrix_evaluate,&
                                               localizer_geometry,&
@@ -89,18 +105,21 @@ CONTAINS
       CHARACTER(LEN=1), PARAMETER                        :: axes(3) = ['X', 'Y', 'Z']
       INTEGER, PARAMETER :: plane_periodicity(3) = [use_perd_xy, use_perd_xz, use_perd_yz]
 
+      CHARACTER(LEN=256)                                 :: cube_name
       COMPLEX(KIND=dp), ALLOCATABLE                      :: local_dense(:, :), metric_dense(:, :)
       INTEGER :: after, axis, directions(3), formulation, geometry_status, handle, ie, ik, &
-         invariant, ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, &
-         plane, poisson_periodic, solver, solver_handle, spin_channel, status, topology
+         invariant, ip, iw, max_ao, modes, n, nao, ndim, nposition, order, output_unit, &
+         pfaffian_memory, plane, poisson_periodic, solver, solver_handle, spin_channel, status, &
+         topology
       INTEGER(int_8)                                     :: pfaffian_fill, pfaffian_peak
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
-      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_scale, flatten, geometry, omit_headers, &
-         periodic_localizer, print_position, print_soc, time_reversal, torus, valid
+      LOGICAL :: active, aii, cubes, do_kpoints, do_soc, explicit_scale, flatten, geometry, &
+         omit_headers, periodic_localizer, print_position, print_soc, time_reversal, torus, valid
       REAL(dp) :: build_energy, electronic_gap(2), eps_electronic_gap, eps_flattening, &
-         flatten_residuals(4), flatten_scale, geometry_sigma, geometry_weight, local_point(3), &
-         pfaffian_residual, physical_ratio
+         flatten_residuals(4), flatten_scale, fraction, geometry_sigma, geometry_weight, &
+         local_point(3), pfaffian_residual, physical_ratio
+      REAL(dp), ALLOCATABLE                              :: fields(:, :, :)
       REAL(KIND=dp)                                      :: eps_gap, eps_metric, gap, gap_upper, &
                                                             matrix_tolerance, metric_ratio
       REAL(KIND=dp), ALLOCATABLE                         :: sparse_a(:), sparse_b(:), &
@@ -117,7 +136,7 @@ CONTAINS
       TYPE(localizer_matrix_type), POINTER               :: flat_hamiltonian
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(neighbor_list_set_p_type), POINTER            :: sab_orb(:)
-      TYPE(section_vals_type), POINTER                   :: input, section
+      TYPE(section_vals_type), POINTER                   :: cube_section, input, section
       TYPE(sparse_inertia_type)                          :: statistics
 
       CALL timeset(routineN, handle)
@@ -211,6 +230,22 @@ CONTAINS
       IF (active) THEN
          CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
          CALL section_vals_val_get(section, 'QUANTUM_GEOMETRY', l_val=geometry)
+         cube_section => section_vals_get_subs_vals(section, 'GEOMETRY_CUBES')
+         cubes = BTEST(cp_print_key_should_output(logger%iter_info, cube_section, ''), cp_p_file)
+         modes = 0
+         IF (cubes) THEN
+            CALL section_vals_val_get(cube_section, 'LEADING_MODES', i_val=modes)
+            IF (.NOT. geometry .OR. periodic_localizer .OR. dft_control%qs_control%method_id /= do_method_gpw) THEN
+               CPABORT('GEOMETRY_CUBES requires finite GPW and QUANTUM_GEOMETRY.')
+            END IF
+            CALL section_vals_val_get(cube_section, 'FILENAME', c_val=cube_name)
+            IF (cube_name(1:1) == '=') THEN
+               CPABORT('GEOMETRY_CUBES needs a filename prefix.')
+            END IF
+            IF (ANY(section_get_ivals(cube_section, 'STRIDE') < 1)) THEN
+               CPABORT('Invalid cube stride.')
+            END IF
+         END IF
          IF (geometry .AND. (ndim /= 2 .OR. solver /= 0)) THEN
             CPABORT('QUANTUM_GEOMETRY requires DIMENSION 2 and SOLVER DENSE.')
          END IF
@@ -322,6 +357,13 @@ CONTAINS
          CPABORT('Invalid localizer EPS_GAP, EPS_METRIC or MATRIX_TOLERANCE.')
       END IF
       CALL section_vals_val_get(section, 'SPECTRAL_FLATTENING', l_val=flatten)
+      CALL section_vals_val_get(section, 'FLATTENING_FRACTION', r_val=fraction, explicit=explicit_scale)
+      IF (explicit_scale .AND. .NOT. flatten) THEN
+         CPABORT('FLATTENING_FRACTION requires SPECTRAL_FLATTENING.')
+      END IF
+      IF (.NOT. ieee_is_finite(fraction) .OR. fraction < 0.0_dp .OR. fraction > 1.0_dp) THEN
+         CPABORT('FLATTENING_FRACTION must lie in [0,1].')
+      END IF
       CALL section_vals_val_get(section, 'FLATTENING_SCALE', r_val=flatten_scale)
       CALL section_vals_val_get(section, 'EPS_FLATTENING', r_val=eps_flattening)
       CALL section_vals_val_get(section, 'EPS_ELECTRONIC_GAP', r_val=eps_electronic_gap)
@@ -337,6 +379,8 @@ CONTAINS
       CALL section_vals_val_get(section, 'POSITION', n_rep_val=nposition)
       n = nao
       IF (do_soc) n = 2*nao
+      IF (modes < 0 .OR. modes > n) CPABORT('Invalid LEADING_MODES.')
+      IF (cubes .AND. para_env%is_source()) ALLOCATE (fields(n, n, MERGE(3, 2, modes > 0)))
       IF (torus) THEN
          NULLIFY (matrix_ks, matrix_s)
          CALL localizer_torus_operators(qs_env, grid, directions(:ndim), do_soc, matrix_ks, matrix_s, &
@@ -388,7 +432,8 @@ CONTAINS
          END IF
          IF (output_unit > 0) THEN
             WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Flattening scale [hartree]: ', flatten_scale
-            WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Gaps and indices refer to the flattened Hamiltonian.'
+            WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Flattening fraction: ', fraction
+            WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Gaps and indices refer to the interpolated Hamiltonian.'
             IF (periodic_localizer) THEN
                WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Flattening in complete primitive Bloch blocks.'
                WRITE (output_unit, '(T2,A)') &
@@ -432,6 +477,12 @@ CONTAINS
             CASE DEFAULT
                CPABORT('SPECTRAL_FLATTENING: input or gap factorization failed.')
             END SELECT
+            IF (fraction < 1.0_dp) THEN
+               ! The flattened operator is already shifted. Only the dispersive part needs -E S.
+               CALL dbcsr_add(flat_hamiltonian%real_part, physical_h(1)%real_part, fraction, 1.0_dp - fraction)
+               CALL dbcsr_add(flat_hamiltonian%imaginary_part, physical_h(1)%imaginary_part, fraction, 1.0_dp - fraction)
+               CALL dbcsr_add(flat_hamiltonian%real_part, physical_metric%real_part, 1.0_dp, -(1.0_dp - fraction)*energies(ie))
+            END IF
             build_energy = 0.0_dp
          END IF
          DO ip = 1, nposition
@@ -476,8 +527,10 @@ CONTAINS
                      END IF
                      IF (geometry .AND. (status == 0 .OR. status == 1)) THEN
                         CALL localizer_geometry(local_dense, metric_dense(:n, :n), geometry_sigma, &
-                                                geometry_weight, geometry_status)
+                                                geometry_weight, geometry_status, fields, kappas(ik), eps_electronic_gap, modes)
                         IF (geometry_status < 0) status = -7
+                        IF (geometry_status == -5) status = -8
+                        IF (geometry_status == -6) status = -9
                      END IF
                      IF (status < 0 .AND. output_unit > 0 .AND. ndim == 2) THEN
                         WRITE (output_unit, '(T2,A,I0,2ES14.5)') &
@@ -535,6 +588,10 @@ CONTAINS
                                    'SPECTRAL_LOCALIZER: invalid AO metric; check basis/EPS_METRIC.')
                   CASE (-3)
                      CPABORT('SPECTRAL_LOCALIZER: broken physical TR/AII structure.')
+                  CASE (-9)
+                     CPABORT('LEADING_MODES splits a multiplet or selects null modes.')
+                  CASE (-8)
+                     CPABORT('GEOMETRY_CUBES: unresolved spectral projector.')
                   CASE (-7)
                      CALL cp_abort(__LOCATION__, &
                                    'QUANTUM_GEOMETRY: block normalization or singular value calculation failed.')
@@ -549,6 +606,9 @@ CONTAINS
                   IF (geometry_status == 0) THEN
                      CALL para_env%bcast(geometry_sigma, para_env%source)
                      CALL para_env%bcast(geometry_weight, para_env%source)
+                     IF (cubes) THEN
+                        CALL geometry_cubes(qs_env, cube_section, fields, nao, do_soc, ie, ip, ik, output_unit)
+                     END IF
                   END IF
                END IF
                CALL para_env%bcast(invariant, para_env%source)
@@ -616,6 +676,98 @@ CONTAINS
       END IF
       CALL timestop(handle)
    END SUBROUTINE qs_scf_post_localizer
+
+! **************************************************************************************************
+!> \brief Collocate spin-traced AO kernels on the GPW grid, without touching the SCF density.
+!> \param qs_env Quickstep environment
+!> \param section Cube print key
+!> \param fields Real parts of both physical kernels, allocated only on the source
+!> \param nao Scalar basis dimension
+!> \param soc Whether to sum two diagonal spin blocks
+!> \param ie Energy index
+!> \param ip Position index
+!> \param ik Scale index
+!> \param output_unit Localizer output
+! **************************************************************************************************
+   SUBROUTINE geometry_cubes(qs_env, section, fields, nao, soc, ie, ip, ik, output_unit)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(section_vals_type), POINTER                   :: section
+      REAL(dp), ALLOCATABLE, INTENT(IN)                  :: fields(:, :, :)
+      INTEGER, INTENT(IN)                                :: nao
+      LOGICAL, INTENT(IN)                                :: soc
+      INTEGER, INTENT(IN)                                :: ie, ip, ik, output_unit
+
+      CHARACTER(LEN=12), PARAMETER :: &
+         labels(3) = [CHARACTER(LEN=12)::'QG-MARKER', 'QG-METRIC', 'QG-MODES']
+      CHARACTER(LEN=64), PARAMETER :: titles(3) = [CHARACTER(LEN=64):: &
+         'SPECTRAL LOCALIZER MARKER [bohr^-3]', 'SYMMETRIZED QUANTUM METRIC [bohr^-1]', &
+         'LEADING MODE PROJECTOR [bohr^-3]']
+
+      CHARACTER(LEN=64)                                  :: name
+      INTEGER                                            :: col, f, i, row, unit_nr
+      LOGICAL                                            :: transposed
+      REAL(dp)                                           :: charge
+      REAL(dp), ALLOCATABLE                              :: ao(:, :), zeff(:)
+      REAL(dp), POINTER                                  :: block(:, :)
+      TYPE(cp_logger_type), POINTER                      :: logger
+      TYPE(dbcsr_iterator_type)                          :: it
+      TYPE(dbcsr_p_type), POINTER                        :: rho_ao(:)
+      TYPE(dbcsr_type), POINTER                          :: matrix
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(particle_list_type), POINTER                  :: particles
+      TYPE(pw_c1d_gs_type)                               :: fourier
+      TYPE(pw_env_type), POINTER                         :: pw_env
+      TYPE(pw_pool_type), POINTER                        :: pool
+      TYPE(pw_r3d_rs_type)                               :: grid
+      TYPE(qs_kind_type), POINTER                        :: kinds(:)
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_rho_type), POINTER                         :: rho
+      TYPE(qs_subsys_type), POINTER                      :: subsys
+
+      logger => cp_get_default_logger()
+      CALL get_qs_env(qs_env, rho=rho, ks_env=ks_env, pw_env=pw_env, subsys=subsys, qs_kind_set=kinds, para_env=para_env)
+      CALL qs_rho_get(rho, rho_ao=rho_ao)
+      CALL qs_subsys_get(subsys, particles=particles)
+      ALLOCATE (matrix, ao(nao, nao), zeff(particles%n_els))
+      DO i = 1, particles%n_els
+         CALL get_qs_kind(kinds(particles%els(i)%atomic_kind%kind_number), zeff=zeff(i))
+      END DO
+      CALL pw_env_get(pw_env, auxbas_pw_pool=pool)
+      CALL pool%create_pw(grid)
+      CALL pool%create_pw(fourier)
+      CALL dbcsr_copy(matrix, rho_ao(1)%matrix)
+      CALL section_vals_val_get(section, 'LEADING_MODES', i_val=i)
+      DO f = 1, MERGE(3, 2, i > 0)
+         IF (para_env%is_source()) THEN
+            ao = fields(:nao, :nao, f)
+            IF (soc) ao = ao + fields(nao + 1:, nao + 1:, f)
+         END IF
+         CALL para_env%bcast(ao, para_env%source)
+         CALL dbcsr_iterator_start(it, matrix)
+         DO WHILE (dbcsr_iterator_blocks_left(it))
+            CALL dbcsr_iterator_next_block(it, block=block, row_offset=row, col_offset=col, transposed=transposed)
+            IF (transposed) THEN
+               block = ao(col:col + SIZE(block, 1) - 1, row:row + SIZE(block, 2) - 1)
+            ELSE
+               block = ao(row:row + SIZE(block, 1) - 1, col:col + SIZE(block, 2) - 1)
+            END IF
+         END DO
+         CALL dbcsr_iterator_stop(it)
+         CALL calculate_rho_elec(matrix_p=matrix, rho=grid, rho_gspace=fourier, total_rho=charge, ks_env=ks_env)
+         WRITE (name, '(A,3("-",I0))') TRIM(labels(f)), ie, ip, ik
+         IF (output_unit > 0) THEN
+            WRITE (output_unit, '(T2,3A,ES23.14)') 'SPECTRAL_LOCALIZER| ', TRIM(labels(f)), ' grid integral: ', -charge
+         END IF
+         unit_nr = cp_print_key_unit_nr(logger, section, "", extension=".cube", middle_name=TRIM(name), &
+                                        file_position="REWIND", log_filename=.FALSE.)
+     CALL cp_pw_to_cube(grid, unit_nr, TRIM(titles(f)), particles=particles, zeff=zeff, stride=section_get_ivals(section, "STRIDE"))
+         CALL cp_print_key_finished_output(unit_nr, logger, section, "")
+      END DO
+      CALL dbcsr_release(matrix)
+      DEALLOCATE (matrix)
+      CALL pool%give_back_pw(grid)
+      CALL pool%give_back_pw(fourier)
+   END SUBROUTINE geometry_cubes
 
 ! **************************************************************************************************
 !> \brief Analytic torus coordinates in the reciprocal frame of a Gamma supercell.

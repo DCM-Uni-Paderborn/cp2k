@@ -26,7 +26,7 @@ CONTAINS
       COMPLEX(dp), ALLOCATABLE :: h(:, :), s(:, :), r(:, :, :), hs(:, :), ss(:, :), &
                                   rs(:, :, :), cosine(:, :, :), sine(:, :, :)
       INTEGER                                            :: i, j, n, index, status
-      REAL(dp)                                           :: gap, ratio, reference, two_pi, sigma, &
+      REAL(dp)                                           :: fields(2, 2, 2), gap, ratio, reference, two_pi, sigma, &
                                                             weight
 
       ! H = diag(1,-1), D(1,2) = 2i, in a basis scaled by diag(2,1).
@@ -40,10 +40,40 @@ CONTAINS
       block(3:4, 3:4) = -block(:2, :2)
       block(1, 4) = (0.0_dp, 4.0_dp)
       block(4, 1) = CONJG(block(1, 4))
-      CALL localizer_geometry(block, s0, sigma, weight, status)
+      CALL localizer_geometry(block, s0, sigma, weight, status, fields, 1.0_dp, 1.e-10_dp)
       IF (status /= 0 .OR. ABS(sigma - 0.8_dp) > 1.e-12_dp .OR. ABS(weight - 0.64_dp) > 1.e-12_dp) THEN
          ERROR STOP 'Noncommuting projected positions or AO metric mishandled'
       END IF
+      IF (MAXVAL(ABS(fields(:, :, 1) - RESHAPE([0.0_dp, 0.0_dp, 0.0_dp, 0.64_dp], [2, 2]))) > 1.e-12_dp) THEN
+         ERROR STOP 'Incorrect marker AO kernel'
+      END IF
+      IF (MAXVAL(ABS(fields(:, :, 2) - RESHAPE([0.25_dp, 0.0_dp, 0.0_dp, 1.0_dp], [2, 2]))) > 1.e-12_dp) THEN
+         ERROR STOP 'Incorrect symmetrized metric AO kernel'
+      END IF
+      BLOCK
+         REAL(dp) :: selected(2, 2, 3)
+         CALL localizer_geometry(block, s0, sigma, weight, status, selected, 1.0_dp, 1.e-10_dp, 1)
+         IF (status /= 0 .OR. ABS(selected(2, 2, 3) - 1.0_dp) > 1.e-12_dp) ERROR STOP 'Wrong leading right singular mode'
+         CALL localizer_geometry(block, s0, sigma, weight, status, selected, 1.0_dp, 1.e-10_dp, 2)
+         IF (status /= -6) ERROR STOP 'Selected a null mode'
+         block(2, 3) = (0.0_dp, 4.0_dp)
+         block(3, 2) = CONJG(block(2, 3))
+         CALL localizer_geometry(block, s0, sigma, weight, status, selected, 1.0_dp, 1.e-10_dp, 1)
+         IF (status /= -6) ERROR STOP 'Split a degenerate singular subspace'
+         block(2, 3) = 0.0_dp
+         block(3, 2) = 0.0_dp
+      END BLOCK
+      ! D(1,1) = D(1,2) = 2i gives Q_-^(-1/2) = [[2,-1],[-1,2]]/3.
+      ! The trace alone cannot detect an omitted rotation from the QR to the polar frame.
+      block(1, 3) = (0.0_dp, 8.0_dp)
+      block(3, 1) = CONJG(block(1, 3))
+      CALL localizer_geometry(block, s0, sigma, weight, status, fields, 1.0_dp, 1.e-10_dp)
+      IF (status /= 0) ERROR STOP 'Failed to recover the polar frame'
+      IF (MAXVAL(ABS(fields(:, :, 1) - RESHAPE([4.0_dp, -16.0_dp, -16.0_dp, 64.0_dp], [2, 2])/81.0_dp)) > 1.e-12_dp) THEN
+         ERROR STOP 'Marker density in the wrong frame'
+      END IF
+      block(1, 3) = 0.0_dp
+      block(3, 1) = 0.0_dp
       block(1, 4) = (0.0_dp, 2.0_dp)
       block(4, 1) = CONJG(block(1, 4))
       CALL localizer_geometry(block, s0, sigma, weight, status)
