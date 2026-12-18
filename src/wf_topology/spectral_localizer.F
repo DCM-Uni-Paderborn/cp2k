@@ -12,7 +12,8 @@
 MODULE spectral_localizer
    USE ieee_arithmetic, ONLY: ieee_is_finite
 #if defined(__HAS_IEEE_EXCEPTIONS)
-   USE ieee_exceptions, ONLY: IEEE_ALL, ieee_get_halting_mode, ieee_set_halting_mode
+   USE ieee_exceptions, ONLY: IEEE_ALL, ieee_get_halting_mode, ieee_set_halting_mode, &
+                              ieee_status_type, ieee_get_status, ieee_set_status
 #endif
    USE kinds, ONLY: dp
 
@@ -20,7 +21,7 @@ MODULE spectral_localizer
    PRIVATE
    PUBLIC :: localizer_evaluate, localizer_matrix_evaluate, localizer_inertia, &
              localizer_pfaffian_sign
-   PUBLIC :: localizer_periodic_evaluate, localizer_aii_skew
+   PUBLIC :: localizer_periodic_evaluate, localizer_aii_skew, localizer_geometry
    PUBLIC :: localizer_3d_evaluate, localizer_3d_matrix_evaluate
 
    INTERFACE localizer_inertia
@@ -537,6 +538,94 @@ CONTAINS
       END IF
       status = 0
    END SUBROUTINE localizer_matrix_evaluate
+
+! **************************************************************************************************
+!> \brief Principal angles between the two block columns of a 2D localizer.
+!> \param localizer Assembled covariant localizer, already checked for Hermiticity
+!> \param s Positive definite overlap of one physical block
+!> \param sigma Largest singular value of the normalized coupling
+!> \param weight Sum of squared singular values at one probe, not a local density
+!> \param status 0 resolved, 1 rank deficient, -1 invalid dimensions, -2 bad metric, -4 solver failure
+! **************************************************************************************************
+   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status)
+      COMPLEX(dp), INTENT(IN)                            :: localizer(:, :), s(:, :)
+      REAL(dp), INTENT(OUT)                              :: sigma, weight
+      INTEGER, INTENT(OUT)                               :: status
+
+      COMPLEX(dp), PARAMETER                             :: one = (1.0_dp, 0.0_dp), &
+                                                            zero = (0.0_dp, 0.0_dp)
+
+      COMPLEX(dp)                                        :: dummy_u(1, 1), dummy_v(1, 1)
+      COMPLEX(dp), ALLOCATABLE                           :: columns(:, :), overlap(:, :), tau(:), &
+                                                            work(:)
+      INTEGER                                            :: i, info, n
+#if defined(__HAS_IEEE_EXCEPTIONS)
+      TYPE(ieee_status_type)                             :: saved
+#endif
+      REAL(dp)                                           :: rcond, tol
+      REAL(dp), ALLOCATABLE                              :: rwork(:), values(:)
+
+      sigma = 0.0_dp
+      weight = 0.0_dp
+      status = -1
+      n = SIZE(s, 1)
+      IF (n < 1 .OR. SIZE(s, 2) /= n) RETURN
+      IF (ANY(SHAPE(localizer) /= [2*n, 2*n])) RETURN
+      ALLOCATE (columns(2*n, 2*n), overlap(n, n), tau(n), work(64*n), rwork(5*n), values(n))
+      overlap = s
+      ! Vendor BLAS and LAPACK can raise floating-point flags for internal intermediates.
+#if defined(__HAS_IEEE_EXCEPTIONS)
+      CALL ieee_get_status(saved)
+      CALL ieee_set_halting_mode(IEEE_ALL, .FALSE.)
+#endif
+      CALL principal_cosines()
+#if defined(__HAS_IEEE_EXCEPTIONS)
+      CALL ieee_set_status(saved)
+#endif
+      IF (status /= 0) RETURN
+      sigma = values(1)
+      weight = DOT_PRODUCT(values, values)
+
+   CONTAINS
+
+! **************************************************************************************************
+!> \brief Orthonormalize the physical coordinates and compare the two full-rank column spaces.
+! **************************************************************************************************
+      SUBROUTINE principal_cosines()
+         status = -2
+         CALL zpotrf('U', n, overlap, n, info)
+         IF (info /= 0) RETURN
+         ! S = U^H U. Whiten both physical blocks before measuring Euclidean angles.
+         columns = localizer
+         DO i = 1, n + 1, n
+            CALL ztrsm('L', 'U', 'C', 'N', n, 2*n, one, overlap, n, columns(i, 1), 2*n)
+            CALL ztrsm('R', 'U', 'N', 'N', 2*n, n, one, overlap, n, columns(1, i), 2*n)
+         END DO
+
+         ! Separate QR factors retain the two distinct Gram matrices Q +/- i*kappa^2[X,Y].
+         ! The overlap of the two frames has the singular values of Q+^(-1/2) C Q-^(-1/2).
+         status = -4
+         tol = 64.0_dp*REAL(n, dp)*EPSILON(1.0_dp)
+         DO i = 1, n + 1, n
+            CALL zgeqrf(2*n, n, columns(1, i), 2*n, tau, work, SIZE(work), info)
+            IF (info /= 0) RETURN
+            CALL ztrcon('1', 'U', 'N', n, columns(1, i), 2*n, rcond, work, rwork, info)
+            IF (info /= 0 .OR. .NOT. ieee_is_finite(rcond)) RETURN
+            IF (rcond <= tol) THEN
+               status = 1
+               RETURN
+            END IF
+            CALL zungqr(2*n, n, n, columns(1, i), 2*n, tau, work, SIZE(work), info)
+            IF (info /= 0) RETURN
+         END DO
+         CALL zgemm('C', 'N', n, n, 2*n, one, columns, 2*n, columns(1, n + 1), 2*n, zero, overlap, n)
+         CALL zgesvd('N', 'N', n, n, overlap, n, values, dummy_u, 1, dummy_v, 1, work, SIZE(work), rwork, info)
+         IF (info /= 0) RETURN
+         IF (.NOT. ALL(ieee_is_finite(values))) RETURN
+         IF (values(1) > 1.0_dp + tol) RETURN
+         status = 0
+      END SUBROUTINE principal_cosines
+   END SUBROUTINE localizer_geometry
 
 ! **************************************************************************************************
 !> \brief Count inertia by pivoted Hermitian LDL^dagger, without orthogonalizing the AO basis.

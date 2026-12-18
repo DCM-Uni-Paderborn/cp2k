@@ -19,14 +19,39 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE check_localizer_2d()
       USE kinds, ONLY: dp
-      USE spectral_localizer, ONLY: localizer_evaluate, localizer_periodic_evaluate
+      USE spectral_localizer, ONLY: localizer_evaluate, localizer_geometry, localizer_periodic_evaluate
       IMPLICIT NONE
-      COMPLEX(dp)                                        :: h0(2, 2), s0(2, 2), r0(2, 2, 2), &
+      COMPLEX(dp)                                        :: block(4, 4), h0(2, 2), s0(2, 2), r0(2, 2, 2), &
                                                             zero(2, 2, 2)
       COMPLEX(dp), ALLOCATABLE :: h(:, :), s(:, :), r(:, :, :), hs(:, :), ss(:, :), &
                                   rs(:, :, :), cosine(:, :, :), sine(:, :, :)
       INTEGER                                            :: i, j, n, index, status
-      REAL(dp)                                           :: gap, ratio, reference, two_pi
+      REAL(dp)                                           :: gap, ratio, reference, two_pi, sigma, &
+                                                            weight
+
+      ! H = diag(1,-1), D(1,2) = 2i, in a basis scaled by diag(2,1).
+      ! The two Gram matrices differ. A common normalization would give 4/3 instead of 4/5.
+      s0 = 0.0_dp
+      s0(1, 1) = 4.0_dp
+      s0(2, 2) = 1.0_dp
+      block = 0.0_dp
+      block(1, 1) = 4.0_dp
+      block(2, 2) = -1.0_dp
+      block(3:4, 3:4) = -block(:2, :2)
+      block(1, 4) = (0.0_dp, 4.0_dp)
+      block(4, 1) = CONJG(block(1, 4))
+      CALL localizer_geometry(block, s0, sigma, weight, status)
+      IF (status /= 0 .OR. ABS(sigma - 0.8_dp) > 1.e-12_dp .OR. ABS(weight - 0.64_dp) > 1.e-12_dp) THEN
+         ERROR STOP 'Noncommuting projected positions or AO metric mishandled'
+      END IF
+      block(1, 4) = (0.0_dp, 2.0_dp)
+      block(4, 1) = CONJG(block(1, 4))
+      CALL localizer_geometry(block, s0, sigma, weight, status)
+      IF (status /= 0 .OR. ABS(sigma - 1.0_dp) > 1.e-12_dp) ERROR STOP 'Missed localizer zero mode'
+      block(2, 2) = 0.0_dp
+      block(4, 4) = 0.0_dp
+      CALL localizer_geometry(block, s0, sigma, weight, status)
+      IF (status /= 1) ERROR STOP 'Rank-deficient geometry assigned a value'
 
       ! Spin-degenerate atomic pencil: generalized gap sqrt((2-E)**2+kappa**2*|r-point|**2).
       s0 = 0.0_dp

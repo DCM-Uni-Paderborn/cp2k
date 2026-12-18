@@ -56,6 +56,7 @@ MODULE qs_spectral_localizer
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE reference_manager,               ONLY: cite_reference
    USE spectral_localizer,              ONLY: localizer_3d_matrix_evaluate,&
+                                              localizer_geometry,&
                                               localizer_matrix_evaluate
    USE spectral_localizer_bloch,        ONLY: localizer_flatten_bloch
    USE spectral_localizer_dbcsr,        ONLY: localizer_ao_operators,&
@@ -89,16 +90,17 @@ CONTAINS
       INTEGER, PARAMETER :: plane_periodicity(3) = [use_perd_xy, use_perd_xz, use_perd_yz]
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: local_dense(:, :), metric_dense(:, :)
-      INTEGER :: after, axis, directions(3), formulation, handle, ie, ik, invariant, ip, iw, &
-         max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, plane, &
-         poisson_periodic, solver, solver_handle, spin_channel, status, topology
+      INTEGER :: after, axis, directions(3), formulation, geometry_status, handle, ie, ik, &
+         invariant, ip, iw, max_ao, n, nao, ndim, nposition, order, output_unit, pfaffian_memory, &
+         plane, poisson_periodic, solver, solver_handle, spin_channel, status, topology
       INTEGER(int_8)                                     :: pfaffian_fill, pfaffian_peak
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
-      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_scale, flatten, omit_headers, &
+      LOGICAL :: active, aii, do_kpoints, do_soc, explicit_scale, flatten, geometry, omit_headers, &
          periodic_localizer, print_position, print_soc, time_reversal, torus, valid
       REAL(dp) :: build_energy, electronic_gap(2), eps_electronic_gap, eps_flattening, &
-         flatten_residuals(4), flatten_scale, local_point(3), pfaffian_residual, physical_ratio
+         flatten_residuals(4), flatten_scale, geometry_sigma, geometry_weight, local_point(3), &
+         pfaffian_residual, physical_ratio
       REAL(KIND=dp)                                      :: eps_gap, eps_metric, gap, gap_upper, &
                                                             matrix_tolerance, metric_ratio
       REAL(KIND=dp), ALLOCATABLE                         :: sparse_a(:), sparse_b(:), &
@@ -208,6 +210,10 @@ CONTAINS
       END SELECT
       IF (active) THEN
          CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
+         CALL section_vals_val_get(section, 'QUANTUM_GEOMETRY', l_val=geometry)
+         IF (geometry .AND. (ndim /= 2 .OR. solver /= 0)) THEN
+            CPABORT('QUANTUM_GEOMETRY requires DIMENSION 2 and SOLVER DENSE.')
+         END IF
          CALL section_vals_val_get(section, 'INVARIANT', i_val=topology)
          aii = topology == 1
          IF (ndim == 3 .AND. .NOT. aii) CPABORT('DIMENSION 3 requires INVARIANT Z2.')
@@ -468,6 +474,11 @@ CONTAINS
                         CALL localizer_matrix_evaluate(local_dense, metric_dense(:n, :n), aii, &
                                                        matrix_tolerance, eps_metric, eps_gap, invariant, gap, metric_ratio, status)
                      END IF
+                     IF (geometry .AND. (status == 0 .OR. status == 1)) THEN
+                        CALL localizer_geometry(local_dense, metric_dense(:n, :n), geometry_sigma, &
+                                                geometry_weight, geometry_status)
+                        IF (geometry_status < 0) status = -7
+                     END IF
                      IF (status < 0 .AND. output_unit > 0 .AND. ndim == 2) THEN
                         WRITE (output_unit, '(T2,A,I0,2ES14.5)') &
                            'SPECTRAL_LOCALIZER| Failure status and L/B Hermiticity residuals: ', status, &
@@ -524,11 +535,21 @@ CONTAINS
                                    'SPECTRAL_LOCALIZER: invalid AO metric; check basis/EPS_METRIC.')
                   CASE (-3)
                      CPABORT('SPECTRAL_LOCALIZER: broken physical TR/AII structure.')
+                  CASE (-7)
+                     CALL cp_abort(__LOCATION__, &
+                                   'QUANTUM_GEOMETRY: block normalization or singular value calculation failed.')
                   CASE (-6)
                      CPABORT('Pfaffian memory exhausted: check PFAFFIAN_MEMORY.')
                   CASE DEFAULT
                      CPABORT('Localizer data invalid or factorization failed.')
                   END SELECT
+               END IF
+               IF (geometry) THEN
+                  CALL para_env%bcast(geometry_status, para_env%source)
+                  IF (geometry_status == 0) THEN
+                     CALL para_env%bcast(geometry_sigma, para_env%source)
+                     CALL para_env%bcast(geometry_weight, para_env%source)
+                  END IF
                END IF
                CALL para_env%bcast(invariant, para_env%source)
                CALL para_env%bcast(gap, para_env%source)
@@ -542,6 +563,14 @@ CONTAINS
                      WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Kappa [hartree/bohr]: ', kappas(ik)
                   END IF
                   IF (solver == 0) THEN
+                     IF (geometry) THEN
+                        IF (geometry_status == 0) THEN
+                           WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Geometry sigma_max: ', geometry_sigma
+                           WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Geometry trace K^H K: ', geometry_weight
+                        ELSE
+                           WRITE (output_unit, '(T2,A)') 'SPECTRAL_LOCALIZER| Geometry undefined: rank-deficient block column.'
+                        END IF
+                     END IF
                      WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Metric ratio: ', metric_ratio
                   ELSE
                      WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Metric ratio lower bound: ', metric_ratio

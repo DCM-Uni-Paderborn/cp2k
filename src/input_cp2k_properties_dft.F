@@ -3361,6 +3361,13 @@ CONTAINS
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="QUANTUM_GEOMETRY", &
+                          description="Report the largest principal cosine and the sum of squared principal cosines "// &
+                          "between the two block columns of each metric-orthonormalized localizer. "// &
+                          "These dimensionless probe values are not spatial densities. Requires DIMENSION 2 and SOLVER DENSE.", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="FORMULATION", type_of_var=enum_t, &
                           description="FINITE uses Cartesian first moments for PERIODIC NONE. PERIODIC uses "// &
                           "analytic cos(G.r)/sin(G.r) integrals on a two- or three-dimensional Born-von-Karman torus. "// &
