@@ -3544,6 +3544,14 @@ CONTAINS
                           n_var=3, default_i_vals=[1, 1, 1], type_of_var=integer_t)
       CALL section_add_keyword(print_key, keyword)
       CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="METRIC_TENSOR", &
+                          description="Also write G11, G22 and G12 of the symmetrized metric in the selected plane. "// &
+                          "For periodic systems enable PERIODIC_METRIC. The first unit vector follows the first "// &
+                          "selected lattice vector and the second is orthogonalized against it. Finite-step "// &
+                          "components need not form a positive tensor on coarse tori.", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="LEADING_MODES", &
                           description="If positive, also print the unweighted projector density of this many leading "// &
                           "right singular modes. Do not split a degenerate multiplet.", default_i_val=0)

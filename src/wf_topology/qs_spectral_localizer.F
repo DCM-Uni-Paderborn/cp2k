@@ -125,12 +125,12 @@ CONTAINS
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
       LOGICAL :: active, aii, cubes, do_kpoints, do_soc, explicit_scale, flatten, geometry, &
-         omit_headers, periodic_localizer, periodic_metric, print_position, print_soc, &
+         omit_headers, periodic_localizer, periodic_metric, print_position, print_soc, tensor, &
          time_reversal, torus, valid
       REAL(dp) :: build_energy, electronic_gap(2), eps_electronic_gap, eps_flattening, &
          flatten_residuals(4), flatten_scale, fraction, geometry_sigma, geometry_weight, &
-         local_point(3), pfaffian_residual, physical_ratio, weights(3)
-      REAL(dp), ALLOCATABLE                              :: fields(:, :, :)
+         local_point(3), pfaffian_residual, physical_ratio
+      REAL(dp), ALLOCATABLE                              :: fields(:, :, :), weights(:, :)
       REAL(KIND=dp)                                      :: eps_gap, eps_metric, gap, gap_upper, &
                                                             matrix_tolerance, metric_ratio
       REAL(KIND=dp), ALLOCATABLE                         :: sparse_a(:), sparse_b(:), &
@@ -250,8 +250,13 @@ CONTAINS
          cube_section => section_vals_get_subs_vals(section, 'GEOMETRY_CUBES')
          cubes = BTEST(cp_print_key_should_output(logger%iter_info, cube_section, ''), cp_p_file)
          modes = 0
+         tensor = .FALSE.
          IF (cubes) THEN
             CALL section_vals_val_get(cube_section, 'LEADING_MODES', i_val=modes)
+            CALL section_vals_val_get(cube_section, 'METRIC_TENSOR', l_val=tensor)
+            IF (tensor .AND. periodic_localizer .AND. .NOT. periodic_metric) THEN
+               CPABORT('For a periodic METRIC_TENSOR enable PERIODIC_METRIC.')
+            END IF
             IF (.NOT. geometry .OR. dft_control%qs_control%method_id /= do_method_gpw) THEN
                CPABORT('GEOMETRY_CUBES requires GPW and QUANTUM_GEOMETRY.')
             END IF
@@ -400,7 +405,10 @@ CONTAINS
       n = nao
       IF (do_soc) n = 2*nao
       IF (modes < 0 .OR. modes > n) CPABORT('Invalid LEADING_MODES.')
-      IF (cubes .AND. para_env%is_source()) ALLOCATE (fields(n, n, 1 + COUNT([.NOT. periodic_localizer, modes > 0])))
+      IF (cubes .AND. para_env%is_source()) THEN
+         ALLOCATE (fields(n, n, 1 + COUNT([.NOT. periodic_localizer, modes > 0]) + &
+                          MERGE(3, 0, tensor .AND. .NOT. periodic_localizer)))
+      END IF
       IF (torus) THEN
          NULLIFY (matrix_ks, matrix_s)
          CALL localizer_torus_operators(qs_env, grid, directions(:ndim), do_soc, matrix_ks, matrix_s, &
@@ -443,6 +451,7 @@ CONTAINS
       END IF
       IF (periodic_metric) THEN
          NULLIFY (twists)
+         ALLOCATE (weights(4, MERGE(4, 1, tensor)))
          CALL torus_metric_twists(qs_env, grid, directions(:2), twists, weights)
          ALLOCATE (operators(SIZE(twists) + 1))
          IF (do_soc) THEN
@@ -567,7 +576,7 @@ CONTAINS
                      IF (geometry .AND. (status == 0 .OR. status == 1)) THEN
                         CALL localizer_geometry(local_dense, metric_dense(:n, :n), geometry_sigma, &
                                                 geometry_weight, geometry_status, fields, kappas(ik), eps_electronic_gap, modes, &
-                                                periodic_localizer)
+                                                periodic_localizer, tensor .AND. .NOT. periodic_localizer)
                         IF (geometry_status < 0) status = -7
                         IF (geometry_status == -5) status = -8
                         IF (geometry_status == -6) status = -9
@@ -736,7 +745,7 @@ CONTAINS
    SUBROUTINE projector_spread(qs_env, operators, metric, weights, energies, tol, grid, nao, soc, cubes, section, output_unit)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(localizer_matrix_type), INTENT(INOUT)         :: operators(:), metric
-      REAL(dp), INTENT(IN)                               :: weights(3), energies(:), tol
+      REAL(dp), INTENT(IN)                               :: weights(:, :), energies(:), tol
       INTEGER, INTENT(IN)                                :: grid(3), nao
       LOGICAL, INTENT(IN)                                :: soc, cubes
       TYPE(section_vals_type), POINTER                   :: section
@@ -745,9 +754,9 @@ CONTAINS
       COMPLEX(dp), PARAMETER                             :: one = (1.0_dp, 0.0_dp), &
                                                             zero = (0.0_dp, 0.0_dp)
 
-      COMPLEX(dp), ALLOCATABLE                           :: a(:, :), c(:, :), d(:, :), link(:, :), &
-                                                            overlap(:, :), tmp(:, :)
-      INTEGER                                            :: ie, j, k, n, occ, status
+      COMPLEX(dp), ALLOCATABLE                           :: a(:, :), c(:, :), d(:, :, :), &
+                                                            link(:, :), overlap(:, :), tmp(:, :)
+      INTEGER                                            :: f, ie, j, k, n, nf, occ, status
       REAL(dp)                                           :: trace
       REAL(dp), ALLOCATABLE                              :: fields(:, :, :), levels(:)
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -755,12 +764,13 @@ CONTAINS
       CALL get_qs_env(qs_env, para_env=para_env)
       CALL localizer_dbcsr_dense(operators(1), para_env, a)
       CALL localizer_dbcsr_dense(metric, para_env, overlap)
+      nf = SIZE(weights, 2)
       n = SIZE(a, 1)
       IF (para_env%is_source()) THEN
          ALLOCATE (c(n, n), levels(n))
          CALL projected_eigensystem(a, overlap, levels, c, status)
          IF (status /= 0) CPABORT('PERIODIC_METRIC: generalized eigensystem failed.')
-         IF (cubes) ALLOCATE (fields(n, n, 1))
+         IF (cubes) ALLOCATE (fields(n, n, nf))
       END IF
       DEALLOCATE (a, overlap)
       DO ie = 1, SIZE(energies)
@@ -769,10 +779,10 @@ CONTAINS
             IF (occ == 0 .OR. occ == n .OR. MINVAL(ABS(levels - energies(ie))) <= tol) THEN
                CPABORT('PERIODIC_METRIC requires ENERGY in a resolved internal gap.')
             END IF
-            ALLOCATE (d(occ, occ), link(occ, occ), tmp(n, occ))
+            ALLOCATE (d(occ, occ, nf), link(occ, occ), tmp(n, occ))
             d = zero
             DO k = 1, occ
-               d(k, k) = SUM(weights)
+               d(k, k, :) = SUM(weights, DIM=1)
             END DO
          END IF
          ! With M = X+iY in the occupied space, (M M^H + M^H M)/2 = X^2 + Y^2.
@@ -782,21 +792,26 @@ CONTAINS
             IF (para_env%is_source()) THEN
                CALL zgemm('N', 'N', n, occ, n, one, a, n, c, n, zero, tmp, n)
                CALL zgemm('C', 'N', occ, occ, n, one, c, n, tmp, n, zero, link, occ)
-               CALL zgemm('N', 'C', occ, occ, occ, CMPLX(-weights(j/2), 0.0_dp, dp), link, occ, link, occ, one, d, occ)
+               CALL zgemm('N', 'C', occ, occ, occ, one, link, occ, link, occ, zero, tmp, n)
+               DO f = 1, nf
+                  d(:, :, f) = d(:, :, f) - weights(j/2, f)*tmp(:occ, :)
+               END DO
             END IF
             DEALLOCATE (a)
          END DO
          IF (para_env%is_source()) THEN
-            trace = SUM([(REAL(d(k, k), dp), k=1, occ)])
+            trace = SUM([(REAL(d(k, k, 1), dp), k=1, occ)])
             IF (output_unit > 0) THEN
                WRITE (output_unit, '(T2,A,I0,A,I0)') 'SPECTRAL_LOCALIZER| Metric at ENERGY ', ie, ', occupied states: ', occ
                WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Periodic metric per cell [bohr^2]: ', trace/PRODUCT(grid)
             END IF
             IF (cubes) THEN
                ALLOCATE (a(n, n))
-               CALL zgemm('N', 'N', n, occ, occ, one, c, n, d, occ, zero, tmp, n)
-               CALL zgemm('N', 'C', n, n, occ, one, tmp, n, c, n, zero, a, n)
-               fields(:, :, 1) = REAL(a, dp)
+               DO f = 1, nf
+                  CALL zgemm('N', 'N', n, occ, occ, one, c, n, d(:, :, f), occ, zero, tmp, n)
+                  CALL zgemm('N', 'C', n, n, occ, one, tmp, n, c, n, zero, a, n)
+                  fields(:, :, f) = REAL(a, dp)
+               END DO
                DEALLOCATE (a)
             END IF
             DEALLOCATE (d, link, tmp)
@@ -831,15 +846,17 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: replicas(3)
       LOGICAL, INTENT(IN), OPTIONAL                      :: metric_only
 
-      CHARACTER(LEN=12), PARAMETER :: &
-         labels(3) = [CHARACTER(LEN=12)::'QG-MARKER', 'QG-METRIC', 'QG-MODES']
-      CHARACTER(LEN=64), PARAMETER :: titles(3) = [CHARACTER(LEN=64):: &
+      CHARACTER(LEN=12), PARAMETER :: labels(6) = [CHARACTER(LEN=12)::'QG-MARKER', 'QG-METRIC', &
+         'QG-MODES', 'QG-G11', 'QG-G22', 'QG-G12']
+      CHARACTER(LEN=64), PARAMETER :: titles(6) = [CHARACTER(LEN=64):: &
          'SPECTRAL LOCALIZER MARKER [bohr^-3]', 'SYMMETRIZED QUANTUM METRIC [bohr^-1]', &
-         'LEADING MODE PROJECTOR [bohr^-3]']
+         'LEADING MODE PROJECTOR [bohr^-3]', 'IN-PLANE METRIC 11 [bohr^-1]', &
+         'IN-PLANE METRIC 22 [bohr^-1]', 'IN-PLANE METRIC 12 [bohr^-1]']
 
       CHARACTER(LEN=64)                                  :: name
-      INTEGER                                            :: col, f, i, label, row, unit_nr
-      LOGICAL                                            :: spread, transposed
+      INTEGER                                            :: col, f, i, label, nf, order(6), row, &
+                                                            unit_nr
+      LOGICAL                                            :: spread, tensor, transposed
       REAL(dp)                                           :: charge
       REAL(dp), ALLOCATABLE                              :: ao(:, :), zeff(:)
       REAL(dp), POINTER                                  :: block(:, :)
@@ -874,18 +891,38 @@ CONTAINS
          CALL dbcsr_copy(matrix, rho_ao(1)%matrix)
       END IF
       CALL section_vals_val_get(section, 'LEADING_MODES', i_val=i)
+      CALL section_vals_val_get(section, 'METRIC_TENSOR', l_val=tensor)
       spread = .FALSE.
       IF (PRESENT(metric_only)) spread = metric_only
-      IF (spread) i = 0
-      DO f = 1, 1 + COUNT([.NOT. periodic, i > 0])
+      ! The periodic projector is collocated separately, once per energy.
+      nf = 0
+      IF (.NOT. spread) THEN
+         nf = 1
+         order(1) = 1
+      END IF
+      IF (spread .OR. .NOT. periodic) THEN
+         nf = nf + 1
+         order(nf) = 2
+         IF (tensor) THEN
+            order(nf + 1:nf + 3) = [4, 5, 6]
+            nf = nf + 3
+         END IF
+      END IF
+      IF (.NOT. spread .AND. i > 0) THEN
+         nf = nf + 1
+         order(nf) = 3
+      END IF
+      IF (para_env%is_source()) THEN
+         CPASSERT(SIZE(fields, 3) == nf)
+      END IF
+      DO f = 1, nf
          IF (para_env%is_source()) THEN
             ao = fields(:nao, :nao, f)
             IF (soc) ao = ao + fields(nao + 1:, nao + 1:, f)
          END IF
          CALL para_env%bcast(ao, para_env%source)
-         label = MERGE(3, f, periodic .AND. f == 2)
+         label = order(f)
          IF (spread) THEN
-            label = 2
             WRITE (name, '(A,"-",I0)') TRIM(labels(label)), ie
          ELSE
             WRITE (name, '(A,3("-",I0))') TRIM(labels(label)), ie, ip, ik
@@ -912,11 +949,12 @@ CONTAINS
          CALL dbcsr_iterator_stop(it)
          CALL calculate_rho_elec(matrix_p=matrix, rho=grid, rho_gspace=fourier, total_rho=charge, ks_env=ks_env)
          IF (output_unit > 0) THEN
-            WRITE (output_unit, '(T2,3A,ES23.14)') 'SPECTRAL_LOCALIZER| ', TRIM(labels(f)), ' grid integral: ', -charge
+            WRITE (output_unit, '(T2,3A,ES23.14)') 'SPECTRAL_LOCALIZER| ', TRIM(labels(label)), ' grid integral: ', -charge
          END IF
          unit_nr = cp_print_key_unit_nr(logger, section, "", extension=".cube", middle_name=TRIM(name), &
                                         file_position="REWIND", log_filename=.FALSE.)
-     CALL cp_pw_to_cube(grid, unit_nr, TRIM(titles(f)), particles=particles, zeff=zeff, stride=section_get_ivals(section, "STRIDE"))
+         CALL cp_pw_to_cube(grid, unit_nr, TRIM(titles(label)), particles=particles, zeff=zeff, &
+                            stride=section_get_ivals(section, "STRIDE"))
          CALL cp_print_key_finished_output(unit_nr, logger, section, "")
       END DO
       IF (.NOT. periodic) THEN

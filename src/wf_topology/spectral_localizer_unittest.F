@@ -67,6 +67,22 @@ CONTAINS
          block(2, 3) = 0.0_dp
          block(3, 2) = 0.0_dp
       END BLOCK
+      BLOCK
+         REAL(dp) :: components(2, 2, 5), inverse(2, 2)
+         ! In the orthonormal frame X12=1 and Y12=-2, hence G12=-I.
+         block(1, 4) = (2.0_dp, 4.0_dp)
+         block(2, 3) = block(1, 4)
+         block(3:4, 1:2) = CONJG(TRANSPOSE(block(1:2, 3:4)))
+         CALL localizer_geometry(block, s0, sigma, weight, status, components, 1.0_dp, 1.e-10_dp, tensor=.TRUE.)
+         IF (status /= 0) ERROR STOP 'Metric tensor evaluation failed'
+         inverse = RESHAPE([0.25_dp, 0.0_dp, 0.0_dp, 1.0_dp], [2, 2])
+         IF (MAXVAL(ABS(components(:, :, 3) - 0.5_dp*inverse)) > 1.e-12_dp .OR. &
+             MAXVAL(ABS(components(:, :, 4) - 2.0_dp*inverse)) > 1.e-12_dp .OR. &
+             MAXVAL(ABS(components(:, :, 5) + inverse)) > 1.e-12_dp) ERROR STOP 'Wrong metric tensor'
+         block(1, 4) = (0.0_dp, 4.0_dp)
+         block(2, 3) = 0.0_dp
+         block(3:4, 1:2) = CONJG(TRANSPOSE(block(1:2, 3:4)))
+      END BLOCK
       ! D(1,1) = D(1,2) = 2i gives Q_-^(-1/2) = [[2,-1],[-1,2]]/3.
       ! The trace alone cannot detect an omitted rotation from the QR to the polar frame.
       block(1, 3) = (0.0_dp, 8.0_dp)

@@ -87,17 +87,19 @@ CONTAINS
 !> \param grid Property torus
 !> \param directions Periodic axes
 !> \param twists Cosine and sine matrices for each positive link
-!> \param weights Weights of the opposite-link averages in bohr squared
+!> \param weights Link weights in bohr squared, columns for trace and optionally 11, 22, 12
 ! **************************************************************************************************
    SUBROUTINE torus_metric_twists(qs_env, grid, directions, twists, weights)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       INTEGER, INTENT(IN)                                :: grid(3), directions(2)
       TYPE(dbcsr_p_type), POINTER                        :: twists(:)
-      REAL(dp), INTENT(OUT)                              :: weights(3)
+      REAL(dp), INTENT(OUT)                              :: weights(:, :)
 
-      INTEGER                                            :: h(3, 3), j, k, nimages
+      INTEGER                                            :: h(3, 4), j, k, links, nimages
       LOGICAL                                            :: do_kpoints
-      REAL(dp)                                           :: a, area, b, c, lengths(2), q(3, 3)
+      REAL(dp)                                           :: a, area, b, c, det_inv, dual(2, 2), &
+                                                            frame(3, 2), lengths(2), mixed(3), &
+                                                            q(3, 4)
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dbcsr_p_type), POINTER                        :: cb(:, :), primitive_s(:, :), sb(:, :)
       TYPE(kpoint_type), POINTER                         :: berry
@@ -114,6 +116,9 @@ CONTAINS
       END IF
       CALL get_qs_env(qp, cell=cell, para_env=para_env, sab_all=pairs, matrix_s_kp=primitive_s)
       CALL torus_plane_geometry(cell, grid, directions, lengths, q(:, 1:2), area)
+      ! In-plane Cartesian frame, fixed by the input cell before lattice reduction.
+      frame(:, 1) = cell%hmat(:, directions(1))/NORM2(cell%hmat(:, directions(1)))
+      frame(:, 2) = q(:, 2)/NORM2(q(:, 2))
       ! Gauss reduction preserves the lattice. Carry the integer harmonics along for the
       ! cell phases. The three dyads then resolve the plane identity with nonnegative weights.
       h = 0
@@ -135,8 +140,36 @@ CONTAINS
       k = MERGE(-1, 1, c > 0.0_dp)
       q(:, 3) = q(:, 1) + k*q(:, 2)
       h(:, 3) = h(:, 1) + k*h(:, 2)
-      weights = [b - ABS(c), a - ABS(c), ABS(c)]*(area/twopi**2)**2
-      ALLOCATE (twists(MERGE(6, 4, weights(3) > 0.0_dp)))
+      det_inv = (area/twopi**2)**2
+      weights = 0.0_dp
+      weights(:3, 1) = [b - ABS(c), a - ABS(c), ABS(c)]*det_inv
+      links = MERGE(3, 2, ABS(c) > 0.0_dp)
+      IF (SIZE(weights, 2) == 4) THEN
+         ! With dual rows u_i, q_i.u_j = delta_ij. Recover the cross term from
+         ! D(q1+k*q2)-D(q1)-D(q2), where D is the opposite-link average.
+         dual(1, :) = MATMUL(b*q(:, 1) - c*q(:, 2), frame)*det_inv
+         dual(2, :) = MATMUL(a*q(:, 2) - c*q(:, 1), frame)*det_inv
+         DO j = 1, 2
+            weights(j, 2:) = [dual(j, 1)**2, dual(j, 2)**2, dual(j, 1)*dual(j, 2)]
+         END DO
+         mixed = [dual(1, 1)*dual(2, 1), dual(1, 2)*dual(2, 2), &
+                  0.5_dp*(dual(1, 1)*dual(2, 2) + dual(1, 2)*dual(2, 1))]
+         IF (ABS(c) <= 16*EPSILON(a)*SQRT(a*b)) THEN
+            ! Both diagonals are equivalent on a rectangular torus. Average them
+            ! to avoid selecting an orientation and a spurious shear.
+            links = 4
+            q(:, 4) = q(:, 1) - k*q(:, 2)
+            h(:, 4) = h(:, 1) - k*h(:, 2)
+            weights(3, 2:) = 0.5_dp*k*mixed
+            weights(4, 2:) = -weights(3, 2:)
+         ELSE
+            links = 3
+            weights(3, 2:) = k*mixed
+            weights(1, 2:) = weights(1, 2:) - weights(3, 2:)
+            weights(2, 2:) = weights(2, 2:) - weights(3, 2:)
+         END IF
+      END IF
+      ALLOCATE (twists(2*links))
       CALL kpoint_create(berry)
       CALL kpoint_init_cell_index(berry, pairs, para_env, nimages)
       DO j = 1, SIZE(twists)/2

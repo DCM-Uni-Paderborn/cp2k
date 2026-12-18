@@ -551,17 +551,18 @@ CONTAINS
 !> \param eps_energy Minimum distance from a level for the projector reference
 !> \param modes Optional dimension of the leading right singular subspace
 !> \param periodic Omit the finite projector metric on a torus
+!> \param tensor Include both diagonal components and the mixed component of the finite metric
 ! **************************************************************************************************
-   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status, fields, kappa, eps_energy, modes, periodic)
+   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status, fields, kappa, eps_energy, modes, periodic, tensor)
       COMPLEX(dp), INTENT(IN)                            :: localizer(:, :), s(:, :)
       REAL(dp), INTENT(OUT)                              :: sigma, weight
       INTEGER, INTENT(OUT)                               :: status
       REAL(dp), OPTIONAL, INTENT(OUT)                    :: fields(:, :, :)
       REAL(dp), OPTIONAL, INTENT(IN)                     :: kappa, eps_energy
       INTEGER, OPTIONAL, INTENT(IN)                      :: modes
-      LOGICAL, OPTIONAL, INTENT(IN)                      :: periodic
+      LOGICAL, OPTIONAL, INTENT(IN)                      :: periodic, tensor
       INTEGER                                            :: keep
-      LOGICAL                                            :: finite_metric
+      LOGICAL                                            :: finite_metric, components
 
       COMPLEX(dp), PARAMETER                             :: one = (1.0_dp, 0.0_dp), &
                                                             zero = (0.0_dp, 0.0_dp)
@@ -589,8 +590,11 @@ CONTAINS
       IF (keep < 0 .OR. keep > n .OR. (keep > 0 .AND. .NOT. PRESENT(fields))) RETURN
       finite_metric = .TRUE.
       IF (PRESENT(periodic)) finite_metric = .NOT. periodic
+      components = .FALSE.
+      IF (PRESENT(tensor)) components = tensor
+      IF (components .AND. (.NOT. finite_metric .OR. .NOT. PRESENT(fields))) RETURN
       IF (PRESENT(fields)) THEN
-         IF (ANY(SHAPE(fields) /= [n, n, 1 + COUNT([finite_metric, keep > 0])])) RETURN
+         IF (ANY(SHAPE(fields) /= [n, n, 1 + COUNT([finite_metric, keep > 0]) + MERGE(3, 0, components)])) RETURN
          IF (finite_metric) THEN
             IF (.NOT. PRESENT(kappa) .OR. .NOT. PRESENT(eps_energy)) RETURN
             IF (.NOT. ALL(ieee_is_finite([kappa, eps_energy]))) RETURN
@@ -707,7 +711,7 @@ CONTAINS
             RETURN
          END IF
          occupied = COUNT(values < 0.0_dp)
-         fields(:, :, 2) = 0.0_dp
+         fields(:, :, 2:MERGE(5, 2, components)) = 0.0_dp
          IF (occupied == 0 .OR. occupied == n) RETURN
          CALL zgemm('N', 'C', n, n, occupied, one, tmp, n, tmp, n, zero, rotation, n)
          ! T = [P,X-iY]. (T^H T + T T^H)/4 cancels the mixed terms.
@@ -717,6 +721,16 @@ CONTAINS
          CALL zgemm('C', 'N', n, n, n, one, tmp, n, tmp, n, zero, kernel, n)
          CALL zgemm('N', 'C', n, n, n, one, tmp, n, tmp, n, one, kernel, n)
          CALL restore_kernel(2)
+         IF (components) THEN
+            ! T = [P,X-iY]/2. Its square is (G22-G11)/2 + i G12, with Hermitian Gij.
+            CALL zgemm('N', 'N', n, n, n, one, tmp, n, tmp, n, zero, rotation, n)
+            kernel = 0.5_dp*(rotation + CONJG(TRANSPOSE(rotation)))
+            CALL restore_kernel(3)
+            fields(:, :, 3) = 0.5_dp*fields(:, :, 2) - fields(:, :, 3)
+            fields(:, :, 4) = fields(:, :, 2) - fields(:, :, 3)
+            kernel = (0.0_dp, -0.5_dp)*(rotation - CONJG(TRANSPOSE(rotation)))
+            CALL restore_kernel(5)
+         END IF
       END SUBROUTINE metric_kernel
 
 ! **************************************************************************************************
