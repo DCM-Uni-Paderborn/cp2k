@@ -10,11 +10,15 @@
 !> \author Thomas D. Kuehne, tkuehne@cp2k.org
 ! **************************************************************************************************
 MODULE qs_spectral_localizer
+   USE atomic_kind_types,               ONLY: get_atomic_kind
+   USE basis_set_types,                 ONLY: gto_basis_set_type
    USE bibliography,                    ONLY: Dixon2023,&
                                               Doll2025,&
                                               Loring2015,&
                                               Wong2026
    USE cell_types,                      ONLY: cell_type,&
+                                              pbc,&
+                                              pbc_stable,&
                                               use_perd_none,&
                                               use_perd_xy,&
                                               use_perd_xyz,&
@@ -36,6 +40,7 @@ MODULE qs_spectral_localizer
                                               cp_print_key_should_output,&
                                               cp_print_key_unit_nr
    USE cp_realspace_grid_cube,          ONLY: cp_pw_to_cube
+   USE gaussian_basis_fields,           ONLY: gaussian_basis_fields_evaluate
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE input_constants,                 ONLY: do_method_gapw,&
                                               do_method_gpw
@@ -45,6 +50,7 @@ MODULE qs_spectral_localizer
                                               section_vals_val_get
    USE kinds,                           ONLY: dp,&
                                               int_8
+   USE kpoint_types,                    ONLY: kpoint_type
    USE localizer_sparse_inertia,        ONLY: sparse_inertia_type
    USE localizer_sparse_pfaffian,       ONLY: sparse_z2_evaluate
    USE mathconstants,                   ONLY: twopi
@@ -62,8 +68,10 @@ MODULE qs_spectral_localizer
                                               finite_ao_soc
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
-   USE qs_ks_types,                     ONLY: qs_ks_env_type
-   USE qs_localizer_torus,              ONLY: localizer_torus_operators
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
+   USE qs_localizer_torus,              ONLY: cell_coordinates,&
+                                              localizer_torus_operators
    USE qs_moments,                      ONLY: build_berry_moment_matrix
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
@@ -235,8 +243,8 @@ CONTAINS
          modes = 0
          IF (cubes) THEN
             CALL section_vals_val_get(cube_section, 'LEADING_MODES', i_val=modes)
-            IF (.NOT. geometry .OR. periodic_localizer .OR. dft_control%qs_control%method_id /= do_method_gpw) THEN
-               CPABORT('GEOMETRY_CUBES requires finite GPW and QUANTUM_GEOMETRY.')
+            IF (.NOT. geometry .OR. dft_control%qs_control%method_id /= do_method_gpw) THEN
+               CPABORT('GEOMETRY_CUBES requires GPW and QUANTUM_GEOMETRY.')
             END IF
             CALL section_vals_val_get(cube_section, 'FILENAME', c_val=cube_name)
             IF (cube_name(1:1) == '=') THEN
@@ -380,7 +388,7 @@ CONTAINS
       n = nao
       IF (do_soc) n = 2*nao
       IF (modes < 0 .OR. modes > n) CPABORT('Invalid LEADING_MODES.')
-      IF (cubes .AND. para_env%is_source()) ALLOCATE (fields(n, n, MERGE(3, 2, modes > 0)))
+      IF (cubes .AND. para_env%is_source()) ALLOCATE (fields(n, n, 1 + COUNT([.NOT. periodic_localizer, modes > 0])))
       IF (torus) THEN
          NULLIFY (matrix_ks, matrix_s)
          CALL localizer_torus_operators(qs_env, grid, directions(:ndim), do_soc, matrix_ks, matrix_s, &
@@ -527,7 +535,8 @@ CONTAINS
                      END IF
                      IF (geometry .AND. (status == 0 .OR. status == 1)) THEN
                         CALL localizer_geometry(local_dense, metric_dense(:n, :n), geometry_sigma, &
-                                                geometry_weight, geometry_status, fields, kappas(ik), eps_electronic_gap, modes)
+                                                geometry_weight, geometry_status, fields, kappas(ik), eps_electronic_gap, modes, &
+                                                periodic_localizer)
                         IF (geometry_status < 0) status = -7
                         IF (geometry_status == -5) status = -8
                         IF (geometry_status == -6) status = -9
@@ -607,7 +616,8 @@ CONTAINS
                      CALL para_env%bcast(geometry_sigma, para_env%source)
                      CALL para_env%bcast(geometry_weight, para_env%source)
                      IF (cubes) THEN
-                        CALL geometry_cubes(qs_env, cube_section, fields, nao, do_soc, ie, ip, ik, output_unit)
+                        CALL geometry_cubes(qs_env, cube_section, fields, nao, do_soc, ie, ip, ik, output_unit, &
+                                            periodic_localizer, grid)
                      END IF
                   END IF
                END IF
@@ -681,21 +691,25 @@ CONTAINS
 !> \brief Collocate spin-traced AO kernels on the GPW grid, without touching the SCF density.
 !> \param qs_env Quickstep environment
 !> \param section Cube print key
-!> \param fields Real parts of both physical kernels, allocated only on the source
+!> \param fields Real parts of physical kernels, allocated only on the source
 !> \param nao Scalar basis dimension
 !> \param soc Whether to sum two diagonal spin blocks
 !> \param ie Energy index
 !> \param ip Position index
 !> \param ik Scale index
 !> \param output_unit Localizer output
+!> \param periodic Use the periodized Gaussian basis on the full torus
+!> \param replicas Torus dimensions in primitive cells
 ! **************************************************************************************************
-   SUBROUTINE geometry_cubes(qs_env, section, fields, nao, soc, ie, ip, ik, output_unit)
+   SUBROUTINE geometry_cubes(qs_env, section, fields, nao, soc, ie, ip, ik, output_unit, periodic, replicas)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(section_vals_type), POINTER                   :: section
       REAL(dp), ALLOCATABLE, INTENT(IN)                  :: fields(:, :, :)
       INTEGER, INTENT(IN)                                :: nao
       LOGICAL, INTENT(IN)                                :: soc
       INTEGER, INTENT(IN)                                :: ie, ip, ik, output_unit
+      LOGICAL, INTENT(IN)                                :: periodic
+      INTEGER, INTENT(IN)                                :: replicas(3)
 
       CHARACTER(LEN=12), PARAMETER :: &
          labels(3) = [CHARACTER(LEN=12)::'QG-MARKER', 'QG-METRIC', 'QG-MODES']
@@ -704,7 +718,7 @@ CONTAINS
          'LEADING MODE PROJECTOR [bohr^-3]']
 
       CHARACTER(LEN=64)                                  :: name
-      INTEGER                                            :: col, f, i, row, unit_nr
+      INTEGER                                            :: col, f, i, label, row, unit_nr
       LOGICAL                                            :: transposed
       REAL(dp)                                           :: charge
       REAL(dp), ALLOCATABLE                              :: ao(:, :), zeff(:)
@@ -726,23 +740,38 @@ CONTAINS
 
       logger => cp_get_default_logger()
       CALL get_qs_env(qs_env, rho=rho, ks_env=ks_env, pw_env=pw_env, subsys=subsys, qs_kind_set=kinds, para_env=para_env)
-      CALL qs_rho_get(rho, rho_ao=rho_ao)
       CALL qs_subsys_get(subsys, particles=particles)
-      ALLOCATE (matrix, ao(nao, nao), zeff(particles%n_els))
+      ALLOCATE (ao(nao, nao), zeff(particles%n_els))
       DO i = 1, particles%n_els
          CALL get_qs_kind(kinds(particles%els(i)%atomic_kind%kind_number), zeff=zeff(i))
       END DO
       CALL pw_env_get(pw_env, auxbas_pw_pool=pool)
-      CALL pool%create_pw(grid)
-      CALL pool%create_pw(fourier)
-      CALL dbcsr_copy(matrix, rho_ao(1)%matrix)
+      IF (.NOT. periodic) THEN
+         CALL qs_rho_get(rho, rho_ao=rho_ao)
+         CALL pool%create_pw(grid)
+         CALL pool%create_pw(fourier)
+         ALLOCATE (matrix)
+         CALL dbcsr_copy(matrix, rho_ao(1)%matrix)
+      END IF
       CALL section_vals_val_get(section, 'LEADING_MODES', i_val=i)
-      DO f = 1, MERGE(3, 2, i > 0)
+      DO f = 1, 1 + COUNT([.NOT. periodic, i > 0])
          IF (para_env%is_source()) THEN
             ao = fields(:nao, :nao, f)
             IF (soc) ao = ao + fields(nao + 1:, nao + 1:, f)
          END IF
          CALL para_env%bcast(ao, para_env%source)
+         label = MERGE(3, f, periodic .AND. f == 2)
+         WRITE (name, '(A,3("-",I0))') TRIM(labels(label)), ie, ip, ik
+         IF (periodic) THEN
+            unit_nr = cp_print_key_unit_nr(logger, section, "", extension=".cube", middle_name=TRIM(name), &
+                                           file_position="REWIND", log_filename=.FALSE.)
+            CALL torus_cube(qs_env, particles, kinds, zeff, ao, replicas, pool%pw_grid%npts, &
+                            section_get_ivals(section, "STRIDE"), unit_nr, titles(label), charge)
+            CALL cp_print_key_finished_output(unit_nr, logger, section, "")
+            IF (output_unit > 0) WRITE (output_unit, '(T2,3A,ES23.14)') &
+               'SPECTRAL_LOCALIZER| ', TRIM(labels(label)), ' grid integral: ', charge
+            CYCLE
+         END IF
          CALL dbcsr_iterator_start(it, matrix)
          DO WHILE (dbcsr_iterator_blocks_left(it))
             CALL dbcsr_iterator_next_block(it, block=block, row_offset=row, col_offset=col, transposed=transposed)
@@ -754,7 +783,6 @@ CONTAINS
          END DO
          CALL dbcsr_iterator_stop(it)
          CALL calculate_rho_elec(matrix_p=matrix, rho=grid, rho_gspace=fourier, total_rho=charge, ks_env=ks_env)
-         WRITE (name, '(A,3("-",I0))') TRIM(labels(f)), ie, ip, ik
          IF (output_unit > 0) THEN
             WRITE (output_unit, '(T2,3A,ES23.14)') 'SPECTRAL_LOCALIZER| ', TRIM(labels(f)), ' grid integral: ', -charge
          END IF
@@ -763,11 +791,177 @@ CONTAINS
      CALL cp_pw_to_cube(grid, unit_nr, TRIM(titles(f)), particles=particles, zeff=zeff, stride=section_get_ivals(section, "STRIDE"))
          CALL cp_print_key_finished_output(unit_nr, logger, section, "")
       END DO
-      CALL dbcsr_release(matrix)
-      DEALLOCATE (matrix)
-      CALL pool%give_back_pw(grid)
-      CALL pool%give_back_pw(fourier)
+      IF (.NOT. periodic) THEN
+         CALL dbcsr_release(matrix)
+         DEALLOCATE (matrix)
+         CALL pool%give_back_pw(fourier)
+         CALL pool%give_back_pw(grid)
+      END IF
    END SUBROUTINE geometry_cubes
+
+! **************************************************************************************************
+!> \brief Collocate a spin-traced AO kernel on the full property torus, one plane at a time.
+!> \param qs_env Quickstep environment
+!> \param particles Primitive cell particles
+!> \param kinds Orbital basis sets
+!> \param zeff Effective charges
+!> \param ao Real symmetric density kernel in cell-major order
+!> \param replicas Property mesh
+!> \param npts Primitive auxiliary grid dimensions
+!> \param stride Requested sampling stride
+!> \param unit_nr Cube file on the source
+!> \param title Cube description
+!> \param integral Quadrature on the exported grid
+! **************************************************************************************************
+   SUBROUTINE torus_cube(qs_env, particles, kinds, zeff, ao, replicas, npts, stride, unit_nr, title, integral)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(particle_list_type), POINTER                  :: particles
+      TYPE(qs_kind_type), POINTER                        :: kinds(:)
+      REAL(dp), INTENT(IN)                               :: zeff(:), ao(:, :)
+      INTEGER, INTENT(IN)                                :: replicas(3), npts(3), stride(3), &
+                                                            unit_nr
+      CHARACTER(LEN=*), INTENT(IN)                       :: title
+      REAL(dp), INTENT(OUT)                              :: integral
+
+      INTEGER                                            :: atom, axis, block_size, dims(3), i, &
+                                                            ix, iy, iz, last, na, nao, &
+                                                            per_cell(3), z
+      INTEGER, ALLOCATABLE                               :: first(:)
+      REAL(dp)                                           :: delta(3, 3), shift(3), xyz(3)
+      REAL(dp), ALLOCATABLE                              :: centers(:, :), plane(:, :)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(gto_basis_set_type), POINTER                  :: basis
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+
+      CALL get_qs_env(qs_env, cell=cell, ks_env=ks_env, para_env=para_env)
+      CALL get_ks_env(ks_env, kpoints=kpoints)
+      na = particles%n_els
+      ALLOCATE (first(na), centers(3, na))
+      nao = 0
+      DO atom = 1, na
+         CALL get_qs_kind(kinds(particles%els(atom)%atomic_kind%kind_number), basis_set=basis)
+         first(atom) = nao + 1
+         nao = nao + basis%nsgf
+         ! Use the same representative as the ordered Berry integrals.
+         xyz = particles%els(atom)%r
+         IF (kpoints%nkp > 0 .AND. kpoints%symmetry) THEN
+            centers(:, atom) = pbc_stable(xyz, cell)
+         ELSE
+            centers(:, atom) = pbc(xyz, cell)
+         END IF
+      END DO
+      CPASSERT(nao*PRODUCT(replicas) == SIZE(ao, 1))
+      per_cell = 1 + (npts - 1)/stride
+      dims = per_cell*replicas
+      DO axis = 1, 3
+         delta(:, axis) = cell%hmat(:, axis)/REAL(per_cell(axis), dp)
+      END DO
+      IF (para_env%is_source()) THEN
+         WRITE (unit_nr, '(A)') TRIM(title), 'CP2K periodic localizer, X outermost, Z innermost'
+         WRITE (unit_nr, '(I8,3F18.10)') na*PRODUCT(replicas), 0.0_dp, 0.0_dp, 0.0_dp
+         DO axis = 1, 3
+            WRITE (unit_nr, '(I8,3F18.10)') dims(axis), delta(:, axis)
+         END DO
+         DO i = 1, PRODUCT(replicas)
+            shift = MATMUL(cell%hmat, REAL(cell_coordinates(i, replicas), dp))
+            DO atom = 1, na
+               CALL get_atomic_kind(particles%els(atom)%atomic_kind, z=z)
+               xyz = MATMUL(cell%h_inv, centers(:, atom) + shift)
+               WHERE (cell%perd /= 0) xyz = MODULO(xyz, REAL(replicas, dp))
+               WRITE (unit_nr, '(I8,4F18.10)') z, zeff(atom), MATMUL(cell%hmat, xyz)
+            END DO
+         END DO
+      END IF
+
+      ALLOCATE (plane(dims(3), dims(2)))
+      integral = 0.0_dp
+      ! Keep each batch short along z, which can itself be a replicated axis.
+      block_size = MIN(128, per_cell(3))
+      DO ix = 0, dims(1) - 1
+         plane = 0.0_dp
+         DO iy = para_env%mepos, dims(2) - 1, para_env%num_pe
+            DO iz = 0, dims(3) - 1, block_size
+               last = MIN(iz + block_size, dims(3))
+               CALL collocate(ix, iy, iz, plane(iz + 1:last, iy + 1))
+            END DO
+         END DO
+         CALL para_env%sum(plane)
+         integral = integral + SUM(plane)
+         IF (para_env%is_source()) THEN
+            DO iy = 1, dims(2)
+               WRITE (unit_nr, '(6(1X,ES16.8))') plane(:, iy)
+            END DO
+         END IF
+      END DO
+      integral = integral*ABS(cell%deth)/PRODUCT(REAL(per_cell, dp))
+
+   CONTAINS
+
+! **************************************************************************************************
+!> \brief Sum periodic images with the same residue before contracting the kernel.
+!> \param x First x index
+!> \param y First y index
+!> \param z0 First z index
+!> \param density Values on a contiguous line segment
+! **************************************************************************************************
+      SUBROUTINE collocate(x, y, z0, density)
+         INTEGER, INTENT(IN)                                :: x, y, z0
+         REAL(dp), INTENT(OUT)                              :: density(:)
+
+         INTEGER                                            :: a, col, hi(3), j, lo(3), nc, np, &
+                                                               r(3), rep(3), rx, ry, rz
+         INTEGER, ALLOCATABLE                               :: active(:)
+         REAL(dp)                                           :: extent(3), origin(3), radius, width(3)
+         REAL(dp), ALLOCATABLE                              :: disp(:, :), phi(:, :), points(:, :), &
+                                                               product_ao(:, :), sub(:, :), &
+                                                               vals(:, :)
+         TYPE(gto_basis_set_type), POINTER                  :: gto
+
+         np = SIZE(density)
+         ALLOCATE (points(3, np), disp(3, np), phi(np, SIZE(ao, 1)))
+         DO j = 1, np
+            points(:, j) = MATMUL(delta, REAL([x, y, z0 + j - 1], dp))
+         END DO
+         width = [0.0_dp, 0.0_dp, REAL(np - 1, dp)/per_cell(3)]
+         phi = 0.0_dp
+         DO a = 1, na
+            CALL get_qs_kind(kinds(particles%els(a)%atomic_kind%kind_number), basis_set=gto)
+            radius = MAXVAL(gto%set_radius)
+            origin = MATMUL(cell%h_inv, points(:, 1) - centers(:, a))
+            extent = radius*SQRT(SUM(cell%h_inv**2, DIM=2))
+            lo = CEILING(origin - extent)*cell%perd
+            hi = FLOOR(origin + width + extent)*cell%perd
+            ALLOCATE (vals(np, gto%nsgf))
+            DO rz = lo(3), hi(3)
+               DO ry = lo(2), hi(2)
+                  DO rx = lo(1), hi(1)
+                     r = [rx, ry, rz]
+                     disp = points - SPREAD(centers(:, a) + MATMUL(cell%hmat, REAL(r, dp)), 2, np)
+                     IF (MINVAL(SUM(disp**2, DIM=1)) > radius**2) CYCLE
+                     CALL gaussian_basis_fields_evaluate(gto, disp, vals, cutoff_squared=radius**2)
+                     rep = MODULO(r, replicas)
+                     col = first(a) + nao*(rep(1) + replicas(1)*(rep(2) + replicas(2)*rep(3)))
+                     phi(:, col:col + gto%nsgf - 1) = phi(:, col:col + gto%nsgf - 1) + vals
+                  END DO
+               END DO
+            END DO
+            DEALLOCATE (vals)
+         END DO
+         active = PACK([(j, j=1, SIZE(ao, 1))], ANY(phi /= 0.0_dp, DIM=1))
+         nc = SIZE(active)
+         density = 0.0_dp
+         IF (nc == 0) RETURN
+         ALLOCATE (sub(nc, nc), product_ao(np, nc))
+         sub = ao(active, active)
+         DO j = 1, nc
+            IF (j /= active(j)) phi(:, j) = phi(:, active(j))
+         END DO
+         CALL dgemm('N', 'N', np, nc, nc, 1.0_dp, phi, np, sub, nc, 0.0_dp, product_ao, np)
+         density = SUM(phi(:, :nc)*product_ao, DIM=2)
+      END SUBROUTINE collocate
+   END SUBROUTINE torus_cube
 
 ! **************************************************************************************************
 !> \brief Analytic torus coordinates in the reciprocal frame of a Gamma supercell.

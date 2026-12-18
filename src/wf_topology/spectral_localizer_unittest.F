@@ -54,6 +54,10 @@ CONTAINS
          REAL(dp) :: selected(2, 2, 3)
          CALL localizer_geometry(block, s0, sigma, weight, status, selected, 1.0_dp, 1.e-10_dp, 1)
          IF (status /= 0 .OR. ABS(selected(2, 2, 3) - 1.0_dp) > 1.e-12_dp) ERROR STOP 'Wrong leading right singular mode'
+         CALL localizer_geometry(block, s0, sigma, weight, status, fields, modes=1, periodic=.TRUE.)
+         IF (status /= 0 .OR. MAXVAL(ABS(fields - selected(:, :, [1, 3]))) > 1.e-12_dp) THEN
+            ERROR STOP 'Wrong periodic marker or leading mode'
+         END IF
          CALL localizer_geometry(block, s0, sigma, weight, status, selected, 1.0_dp, 1.e-10_dp, 2)
          IF (status /= -6) ERROR STOP 'Selected a null mode'
          block(2, 3) = (0.0_dp, 4.0_dp)

@@ -3525,12 +3525,14 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
       CALL cp_print_key_section_create(print_key, __LOCATION__, name="GEOMETRY_CUBES", &
-                                       description="For each finite 2D GPW probe print the physical marker density and the "// &
-                                       "symmetrized in-plane metric density of states below ENERGY. Requires QUANTUM_GEOMETRY "// &
-                                       "and a resolved projector. File indices follow ENERGY, POSITION and KAPPA, respectively.", &
+                                       description="Print the marker density for each 2D GPW probe with QUANTUM_GEOMETRY. "// &
+                                       "Periodic cubes cover the full MP_GRID torus. Finite systems also print the "// &
+                                       "symmetrized in-plane metric density for the resolved projector below ENERGY. "// &
+                                       "File indices follow ENERGY, POSITION and KAPPA (periodic: ETA).", &
                                        print_level=debug_print_level + 1, filename="")
       CALL keyword_create(keyword, __LOCATION__, name="STRIDE", &
-                          description="Sampling stride along each axis of the auxiliary grid.", &
+                          description="Sampling stride along each auxiliary grid axis. For periodic cubes the number "// &
+                          "of samples per cell is rounded up and their spacing adjusted to tile the cell.", &
                           n_var=3, default_i_vals=[1, 1, 1], type_of_var=integer_t)
       CALL section_add_keyword(print_key, keyword)
       CALL keyword_release(keyword)

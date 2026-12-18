@@ -546,19 +546,22 @@ CONTAINS
 !> \param sigma Largest singular value of the normalized coupling
 !> \param weight Sum of squared singular values at one probe, not a local density
 !> \param status 0 resolved, 1 rank deficient, -1 bad input, -2 bad metric, -4 solver, -5 projector, -6 modes
-!> \param fields Optional finite marker and symmetrized projector metric AO kernels
+!> \param fields Optional marker, finite projector metric and leading mode AO kernels
 !> \param kappa Finite probe scale for the metric
 !> \param eps_energy Minimum distance from a level for the projector reference
 !> \param modes Optional dimension of the leading right singular subspace
+!> \param periodic Omit the finite projector metric on a torus
 ! **************************************************************************************************
-   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status, fields, kappa, eps_energy, modes)
+   SUBROUTINE localizer_geometry(localizer, s, sigma, weight, status, fields, kappa, eps_energy, modes, periodic)
       COMPLEX(dp), INTENT(IN)                            :: localizer(:, :), s(:, :)
       REAL(dp), INTENT(OUT)                              :: sigma, weight
       INTEGER, INTENT(OUT)                               :: status
       REAL(dp), OPTIONAL, INTENT(OUT)                    :: fields(:, :, :)
       REAL(dp), OPTIONAL, INTENT(IN)                     :: kappa, eps_energy
       INTEGER, OPTIONAL, INTENT(IN)                      :: modes
+      LOGICAL, OPTIONAL, INTENT(IN)                      :: periodic
       INTEGER                                            :: keep
+      LOGICAL                                            :: finite_metric
 
       COMPLEX(dp), PARAMETER                             :: one = (1.0_dp, 0.0_dp), &
                                                             zero = (0.0_dp, 0.0_dp)
@@ -584,11 +587,15 @@ CONTAINS
       keep = 0
       IF (PRESENT(modes)) keep = modes
       IF (keep < 0 .OR. keep > n .OR. (keep > 0 .AND. .NOT. PRESENT(fields))) RETURN
+      finite_metric = .TRUE.
+      IF (PRESENT(periodic)) finite_metric = .NOT. periodic
       IF (PRESENT(fields)) THEN
-         IF (ANY(SHAPE(fields) /= [n, n, MERGE(3, 2, keep > 0)])) RETURN
-         IF (.NOT. PRESENT(kappa) .OR. .NOT. PRESENT(eps_energy)) RETURN
-         IF (.NOT. ALL(ieee_is_finite([kappa, eps_energy]))) RETURN
-         IF (kappa <= 0.0_dp .OR. eps_energy <= 0.0_dp) RETURN
+         IF (ANY(SHAPE(fields) /= [n, n, 1 + COUNT([finite_metric, keep > 0])])) RETURN
+         IF (finite_metric) THEN
+            IF (.NOT. PRESENT(kappa) .OR. .NOT. PRESENT(eps_energy)) RETURN
+            IF (.NOT. ALL(ieee_is_finite([kappa, eps_energy]))) RETURN
+            IF (kappa <= 0.0_dp .OR. eps_energy <= 0.0_dp) RETURN
+         END IF
          ALLOCATE (rotation(n, n), tmp(n, n), kernel(n, n))
       END IF
       ALLOCATE (columns(2*n, 2*n), overlap(n, n), tau(n), work(64*n), rwork(5*n), values(n))
@@ -626,7 +633,8 @@ CONTAINS
          ! The overlap of the two frames has the singular values of Q+^(-1/2) C Q-^(-1/2).
          status = -4
          tol = 64.0_dp*REAL(n, dp)*EPSILON(1.0_dp)
-         IF (PRESENT(fields)) THEN
+         ! The periodic diagonal block contains a cosine term and is not H-E.
+         IF (PRESENT(fields) .AND. finite_metric) THEN
             CALL metric_kernel()
             IF (info /= 0 .OR. status == -5) RETURN
          END IF
@@ -667,7 +675,7 @@ CONTAINS
                   IF (values(keep) - values(keep + 1) <= MAX(tol, SQRT(EPSILON(1.0_dp))*values(1))) RETURN
                END IF
                CALL zgemm('C', 'N', n, n, keep, one, rotation, n, rotation, n, zero, kernel, n)
-               CALL restore_kernel(3)
+               CALL restore_kernel(SIZE(fields, 3))
                status = -4
             ELSE
                overlap = tmp

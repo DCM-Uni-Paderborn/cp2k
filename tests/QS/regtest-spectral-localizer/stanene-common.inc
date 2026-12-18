@@ -53,6 +53,12 @@
       ENERGY [hartree] -0.1592
       ETA [hartree] ${STANENE_ETA}
       FORMULATION PERIODIC
+      @IF ${STANENE_FLATTEN} == T
+      QUANTUM_GEOMETRY T
+      &GEOMETRY_CUBES ON
+        STRIDE 3 3 3
+      &END GEOMETRY_CUBES
+      @ENDIF
       INVARIANT Z2
       MP_GRID 2 2 1
       PLANE XY

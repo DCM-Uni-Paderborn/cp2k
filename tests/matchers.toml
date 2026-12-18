@@ -1808,6 +1808,11 @@ class   = 'GenericMatcher'
 pattern = 'SPECTRAL_LOCALIZER| Gap [hartree]:'
 column  = 4
 
+[LOCALIZER_MARKER_INTEGRAL]
+class   = 'GenericMatcher'
+pattern = 'SPECTRAL_LOCALIZER| QG-MARKER grid integral:'
+column  = 5
+
 [QUADRATIC_GAP]
 class   = 'GenericMatcher'
 pattern = 'QUADRATIC_PSEUDOSPECTRUM| Gap [hartree]:'
