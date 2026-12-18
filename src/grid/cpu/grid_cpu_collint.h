@@ -46,7 +46,7 @@ ortho_cx_to_grid_scalar(const int lp, const int cmax, const int i,
 #if (GRID_DO_COLLOCATE)
   // collocate
   double reg[4] = {0.0, 0.0, 0.0, 0.0};
-#pragma omp simd reduction(+ : reg)
+  // Let the compiler unroll the short polynomial and vectorize across rows.
   for (int lxp = 0; lxp <= lp; lxp++) {
     const double p = pol[0][lxp][i + cmax];
     reg[0] += cx[lxp * 4 + 0] * p;
@@ -62,7 +62,6 @@ ortho_cx_to_grid_scalar(const int lp, const int cmax, const int i,
 #else
   // integrate
   const double reg[4] = {*grid_0, *grid_1, *grid_2, *grid_3};
-#pragma omp simd
   for (int lxp = 0; lxp <= lp; lxp++) {
     const double p = pol[0][lxp][i + cmax];
     cx[lxp * 4 + 0] += reg[0] * p;
@@ -201,6 +200,24 @@ ortho_cx_to_grid(const int lp, const int kg1, const int kg2, const int jg1,
     istart = istop_vec + 1;
 #endif
 
+#if !GRID_DO_COLLOCATE && !(defined(__AVX2__) && defined(__FMA__))
+    // Accumulate two rows at a time to reduce register pressure when the
+    // scalar kernel handles the whole section instead of just the tail.
+    const double *rows[4] = {grid_base_0, grid_base_1, grid_base_2,
+                             grid_base_3};
+    GRID_PRAGMA_UNROLL(2)
+    for (int r = 0; r < 4; r += 2) {
+      for (int i = istart; i <= istop; i++) {
+        const int ig = i + cube2grid;
+        const double g0 = rows[r][ig], g1 = rows[r + 1][ig];
+        for (int lxp = 0; lxp <= lp; lxp++) {
+          const double p = pol[0][lxp][i + cmax];
+          cx[lxp * 4 + r] += g0 * p;
+          cx[lxp * 4 + r + 1] += g1 * p;
+        }
+      }
+    }
+#else
     // Process up to 3 remaining points - or everything if AVX2 isn't available.
     for (int i = istart; i <= istop; i++) {
       const int ig = i + cube2grid;
@@ -208,6 +225,7 @@ ortho_cx_to_grid(const int lp, const int kg1, const int kg2, const int jg1,
                               &grid_base_1[ig], &grid_base_2[ig],
                               &grid_base_3[ig]);
     }
+#endif
     istart = istop;
   }
 }
@@ -246,35 +264,10 @@ ortho_cxy_to_cx(const int lp, const int j1, const int j2, const int cmax,
 }
 
 /*******************************************************************************
- * \brief Loop body of ortho_cxy_to_grid to be inlined for low values of lp.
- * \author Ole Schuett
- ******************************************************************************/
-static inline void __attribute__((always_inline)) ortho_cxy_to_grid_low(
-    const int lp, const int j1, const int j2, const int kg1, const int kg2,
-    const int jg1, const int jg2, const int cmax,
-    const double pol[3][lp + 1][2 * cmax + 1], const int map[3][2 * cmax + 1],
-    const int sections[3][2 * cmax + 1], const int npts_local[3],
-    int **sphere_bounds_iter, double *cx, GRID_CONST_WHEN_COLLOCATE double *cxy,
-    GRID_CONST_WHEN_INTEGRATE double *grid) {
-
-#if (GRID_DO_COLLOCATE)
-  // collocate
-  ortho_cxy_to_cx(lp, j1, j2, cmax, pol, cxy, cx);
-  ortho_cx_to_grid(lp, kg1, kg2, jg1, jg2, cmax, pol, map, sections, npts_local,
-                   sphere_bounds_iter, cx, grid);
-#else
-  // integrate
-  ortho_cx_to_grid(lp, kg1, kg2, jg1, jg2, cmax, pol, map, sections, npts_local,
-                   sphere_bounds_iter, cx, grid);
-  ortho_cxy_to_cx(lp, j1, j2, cmax, pol, cxy, cx);
-#endif
-}
-
-/*******************************************************************************
  * \brief Collocates coefficients C_xy onto the grid for orthorhombic case.
  * \author Ole Schuett
  ******************************************************************************/
-static inline void ortho_cxy_to_grid(
+static inline void __attribute__((always_inline)) ortho_cxy_to_grid_rows(
     const int lp, const int kg1, const int kg2, const int cmax,
     const double pol[3][lp + 1][2 * cmax + 1], const int map[3][2 * cmax + 1],
     const int sections[3][2 * cmax + 1], const int npts_local[3],
@@ -296,21 +289,42 @@ static inline void ortho_cxy_to_grid(
 
     memset(cx, 0, cx_size * sizeof(double));
 
-    // Generate separate branches for low values of lp gives up to 30% speedup.
-    if (lp <= GRID_MAX_LP_OPTIMIZED) {
-      GRID_PRAGMA_UNROLL(GRID_MAX_LP_OPTIMIZED + 1)
-      for (int ilp = 0; ilp <= GRID_MAX_LP_OPTIMIZED; ilp++) {
-        if (lp == ilp) {
-          ortho_cxy_to_grid_low(ilp, j1, j2, kg1, kg2, jg1, jg2, cmax, pol, map,
-                                sections, npts_local, sphere_bounds_iter, cx,
-                                cxy, grid);
-        }
+#if (GRID_DO_COLLOCATE)
+    // collocate
+    ortho_cxy_to_cx(lp, j1, j2, cmax, pol, cxy, cx);
+    ortho_cx_to_grid(lp, kg1, kg2, jg1, jg2, cmax, pol, map, sections,
+                     npts_local, sphere_bounds_iter, cx, grid);
+#else
+    // integrate
+    ortho_cx_to_grid(lp, kg1, kg2, jg1, jg2, cmax, pol, map, sections,
+                     npts_local, sphere_bounds_iter, cx, grid);
+    ortho_cxy_to_cx(lp, j1, j2, cmax, pol, cxy, cx);
+#endif
+  }
+}
+
+/*******************************************************************************
+ * \brief Specialize the entire row loop once per pair of planes.
+ * \author Ole Schuett
+ ******************************************************************************/
+static inline void ortho_cxy_to_grid(
+    const int lp, const int kg1, const int kg2, const int cmax,
+    const double pol[3][lp + 1][2 * cmax + 1], const int map[3][2 * cmax + 1],
+    const int sections[3][2 * cmax + 1], const int npts_local[3],
+    int **sphere_bounds_iter, GRID_CONST_WHEN_COLLOCATE double *cxy,
+    GRID_CONST_WHEN_INTEGRATE double *grid) {
+
+  if (lp <= GRID_MAX_LP_OPTIMIZED) {
+    GRID_PRAGMA_UNROLL(GRID_MAX_LP_OPTIMIZED + 1)
+    for (int ilp = 0; ilp <= GRID_MAX_LP_OPTIMIZED; ilp++) {
+      if (lp == ilp) {
+        ortho_cxy_to_grid_rows(ilp, kg1, kg2, cmax, pol, map, sections,
+                               npts_local, sphere_bounds_iter, cxy, grid);
       }
-    } else {
-      ortho_cxy_to_grid_low(lp, j1, j2, kg1, kg2, jg1, jg2, cmax, pol, map,
-                            sections, npts_local, sphere_bounds_iter, cx, cxy,
-                            grid);
     }
+  } else {
+    ortho_cxy_to_grid_rows(lp, kg1, kg2, cmax, pol, map, sections, npts_local,
+                           sphere_bounds_iter, cxy, grid);
   }
 }
 
