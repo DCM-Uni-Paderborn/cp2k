@@ -823,6 +823,12 @@ CONTAINS
       a(n, 1) = 2.0_dp
       CALL localizer_pfaffian_sign(a, sign, status)
       IF (status /= 0 .OR. sign /= -1) ERROR STOP 'Padded dense Pfaffian failed'
+      ! After the first pivot, the relative cutoff must use the much smaller trailing scale.
+      a(1, n) = 0.0_dp
+      a(n, 1) = 0.0_dp
+      a(3:n, 3:n) = 1.e-20_dp*a(3:n, 3:n)
+      CALL localizer_pfaffian_sign(a, sign, status)
+      IF (status /= 0 .OR. sign /= 1) ERROR STOP 'Stale dense Pfaffian pivot scale'
       DEALLOCATE (a)
       ! A numerically singular matrix whose graph still has perfect matchings.
       ALLOCATE (a(4, 4))

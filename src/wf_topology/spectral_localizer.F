@@ -807,6 +807,7 @@ CONTAINS
       INTEGER, PARAMETER :: real_bytes = STORAGE_SIZE(0.0_dp)/8
 
       INTEGER                                            :: i, j, k, lda, n, p, sign_accum
+      LOGICAL                                            :: finite
       REAL(KIND=dp)                                      :: pivot, scale
       REAL(KIND=dp), ALLOCATABLE                         :: a(:, :), row(:)
 
@@ -825,28 +826,48 @@ CONTAINS
       IF (MOD(n, 4096/real_bytes) == 0) lda = n + 64/real_bytes
       ALLOCATE (a(lda, n), row(n))
       a(:n, :) = matrix/scale
+      scale = 1.0_dp
       sign_accum = 1
       DO k = 1, n - 1, 2
          p = k + MAXLOC(ABS(a(k, k + 1:)), DIM=1)
          IF (p /= k + 1) THEN
-            row(:) = a(k + 1, :)
-            a(k + 1, :) = a(p, :)
-            a(p, :) = row
-            row(:) = a(:n, k + 1)
-            a(:n, k + 1) = a(:n, p)
-            a(:n, p) = row
+            ! Only entries crossing the diagonal in this swap need the lower triangle.
+            IF (k > 1) THEN
+               a(k + 2:p, k + 1) = -a(k + 1, k + 2:p)
+               a(p, k + 2:p - 1) = -a(k + 2:p - 1, p)
+            END IF
+            row(k + 1:n) = a(k + 1, k + 1:n)
+            a(k + 1, k + 1:n) = a(p, k + 1:n)
+            a(p, k + 1:n) = row(k + 1:n)
+            row(k:p) = a(k:p, k + 1)
+            a(k:p, k + 1) = a(k:p, p)
+            a(k:p, p) = row(k:p)
             sign_accum = -sign_accum
          END IF
          pivot = a(k, k + 1)
-         IF (ABS(pivot) <= 100.0_dp*EPSILON(1.0_dp)*MAXVAL(ABS(a(k:n, k:)))) RETURN
+         IF (ABS(pivot) <= 100.0_dp*EPSILON(1.0_dp)*scale) RETURN
          IF (pivot < 0.0_dp) sign_accum = -sign_accum
+         IF (k == n - 1) EXIT
+
+         ! Cache the pivot rows contiguously in the two retired columns. Update each
+         ! upper column independently and collect the next pivot scale in the same pass.
+         a(k + 2:n, k) = a(k, k + 2:n)
+         a(k + 2:n, k + 1) = a(k + 1, k + 2:n)
+         scale = 0.0_dp
+         finite = .TRUE.
+!$OMP PARALLEL DO DEFAULT(NONE) SHARED(A,k,n,pivot) PRIVATE(i,j) &
+!$OMP    REDUCTION(MAX:scale) REDUCTION(.AND.:finite) SCHEDULE(STATIC,8) IF(n-k > 256)
          DO j = k + 2, n
+            scale = MAX(scale, ABS(a(j, j)))
+!$OMP SIMD REDUCTION(MAX:scale) REDUCTION(.AND.:finite)
             DO i = k + 2, j - 1
-               a(i, j) = a(i, j) + (a(k + 1, i)*a(k, j) - a(k, i)*a(k + 1, j))/pivot
-               a(j, i) = -a(i, j)
+               a(i, j) = a(i, j) + (a(i, k + 1)*a(j, k) - a(i, k)*a(j, k + 1))/pivot
+               scale = MAX(scale, ABS(a(i, j)))
+               finite = finite .AND. ieee_is_finite(a(i, j))
             END DO
          END DO
-         IF (.NOT. ALL(ieee_is_finite(a(k:n, k:)))) RETURN
+!$OMP END PARALLEL DO
+         IF (.NOT. finite) RETURN
       END DO
       pf_sign = sign_accum
       status = 0
