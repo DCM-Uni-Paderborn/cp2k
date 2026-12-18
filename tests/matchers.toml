@@ -1813,6 +1813,11 @@ class   = 'GenericMatcher'
 pattern = 'SPECTRAL_LOCALIZER| QG-MARKER grid integral:'
 column  = 5
 
+[LOCALIZER_METRIC_INTEGRAL]
+class   = 'GenericMatcher'
+pattern = 'SPECTRAL_LOCALIZER| QG-METRIC grid integral:'
+column  = 5
+
 [QUADRATIC_GAP]
 class   = 'GenericMatcher'
 pattern = 'QUADRATIC_PSEUDOSPECTRUM| Gap [hartree]:'

@@ -3369,6 +3369,13 @@ CONTAINS
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="PERIODIC_METRIC", &
+                          description="For QUANTUM_GEOMETRY with FORMULATION PERIODIC, evaluate the finite-step "// &
+                          "gauge-invariant spread per primitive cell of the physical projector below each ENERGY. "// &
+                          "The in-plane trace uses a positive reciprocal stencil on MP_GRID, independent of ETA and POSITION.", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="FORMULATION", type_of_var=enum_t, &
                           description="FINITE uses Cartesian first moments for PERIODIC NONE. PERIODIC uses "// &
                           "analytic cos(G.r)/sin(G.r) integrals on a two- or three-dimensional Born-von-Karman torus. "// &
@@ -3528,7 +3535,8 @@ CONTAINS
                                        description="Print the marker density for each 2D GPW probe with QUANTUM_GEOMETRY. "// &
                                        "Periodic cubes cover the full MP_GRID torus. Finite systems also print the "// &
                                        "symmetrized in-plane metric density for the resolved projector below ENERGY. "// &
-                                       "File indices follow ENERGY, POSITION and KAPPA (periodic: ETA).", &
+                                       "File indices follow ENERGY, POSITION and KAPPA (periodic: ETA). "// &
+                                       "PERIODIC_METRIC adds one occupied spread density per ENERGY.", &
                                        print_level=debug_print_level + 1, filename="")
       CALL keyword_create(keyword, __LOCATION__, name="STRIDE", &
                           description="Sampling stride along each auxiliary grid axis. For periodic cubes the number "// &

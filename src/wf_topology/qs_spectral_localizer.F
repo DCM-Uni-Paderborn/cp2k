@@ -51,6 +51,7 @@ MODULE qs_spectral_localizer
    USE kinds,                           ONLY: dp,&
                                               int_8
    USE kpoint_types,                    ONLY: kpoint_type
+   USE kubo_projected,                  ONLY: projected_eigensystem
    USE localizer_sparse_inertia,        ONLY: sparse_inertia_type
    USE localizer_sparse_pfaffian,       ONLY: sparse_z2_evaluate
    USE mathconstants,                   ONLY: twopi
@@ -71,7 +72,8 @@ MODULE qs_spectral_localizer
    USE qs_ks_types,                     ONLY: get_ks_env,&
                                               qs_ks_env_type
    USE qs_localizer_torus,              ONLY: cell_coordinates,&
-                                              localizer_torus_operators
+                                              localizer_torus_operators,&
+                                              torus_metric_twists
    USE qs_moments,                      ONLY: build_berry_moment_matrix
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
@@ -123,10 +125,11 @@ CONTAINS
       INTEGER, ALLOCATABLE                               :: cols(:), rows(:)
       INTEGER, POINTER                                   :: grid(:)
       LOGICAL :: active, aii, cubes, do_kpoints, do_soc, explicit_scale, flatten, geometry, &
-         omit_headers, periodic_localizer, print_position, print_soc, time_reversal, torus, valid
+         omit_headers, periodic_localizer, periodic_metric, print_position, print_soc, &
+         time_reversal, torus, valid
       REAL(dp) :: build_energy, electronic_gap(2), eps_electronic_gap, eps_flattening, &
          flatten_residuals(4), flatten_scale, fraction, geometry_sigma, geometry_weight, &
-         local_point(3), pfaffian_residual, physical_ratio
+         local_point(3), pfaffian_residual, physical_ratio, weights(3)
       REAL(dp), ALLOCATABLE                              :: fields(:, :, :)
       REAL(KIND=dp)                                      :: eps_gap, eps_metric, gap, gap_upper, &
                                                             matrix_tolerance, metric_ratio
@@ -137,10 +140,12 @@ CONTAINS
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(dbcsr_p_type), POINTER                        :: cosines(:), image_matrices(:, :), &
                                                             matrix_ks(:), matrix_s(:), &
-                                                            positions(:), soc_matrices(:, :)
+                                                            positions(:), soc_matrices(:, :), &
+                                                            twists(:)
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(localizer_matrix_type)                        :: localizer, metric, physical_h(1), &
                                                             physical_metric
+      TYPE(localizer_matrix_type), ALLOCATABLE           :: operators(:)
       TYPE(localizer_matrix_type), POINTER               :: flat_hamiltonian
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(neighbor_list_set_p_type), POINTER            :: sab_orb(:)
@@ -238,6 +243,10 @@ CONTAINS
       IF (active) THEN
          CALL section_vals_val_get(section, 'SOLVER', i_val=solver)
          CALL section_vals_val_get(section, 'QUANTUM_GEOMETRY', l_val=geometry)
+         CALL section_vals_val_get(section, 'PERIODIC_METRIC', l_val=periodic_metric)
+         IF (periodic_metric .AND. (.NOT. geometry .OR. .NOT. periodic_localizer)) THEN
+            CPABORT('PERIODIC_METRIC requires periodic QUANTUM_GEOMETRY.')
+         END IF
          cube_section => section_vals_get_subs_vals(section, 'GEOMETRY_CUBES')
          cubes = BTEST(cp_print_key_should_output(logger%iter_info, cube_section, ''), cp_p_file)
          modes = 0
@@ -375,6 +384,9 @@ CONTAINS
       CALL section_vals_val_get(section, 'FLATTENING_SCALE', r_val=flatten_scale)
       CALL section_vals_val_get(section, 'EPS_FLATTENING', r_val=eps_flattening)
       CALL section_vals_val_get(section, 'EPS_ELECTRONIC_GAP', r_val=eps_electronic_gap)
+      IF (periodic_metric .AND. (.NOT. ieee_is_finite(eps_electronic_gap) .OR. eps_electronic_gap < 0.0_dp)) THEN
+         CPABORT('PERIODIC_METRIC requires nonnegative finite EPS_ELECTRONIC_GAP.')
+      END IF
       IF (flatten) THEN
          IF (.NOT. ALL(ieee_is_finite([flatten_scale, eps_flattening, eps_electronic_gap]))) THEN
             CPABORT('SPECTRAL_FLATTENING requires finite scales and tolerances.')
@@ -428,6 +440,25 @@ CONTAINS
          END IF
          IF (.NOT. do_soc) WRITE (output_unit, '(T2,A)') &
             'SPECTRAL_LOCALIZER| Real scalar Hamiltonian: no nonzero class A Chern index is expected.'
+      END IF
+      IF (periodic_metric) THEN
+         NULLIFY (twists)
+         CALL torus_metric_twists(qs_env, grid, directions(:2), twists, weights)
+         ALLOCATE (operators(SIZE(twists) + 1))
+         IF (do_soc) THEN
+            CALL localizer_ao_operators(matrix_ks(spin_channel)%matrix, matrix_s(1)%matrix, twists, &
+                                        operators, metric, soc_matrices)
+         ELSE
+            CALL localizer_ao_operators(matrix_ks(spin_channel)%matrix, matrix_s(1)%matrix, twists, operators, metric)
+         END IF
+         CALL dbcsr_deallocate_matrix_set(twists)
+         CALL projector_spread(qs_env, operators, metric, weights, energies, eps_electronic_gap, grid, &
+                               nao, do_soc, cubes, cube_section, output_unit)
+         DO axis = 1, SIZE(operators)
+            CALL localizer_dbcsr_release(operators(axis))
+         END DO
+         DEALLOCATE (operators)
+         CALL localizer_dbcsr_release(metric)
       END IF
       IF (flatten) THEN
          ALLOCATE (flat_hamiltonian)
@@ -688,6 +719,93 @@ CONTAINS
    END SUBROUTINE qs_scf_post_localizer
 
 ! **************************************************************************************************
+!> \brief Occupied finite-step metric in the physical, unflattened generalized eigensystem.
+!> \param qs_env Quickstep environment
+!> \param operators Hamiltonian followed by cosine and sine pairs
+!> \param metric Spin-extended AO overlap
+!> \param weights In-plane link weights
+!> \param energies Projector cuts
+!> \param tol Minimum resolved distance to a level
+!> \param grid Torus replication
+!> \param nao Scalar basis dimension
+!> \param soc Spinor calculation
+!> \param cubes Collocate the occupied kernel
+!> \param section Cube print key
+!> \param output_unit Localizer output
+! **************************************************************************************************
+   SUBROUTINE projector_spread(qs_env, operators, metric, weights, energies, tol, grid, nao, soc, cubes, section, output_unit)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(localizer_matrix_type), INTENT(INOUT)         :: operators(:), metric
+      REAL(dp), INTENT(IN)                               :: weights(3), energies(:), tol
+      INTEGER, INTENT(IN)                                :: grid(3), nao
+      LOGICAL, INTENT(IN)                                :: soc, cubes
+      TYPE(section_vals_type), POINTER                   :: section
+      INTEGER, INTENT(IN)                                :: output_unit
+
+      COMPLEX(dp), PARAMETER                             :: one = (1.0_dp, 0.0_dp), &
+                                                            zero = (0.0_dp, 0.0_dp)
+
+      COMPLEX(dp), ALLOCATABLE                           :: a(:, :), c(:, :), d(:, :), link(:, :), &
+                                                            overlap(:, :), tmp(:, :)
+      INTEGER                                            :: ie, j, k, n, occ, status
+      REAL(dp)                                           :: trace
+      REAL(dp), ALLOCATABLE                              :: fields(:, :, :), levels(:)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+
+      CALL get_qs_env(qs_env, para_env=para_env)
+      CALL localizer_dbcsr_dense(operators(1), para_env, a)
+      CALL localizer_dbcsr_dense(metric, para_env, overlap)
+      n = SIZE(a, 1)
+      IF (para_env%is_source()) THEN
+         ALLOCATE (c(n, n), levels(n))
+         CALL projected_eigensystem(a, overlap, levels, c, status)
+         IF (status /= 0) CPABORT('PERIODIC_METRIC: generalized eigensystem failed.')
+         IF (cubes) ALLOCATE (fields(n, n, 1))
+      END IF
+      DEALLOCATE (a, overlap)
+      DO ie = 1, SIZE(energies)
+         IF (para_env%is_source()) THEN
+            occ = COUNT(levels < energies(ie))
+            IF (occ == 0 .OR. occ == n .OR. MINVAL(ABS(levels - energies(ie))) <= tol) THEN
+               CPABORT('PERIODIC_METRIC requires ENERGY in a resolved internal gap.')
+            END IF
+            ALLOCATE (d(occ, occ), link(occ, occ), tmp(n, occ))
+            d = zero
+            DO k = 1, occ
+               d(k, k) = SUM(weights)
+            END DO
+         END IF
+         ! With M = X+iY in the occupied space, (M M^H + M^H M)/2 = X^2 + Y^2.
+         ! Keep the identity term exact, including leakage outside the finite AO span.
+         DO j = 2, SIZE(operators)
+            CALL localizer_dbcsr_dense(operators(j), para_env, a)
+            IF (para_env%is_source()) THEN
+               CALL zgemm('N', 'N', n, occ, n, one, a, n, c, n, zero, tmp, n)
+               CALL zgemm('C', 'N', occ, occ, n, one, c, n, tmp, n, zero, link, occ)
+               CALL zgemm('N', 'C', occ, occ, occ, CMPLX(-weights(j/2), 0.0_dp, dp), link, occ, link, occ, one, d, occ)
+            END IF
+            DEALLOCATE (a)
+         END DO
+         IF (para_env%is_source()) THEN
+            trace = SUM([(REAL(d(k, k), dp), k=1, occ)])
+            IF (output_unit > 0) THEN
+               WRITE (output_unit, '(T2,A,I0,A,I0)') 'SPECTRAL_LOCALIZER| Metric at ENERGY ', ie, ', occupied states: ', occ
+               WRITE (output_unit, '(T2,A,ES23.14)') 'SPECTRAL_LOCALIZER| Periodic metric per cell [bohr^2]: ', trace/PRODUCT(grid)
+            END IF
+            IF (cubes) THEN
+               ALLOCATE (a(n, n))
+               CALL zgemm('N', 'N', n, occ, occ, one, c, n, d, occ, zero, tmp, n)
+               CALL zgemm('N', 'C', n, n, occ, one, tmp, n, c, n, zero, a, n)
+               fields(:, :, 1) = REAL(a, dp)
+               DEALLOCATE (a)
+            END IF
+            DEALLOCATE (d, link, tmp)
+         END IF
+         IF (cubes) CALL geometry_cubes(qs_env, section, fields, nao, soc, ie, 0, 0, output_unit, .TRUE., grid, metric_only=.TRUE.)
+      END DO
+   END SUBROUTINE projector_spread
+
+! **************************************************************************************************
 !> \brief Collocate spin-traced AO kernels on the GPW grid, without touching the SCF density.
 !> \param qs_env Quickstep environment
 !> \param section Cube print key
@@ -700,8 +818,9 @@ CONTAINS
 !> \param output_unit Localizer output
 !> \param periodic Use the periodized Gaussian basis on the full torus
 !> \param replicas Torus dimensions in primitive cells
+!> \param metric_only Write only the periodic occupied spread, once per energy
 ! **************************************************************************************************
-   SUBROUTINE geometry_cubes(qs_env, section, fields, nao, soc, ie, ip, ik, output_unit, periodic, replicas)
+   SUBROUTINE geometry_cubes(qs_env, section, fields, nao, soc, ie, ip, ik, output_unit, periodic, replicas, metric_only)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(section_vals_type), POINTER                   :: section
       REAL(dp), ALLOCATABLE, INTENT(IN)                  :: fields(:, :, :)
@@ -710,6 +829,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: ie, ip, ik, output_unit
       LOGICAL, INTENT(IN)                                :: periodic
       INTEGER, INTENT(IN)                                :: replicas(3)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: metric_only
 
       CHARACTER(LEN=12), PARAMETER :: &
          labels(3) = [CHARACTER(LEN=12)::'QG-MARKER', 'QG-METRIC', 'QG-MODES']
@@ -719,7 +839,7 @@ CONTAINS
 
       CHARACTER(LEN=64)                                  :: name
       INTEGER                                            :: col, f, i, label, row, unit_nr
-      LOGICAL                                            :: transposed
+      LOGICAL                                            :: spread, transposed
       REAL(dp)                                           :: charge
       REAL(dp), ALLOCATABLE                              :: ao(:, :), zeff(:)
       REAL(dp), POINTER                                  :: block(:, :)
@@ -754,6 +874,9 @@ CONTAINS
          CALL dbcsr_copy(matrix, rho_ao(1)%matrix)
       END IF
       CALL section_vals_val_get(section, 'LEADING_MODES', i_val=i)
+      spread = .FALSE.
+      IF (PRESENT(metric_only)) spread = metric_only
+      IF (spread) i = 0
       DO f = 1, 1 + COUNT([.NOT. periodic, i > 0])
          IF (para_env%is_source()) THEN
             ao = fields(:nao, :nao, f)
@@ -761,7 +884,12 @@ CONTAINS
          END IF
          CALL para_env%bcast(ao, para_env%source)
          label = MERGE(3, f, periodic .AND. f == 2)
-         WRITE (name, '(A,3("-",I0))') TRIM(labels(label)), ie, ip, ik
+         IF (spread) THEN
+            label = 2
+            WRITE (name, '(A,"-",I0)') TRIM(labels(label)), ie
+         ELSE
+            WRITE (name, '(A,3("-",I0))') TRIM(labels(label)), ie, ip, ik
+         END IF
          IF (periodic) THEN
             unit_nr = cp_print_key_unit_nr(logger, section, "", extension=".cube", middle_name=TRIM(name), &
                                            file_position="REWIND", log_filename=.FALSE.)

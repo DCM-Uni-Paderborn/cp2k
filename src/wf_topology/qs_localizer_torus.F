@@ -45,7 +45,7 @@ MODULE qs_localizer_torus
    PRIVATE
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_localizer_torus'
    PUBLIC :: localizer_torus_operators, torus_translation_operators, torus_gaussian_window, &
-             torus_plane_geometry, cell_coordinates
+             torus_plane_geometry, cell_coordinates, torus_metric_twists
 CONTAINS
 
 ! **************************************************************************************************
@@ -80,6 +80,81 @@ CONTAINS
       reciprocal(:, 1) = twopi*(gram(2, 2)*vectors(:, 1) - gram(1, 2)*vectors(:, 2))/area**2
       reciprocal(:, 2) = twopi*(gram(1, 1)*vectors(:, 2) - gram(1, 2)*vectors(:, 1))/area**2
    END SUBROUTINE torus_plane_geometry
+
+! **************************************************************************************************
+!> \brief Positive finite differences for the metric trace on an oblique reciprocal lattice.
+!> \param qs_env Primitive environment
+!> \param grid Property torus
+!> \param directions Periodic axes
+!> \param twists Cosine and sine matrices for each positive link
+!> \param weights Weights of the opposite-link averages in bohr squared
+! **************************************************************************************************
+   SUBROUTINE torus_metric_twists(qs_env, grid, directions, twists, weights)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      INTEGER, INTENT(IN)                                :: grid(3), directions(2)
+      TYPE(dbcsr_p_type), POINTER                        :: twists(:)
+      REAL(dp), INTENT(OUT)                              :: weights(3)
+
+      INTEGER                                            :: h(3, 3), j, k, nimages
+      LOGICAL                                            :: do_kpoints
+      REAL(dp)                                           :: a, area, b, c, lengths(2), q(3, 3)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(dbcsr_p_type), POINTER                        :: cb(:, :), primitive_s(:, :), sb(:, :)
+      TYPE(kpoint_type), POINTER                         :: berry
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(neighbor_list_set_p_type), POINTER            :: pairs(:)
+      TYPE(qs_environment_type), POINTER                 :: qp
+
+      NULLIFY (qp, berry, cb, sb)
+      CALL get_qs_env(qs_env, do_kpoints=do_kpoints)
+      IF (do_kpoints) THEN
+         qp => qs_env
+      ELSE
+         CALL create_kp_from_gamma(qs_env, qp)
+      END IF
+      CALL get_qs_env(qp, cell=cell, para_env=para_env, sab_all=pairs, matrix_s_kp=primitive_s)
+      CALL torus_plane_geometry(cell, grid, directions, lengths, q(:, 1:2), area)
+      ! Gauss reduction preserves the lattice. Carry the integer harmonics along for the
+      ! cell phases. The three dyads then resolve the plane identity with nonnegative weights.
+      h = 0
+      h(directions(1), 1) = 1
+      h(directions(2), 2) = 1
+      DO
+         IF (DOT_PRODUCT(q(:, 1), q(:, 1)) > DOT_PRODUCT(q(:, 2), q(:, 2))) THEN
+            q(:, 1:2) = q(:, [2, 1])
+            h(:, 1:2) = h(:, [2, 1])
+         END IF
+         a = DOT_PRODUCT(q(:, 1), q(:, 1))
+         b = DOT_PRODUCT(q(:, 2), q(:, 2))
+         c = DOT_PRODUCT(q(:, 1), q(:, 2))
+         IF (ABS(c) <= a*(0.5_dp + 8*EPSILON(a))) EXIT
+         k = NINT(c/a)
+         q(:, 2) = q(:, 2) - k*q(:, 1)
+         h(:, 2) = h(:, 2) - k*h(:, 1)
+      END DO
+      k = MERGE(-1, 1, c > 0.0_dp)
+      q(:, 3) = q(:, 1) + k*q(:, 2)
+      h(:, 3) = h(:, 1) + k*h(:, 2)
+      weights = [b - ABS(c), a - ABS(c), ABS(c)]*(area/twopi**2)**2
+      ALLOCATE (twists(MERGE(6, 4, weights(3) > 0.0_dp)))
+      CALL kpoint_create(berry)
+      CALL kpoint_init_cell_index(berry, pairs, para_env, nimages)
+      DO j = 1, SIZE(twists)/2
+         DO k = 2*j - 1, 2*j
+            ALLOCATE (twists(k)%matrix)
+            CALL create_torus(primitive_s(1, 1)%matrix, PRODUCT(grid), twists(k)%matrix)
+         END DO
+         CALL build_berry_kpoint_matrix(qp, cb, sb, q(:, j), ordered=.TRUE., ordered_kpoints=berry)
+         CALL lift_berry(cb, sb, berry%index_to_cell, grid, 0, twists(2*j - 1)%matrix, twists(2*j)%matrix, h(:, j))
+         CALL dbcsr_deallocate_matrix_set(cb)
+         CALL dbcsr_deallocate_matrix_set(sb)
+      END DO
+      CALL kpoint_release(berry)
+      IF (.NOT. do_kpoints) THEN
+         CALL qs_env_release(qp)
+         DEALLOCATE (qp)
+      END IF
+   END SUBROUTINE torus_metric_twists
 
 ! **************************************************************************************************
 !> \brief Analytic AO matrix of a normalized periodized Gaussian in two lattice coordinates.
