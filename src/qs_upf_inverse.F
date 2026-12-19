@@ -1082,11 +1082,15 @@ CONTAINS
       COMPLEX(dp), POINTER                               :: field_gradient(:, :, :), &
                                                             field_laplacian(:, :), &
                                                             field_laplacian_response(:, :)
-      INTEGER                                            :: atom, axis, center, first, i, ikind, &
-                                                            last, nao, npoint, nproj
+      INTEGER                                            :: atom, axis, center, cfirst, clast, &
+                                                            first, hi, i, ikind, ipgf, iset, last, &
+                                                            lo, nao, ncart, npoint, nproj, rfirst, &
+                                                            rlast
       LOGICAL                                            :: calculate_gradient, calculate_response, &
                                                             gaussian_only
-      REAL(dp)                                           :: factor
+      REAL(dp)                                           :: factor, radius
+      REAL(dp), ALLOCATABLE, TARGET                      :: coefficients(:, :)
+      TYPE(gto_basis_set_type)                           :: basis
 
       CPASSERT(frame%atom_local .OR. frame%inverse%ready)
       CPASSERT(SIZE(points, 1) == 3)
@@ -1134,27 +1138,78 @@ CONTAINS
       DO atom = 1, SIZE(frame%bases)
          first = frame%ao_first(atom)
          last = frame%ao_last(atom)
-         IF (calculate_gradient) field_gradient => gc(:, first:last, :)
-         IF (ALLOCATED(lc)) field_laplacian => lc(:, first:last)
-         IF (ALLOCATED(dlc)) field_laplacian_response => dlc(:, first:last)
-         IF (PRESENT(gradient_response)) THEN
-            CALL gaussian_basis_fields_periodic(frame%bases(atom)%gto_basis_set, points, frame%positions(:, atom), &
-                                                frame%cell, frame%images, frame%reduced_k, chi(:, first:last), &
-                                                field_gradient, dchi(:, first:last), dgc(:, first:last, :), &
-                                                point_response, atom_response(:, atom), cell_response, reduced_k_response, &
-                                                laplacian=field_laplacian, laplacian_response=field_laplacian_response)
-         ELSE IF (calculate_response) THEN
-            CALL gaussian_basis_fields_periodic(frame%bases(atom)%gto_basis_set, points, frame%positions(:, atom), &
-                                                frame%cell, frame%images, frame%reduced_k, chi(:, first:last), &
-                                                field_gradient, response=dchi(:, first:last), &
-                                                point_response=point_response, center_response=atom_response(:, atom), &
-                                                cell_response=cell_response, reduced_k_response=reduced_k_response, &
-                                                laplacian=field_laplacian, laplacian_response=field_laplacian_response)
-         ELSE
-            CALL gaussian_basis_fields_periodic(frame%bases(atom)%gto_basis_set, points, frame%positions(:, atom), &
-                                                frame%cell, frame%images, frame%reduced_k, chi(:, first:last), field_gradient, &
-                                                laplacian=field_laplacian)
+         basis = frame%bases(atom)%gto_basis_set
+         radius = 0.0_dp
+         IF (PRESENT(row_center) .AND. .NOT. frame%direct .AND. ASSOCIATED(basis%pgf_radius)) THEN
+            DO center = 1, SIZE(frame%center_atoms)
+               IF (frame%center_atoms(center) /= atom) CYCLE
+               radius = frame%delta_cache(frame%center_kinds(center))%radius
+               EXIT
+            END DO
          END IF
+         ! The tight Gaussian part and the partial-wave difference must be sampled
+         ! with the same moving quadrature. Leave all other contractions unchanged.
+         lo = 1
+         DO WHILE (lo <= npoint)
+            hi = npoint
+            IF (radius > 0.0_dp) THEN
+               hi = lo
+               DO WHILE (hi < npoint)
+                  IF (row_center(hi + 1) /= row_center(lo)) EXIT
+                  hi = hi + 1
+               END DO
+               factor = 0.5_dp
+               IF (row_center(lo) == center) factor = 1.0_dp
+               IF (row_center(lo) == 0 .OR. row_center(lo) == -center) factor = 0.0_dp
+               basis%sphi => frame%bases(atom)%gto_basis_set%sphi
+               IF (factor /= 1.0_dp) THEN
+                  DO iset = 1, basis%nset
+                     ncart = ncoset(basis%lmax(iset))
+                     cfirst = basis%first_sgf(1, iset)
+                     clast = basis%last_sgf(basis%nshell(iset), iset)
+                     DO ipgf = 1, basis%npgf(iset)
+                        IF (basis%pgf_radius(ipgf, iset) <= 0.0_dp .OR. basis%pgf_radius(ipgf, iset) >= radius) CYCLE
+                        IF (basis%zet(ipgf, iset) > frame%max_compact_exponent) CYCLE
+                        IF (.NOT. ALLOCATED(coefficients)) THEN
+                           ALLOCATE (coefficients, SOURCE=basis%sphi)
+                           basis%sphi => coefficients
+                        END IF
+                        rlast = ipgf*ncart
+                        rfirst = rlast - ncart + 1
+                        coefficients(rfirst:rlast, cfirst:clast) = factor*coefficients(rfirst:rlast, cfirst:clast)
+                     END DO
+                  END DO
+               END IF
+            END IF
+            IF (calculate_gradient) field_gradient => gc(lo:hi, first:last, :)
+            IF (ALLOCATED(lc)) field_laplacian => lc(lo:hi, first:last)
+            IF (ALLOCATED(dlc)) field_laplacian_response => dlc(lo:hi, first:last)
+            IF (PRESENT(gradient_response)) THEN
+               CALL gaussian_basis_fields_periodic(basis, points(:, lo:hi), frame%positions(:, atom), &
+                                                   frame%cell, frame%images, frame%reduced_k, chi(lo:hi, first:last), &
+                                                   field_gradient, dchi(lo:hi, first:last), dgc(lo:hi, first:last, :), &
+                                                   point_response(:, lo:hi), atom_response(:, atom), cell_response, &
+                                                   reduced_k_response, &
+                                                   laplacian=field_laplacian, laplacian_response=field_laplacian_response)
+            ELSE IF (calculate_response) THEN
+               CALL gaussian_basis_fields_periodic(basis, points(:, lo:hi), frame%positions(:, atom), &
+                                                   frame%cell, frame%images, frame%reduced_k, chi(lo:hi, first:last), &
+                                                   field_gradient, response=dchi(lo:hi, first:last), &
+                                                   point_response=point_response(:, lo:hi), &
+                                                   center_response=atom_response(:, atom), &
+                                                   cell_response=cell_response, reduced_k_response=reduced_k_response, &
+                                                   laplacian=field_laplacian, laplacian_response=field_laplacian_response)
+            ELSE
+               CALL gaussian_basis_fields_periodic(basis, points(:, lo:hi), frame%positions(:, atom), &
+                                                   frame%cell, frame%images, frame%reduced_k, chi(lo:hi, first:last), &
+                                                   field_gradient, laplacian=field_laplacian)
+            END IF
+            IF (ALLOCATED(coefficients)) THEN
+               NULLIFY (basis%sphi)
+               DEALLOCATE (coefficients)
+            END IF
+            lo = hi + 1
+         END DO
       END DO
       IF (PRESENT(gaussian)) THEN
          CPASSERT(ALL(SHAPE(gaussian) == [npoint, nao]))

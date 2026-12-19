@@ -143,6 +143,10 @@ CONTAINS
       IF (info /= 0) RETURN
       IF (PRESENT(refine)) THEN
          IF (refine .AND. .NOT. frame%ao%direct .AND. ALL(frame%ao%periodicity == 1)) THEN
+            ! For a primitive exp(-a*r**2), the first alias of its square on the refined
+            ! lattice scales as exp(-subdivisions**2*cutoff/a). Use the requested cutoff
+            ! so the selection is fixed under strain. Leave unresolved terms on their original grid.
+            frame%ao%max_compact_exponent = subdivisions**2*grid%cutoff/(-LOG(SQRT(EPSILON(1.0_dp))))
             CALL reconstruction_quadrature(frame, points, weights)
             CALL MOVE_ALLOC(points, frame%orbital_points)
             CALL MOVE_ALLOC(weights, frame%orbital_weights)

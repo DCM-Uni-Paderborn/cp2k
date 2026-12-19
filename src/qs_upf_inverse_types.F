@@ -56,6 +56,7 @@ MODULE qs_upf_inverse_types
    TYPE qs_upf_inverse_type
       TYPE(upf_inverse_type) :: inverse
       LOGICAL :: atom_local = .FALSE., direct = .FALSE., fields_stored = .TRUE.
+      REAL(dp) :: max_compact_exponent = 0.0_dp
       TYPE(upf_inverse_atomic_type), ALLOCATABLE :: atomic_cache(:)
       TYPE(qs_upf_inverse_atom_grid_ref_type), ALLOCATABLE :: defining_atom_grids(:)
       REAL(dp), ALLOCATABLE :: center_rotations(:, :, :)
