@@ -515,11 +515,19 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="UPF_INVERSE_HIGH_ORDER", &
+      CALL keyword_create(keyword, __LOCATION__, name="UPF_INVERSE_COMPACT", &
                           description="For periodic USPP and PAW with INVERSE or INVERSE_1C, integrate compact "// &
-                          "Gaussian primitives together with the atomic reconstruction and use a grid transfer "// &
-                          "that reproduces polynomials through degree five. Mixed GTH systems use only the higher-order "// &
-                          "transfer. Check CUTOFF convergence for tight bases.", &
+                          "Gaussian primitives on the moving grids of the atomic reconstruction. "// &
+                          "The basis and interpolation order are unchanged. Mixed GTH systems retain the native "// &
+                          "Gaussian quadrature. Check CUTOFF convergence for tight bases.", &
+                          usage="UPF_INVERSE_COMPACT TRUE", default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="UPF_INVERSE_HIGH_ORDER", &
+                          description="For periodic USPP and PAW with INVERSE or INVERSE_1C, increase the polynomial "// &
+                          "degree reproduced by the grid transfer from three to five. Set UPF_INVERSE_COMPACT "// &
+                          "separately to include compact Gaussian primitives on the moving grids.", &
                           usage="UPF_INVERSE_HIGH_ORDER TRUE", default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)

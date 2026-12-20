@@ -148,7 +148,7 @@ CONTAINS
       IF (PRESENT(refine)) THEN
          IF (refine .AND. .NOT. frame%ao%direct .AND. ALL(frame%ao%periodicity == 1)) THEN
             CALL get_ks_env(ks_env, dft_control=control)
-            IF (control%qs_control%upf_inverse_high_order) CALL qs_upf_inverse_split_basis(ks_env, frame%ao)
+            IF (control%qs_control%upf_inverse_compact) CALL qs_upf_inverse_split_basis(ks_env, frame%ao)
             CALL reconstruction_quadrature(frame, points, weights, control%qs_control%upf_inverse_high_order)
             CALL MOVE_ALLOC(points, frame%orbital_points)
             CALL MOVE_ALLOC(weights, frame%orbital_weights)

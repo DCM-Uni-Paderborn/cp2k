@@ -1257,6 +1257,7 @@ CONTAINS
       CALL section_vals_val_get(qs_section, "EXTRAPOLATION_ORDER", i_val=qs_control%wf_extrapolation_order)
 
       CALL section_vals_val_get(qs_section, "USPP_METHOD", i_val=qs_control%uspp_method)
+      CALL section_vals_val_get(qs_section, "UPF_INVERSE_COMPACT", l_val=qs_control%upf_inverse_compact)
       CALL section_vals_val_get(qs_section, "UPF_INVERSE_HIGH_ORDER", l_val=qs_control%upf_inverse_high_order)
 
       !Method
