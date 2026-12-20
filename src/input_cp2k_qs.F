@@ -515,6 +515,15 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
+      CALL keyword_create(keyword, __LOCATION__, name="UPF_INVERSE_HIGH_ORDER", &
+                          description="For periodic USPP and PAW with INVERSE or INVERSE_1C, integrate compact "// &
+                          "Gaussian primitives together with the atomic reconstruction and use a grid transfer "// &
+                          "that reproduces polynomials through degree five. Mixed GTH systems use only the higher-order "// &
+                          "transfer. Check CUTOFF convergence for tight bases.", &
+                          usage="UPF_INVERSE_HIGH_ORDER TRUE", default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
       CALL keyword_create(keyword, __LOCATION__, name="UPF_ANGULAR_REFERENCE_CELL", &
                           description="Reference lattice for the angular quadrature of original USPP and PAW. "// &
                           "Restart files retain the three lattice vectors independently of the FFT grid. "// &

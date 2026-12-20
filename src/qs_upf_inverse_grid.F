@@ -11,6 +11,7 @@
 !>        AO columns and the returned dense operators remain replicated.
 ! **************************************************************************************************
 MODULE qs_upf_inverse_grid
+   USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_create, dbcsr_desymmetrize, dbcsr_finalize, dbcsr_get_info, &
         dbcsr_get_stored_coordinates, dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, &
@@ -29,13 +30,15 @@ MODULE qs_upf_inverse_grid
                                               PW_MODE_LOCAL,&
                                               pw_grid_type
    USE pw_types,                        ONLY: pw_r3d_rs_type
-   USE qs_ks_types,                     ONLY: qs_ks_env_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
    USE qs_upf_inverse,                  ONLY: max_point_field_bytes,&
                                               qs_upf_inverse_block_size,&
                                               qs_upf_inverse_evaluate,&
                                               qs_upf_inverse_from_ks,&
                                               qs_upf_inverse_release,&
                                               qs_upf_inverse_response,&
+                                              qs_upf_inverse_split_basis,&
                                               qs_upf_inverse_type
    USE qs_upf_inverse_augmentation,     ONLY: qs_upf_inverse_augmentation_collocate,&
                                               qs_upf_inverse_augmentation_fourier_collocate,&
@@ -108,6 +111,7 @@ CONTAINS
 
       INTEGER                                            :: ix, iy, iz, n, point
       REAL(dp), ALLOCATABLE                              :: points(:, :), weights(:)
+      TYPE(dft_control_type), POINTER                    :: control
       TYPE(mp_comm_type)                                 :: comm
 
       frame%bounds = grid%bounds
@@ -143,11 +147,9 @@ CONTAINS
       IF (info /= 0) RETURN
       IF (PRESENT(refine)) THEN
          IF (refine .AND. .NOT. frame%ao%direct .AND. ALL(frame%ao%periodicity == 1)) THEN
-            ! For a primitive exp(-a*r**2), the first alias of its square on the refined
-            ! lattice scales as exp(-subdivisions**2*cutoff/a). Use the requested cutoff
-            ! so the selection is fixed under strain. Leave unresolved terms on their original grid.
-            frame%ao%max_compact_exponent = subdivisions**2*grid%cutoff/(-LOG(SQRT(EPSILON(1.0_dp))))
-            CALL reconstruction_quadrature(frame, points, weights)
+            CALL get_ks_env(ks_env, dft_control=control)
+            IF (control%qs_control%upf_inverse_high_order) CALL qs_upf_inverse_split_basis(ks_env, frame%ao)
+            CALL reconstruction_quadrature(frame, points, weights, control%qs_control%upf_inverse_high_order)
             CALL MOVE_ALLOC(points, frame%orbital_points)
             CALL MOVE_ALLOC(weights, frame%orbital_weights)
             ALLOCATE (frame%row_center(SIZE(frame%orbital_weights)))
@@ -164,10 +166,12 @@ CONTAINS
 !> \param frame Prepared inverse frame that owns the interpolation stencils.
 !> \param points Native grid followed by two copies of each atom-centered sample.
 !> \param weights Signed integration weights for the orbital products.
+!> \param high_order Cancel the fourth moment of the grid transfer as well as the second.
 ! **************************************************************************************************
-   SUBROUTINE reconstruction_quadrature(frame, points, weights)
+   SUBROUTINE reconstruction_quadrature(frame, points, weights, high_order)
       TYPE(qs_upf_inverse_grid_type), INTENT(INOUT)      :: frame
       REAL(dp), ALLOCATABLE, INTENT(INOUT)               :: points(:, :), weights(:)
+      LOGICAL, INTENT(IN)                                :: high_order
 
       INTEGER :: axis, base(3), box(3), center, count, extent(3), &
          grid_indices(interpolation_order, 3), i, info, j, kind, n, nc, owner(3), pass, q(3), &
@@ -197,7 +201,8 @@ CONTAINS
                DO axis = 1, 3
                   DO j = 1, subdivisions
                      fraction = MODULO(origin(axis) + (j - 0.5_dp)/subdivisions, 1.0_dp)
-                     CALL cardinal_stencil(fraction, frame%stencil(:, j, axis, center), frame%dstencil(:, j, axis, center))
+                     CALL cardinal_stencil(fraction, frame%stencil(:, j, axis, center), frame%dstencil(:, j, axis, center), &
+                                           high_order)
                   END DO
                END DO
             END IF
@@ -292,18 +297,22 @@ CONTAINS
 !> \param t Fractional position between neighboring grid nodes.
 !> \param weights Interpolation weights on the eight nearest nodes.
 !> \param derivatives Derivative of the weights with respect to t.
+!> \param high_order Use the fourth-moment correction.
 ! **************************************************************************************************
-   SUBROUTINE cardinal_stencil(t, weights, derivatives)
+   SUBROUTINE cardinal_stencil(t, weights, derivatives, high_order)
       REAL(dp), INTENT(IN)                               :: t
       REAL(dp), INTENT(OUT) :: weights(interpolation_order), derivatives(interpolation_order)
+      LOGICAL, INTENT(IN)                                :: high_order
 
-      REAL(dp), PARAMETER :: second_moment = REAL(interpolation_order, dp)/24.0_dp
+      REAL(dp), PARAMETER :: &
+         fourth = REAL(interpolation_order*(5*interpolation_order + 2), dp)/5760.0_dp, &
+         second = REAL(interpolation_order, dp)/24.0_dp
 
       INTEGER                                            :: cell, degree, j
-      REAL(dp) :: b(-interpolation_order:3, 0:interpolation_order - 1), curvature, third
+      REAL(dp) :: b(-interpolation_order:5, 0:interpolation_order - 1), d2, d3, d4, d5
 
-      ! Cardinal B-splines with their second moment removed. Low spatial frequencies
-      ! are reproduced through cubic order while unresolved frequencies are attenuated.
+      ! Invert sinc(k/2)**interpolation_order through the quadratic or quartic term.
+      ! Both choices use the same eight points for interpolation and its adjoint.
       degree = interpolation_order - 1
       b = 0.0_dp
       b(0, 0) = 1.0_dp
@@ -314,10 +323,15 @@ CONTAINS
       END DO
       DO j = 1, interpolation_order
          cell = j - interpolation_order
-         curvature = b(cell, degree - 2) - 2*b(cell + 1, degree - 2) + b(cell + 2, degree - 2)
-         third = b(cell, degree - 3) - 3*b(cell + 1, degree - 3) + 3*b(cell + 2, degree - 3) - b(cell + 3, degree - 3)
-         weights(j) = b(cell, degree) - second_moment*curvature
-         derivatives(j) = b(cell, degree - 1) - b(cell + 1, degree - 1) - second_moment*third
+         d2 = b(cell, degree - 2) - 2*b(cell + 1, degree - 2) + b(cell + 2, degree - 2)
+         d3 = b(cell, degree - 3) - 3*b(cell + 1, degree - 3) + 3*b(cell + 2, degree - 3) - b(cell + 3, degree - 3)
+         weights(j) = b(cell, degree) - second*d2
+         derivatives(j) = b(cell, degree - 1) - b(cell + 1, degree - 1) - second*d3
+         IF (.NOT. high_order) CYCLE
+         d4 = DOT_PRODUCT([1, -4, 6, -4, 1], b(cell:cell + 4, degree - 4))
+         d5 = DOT_PRODUCT([1, -5, 10, -10, 5, -1], b(cell:cell + 5, degree - 5))
+         weights(j) = weights(j) + fourth*d4
+         derivatives(j) = derivatives(j) + fourth*d5
       END DO
    END SUBROUTINE cardinal_stencil
 

@@ -53,10 +53,15 @@ MODULE qs_upf_inverse_types
       REAL(dp), ALLOCATABLE :: directions(:, :), weighted_harmonics(:, :)
    END TYPE nc_coupling_grid_type
 
+   TYPE split_contraction_type
+      REAL(dp), ALLOCATABLE :: smooth(:, :), half(:, :)
+   END TYPE split_contraction_type
+
    TYPE qs_upf_inverse_type
       TYPE(upf_inverse_type) :: inverse
       LOGICAL :: atom_local = .FALSE., direct = .FALSE., fields_stored = .TRUE.
-      REAL(dp) :: max_compact_exponent = 0.0_dp
+      INTEGER, ALLOCATABLE :: compact_center(:)
+      TYPE(split_contraction_type), ALLOCATABLE :: contractions(:)
       TYPE(upf_inverse_atomic_type), ALLOCATABLE :: atomic_cache(:)
       TYPE(qs_upf_inverse_atom_grid_ref_type), ALLOCATABLE :: defining_atom_grids(:)
       REAL(dp), ALLOCATABLE :: center_rotations(:, :, :)

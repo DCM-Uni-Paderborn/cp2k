@@ -56,7 +56,7 @@ MODULE qs_upf_inverse
    INTEGER(KIND=int_8), PARAMETER :: max_point_field_bytes = 128_int_8*1024*1024
 
    PUBLIC :: qs_upf_inverse_type, qs_upf_inverse_prepare, qs_upf_inverse_from_ks
-   PUBLIC :: qs_upf_inverse_response, qs_upf_inverse_release
+   PUBLIC :: qs_upf_inverse_response, qs_upf_inverse_release, qs_upf_inverse_split_basis
    PUBLIC :: qs_upf_inverse_projection_adjoint, qs_upf_inverse_projection_contract
    PUBLIC :: qs_upf_inverse_evaluate, qs_upf_inverse_center_fields
    PUBLIC :: qs_upf_inverse_atomic_overlap
@@ -1033,6 +1033,61 @@ CONTAINS
    END SUBROUTINE qs_upf_inverse_atomic_operators
 
 ! **************************************************************************************************
+!> \brief Split Gaussian contractions once per kind for the signed reconstruction quadrature.
+!> \param ks_env Quickstep environment identifying mixed GTH systems.
+!> \param frame Inverse frame with the radial support of each partial-wave difference.
+! **************************************************************************************************
+   SUBROUTINE qs_upf_inverse_split_basis(ks_env, frame)
+      TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
+      TYPE(qs_upf_inverse_type), INTENT(INOUT)           :: frame
+
+      INTEGER                                            :: atom, center, cfirst, clast, ipgf, iset, &
+                                                            kind, ncart, rfirst, rlast
+      REAL(dp)                                           :: radius
+      TYPE(gto_basis_set_type), POINTER                  :: basis
+      TYPE(qs_kind_type), POINTER                        :: kinds(:)
+      LOGICAL :: visited(SIZE(frame%delta_cache))
+
+      ! Local GTH terms subtract a Gaussian-only matrix on the native grid.
+      ! Use the same Gaussian quadrature for this subtraction and its response.
+      CALL get_ks_env(ks_env, qs_kind_set=kinds)
+      DO kind = 1, SIZE(kinds)
+         IF (.NOT. kinds(kind)%ghost .AND. ASSOCIATED(kinds(kind)%gth_potential)) RETURN
+      END DO
+      ALLOCATE (frame%contractions(SIZE(frame%delta_cache)), frame%compact_center(SIZE(frame%bases)))
+      frame%compact_center = 0
+      visited = .FALSE.
+      DO center = 1, SIZE(frame%center_atoms)
+         atom = frame%center_atoms(center)
+         kind = frame%center_kinds(center)
+         radius = frame%delta_cache(kind)%radius
+         basis => frame%bases(atom)%gto_basis_set
+         IF (radius <= 0.0_dp .OR. .NOT. ASSOCIATED(basis%pgf_radius)) CYCLE
+         ASSOCIATE (split => frame%contractions(kind))
+            IF (.NOT. visited(kind)) THEN
+               visited(kind) = .TRUE.
+               ! Keep the split fixed across cutoffs and strains. Only move primitives
+               ! whose screened support is entirely inside the reconstruction region.
+               DO iset = 1, basis%nset
+                  ncart = ncoset(basis%lmax(iset))
+                  cfirst = basis%first_sgf(1, iset)
+                  clast = basis%last_sgf(basis%nshell(iset), iset)
+                  DO ipgf = 1, basis%npgf(iset)
+                     IF (basis%pgf_radius(ipgf, iset) <= 0.0_dp .OR. basis%pgf_radius(ipgf, iset) >= radius) CYCLE
+                     IF (.NOT. ALLOCATED(split%smooth)) ALLOCATE (split%smooth, SOURCE=basis%sphi)
+                     rlast = ipgf*ncart
+                     rfirst = rlast - ncart + 1
+                     split%smooth(rfirst:rlast, cfirst:clast) = 0.0_dp
+                  END DO
+               END DO
+               IF (ALLOCATED(split%smooth)) ALLOCATE (split%half, SOURCE=0.5_dp*(split%smooth + basis%sphi))
+            END IF
+            IF (ALLOCATED(split%smooth)) frame%compact_center(atom) = center
+         END ASSOCIATE
+      END DO
+   END SUBROUTINE qs_upf_inverse_split_basis
+
+! **************************************************************************************************
 !> \brief Evaluate another point batch with the existing inverse transformation.
 !>        Point values and gradients use the original frame's W and fixed image set.
 !>        A geometry response requires dW from that frame's defining quadrature, rather than
@@ -1060,7 +1115,7 @@ CONTAINS
                                       point_response, atom_response, cell_response, reduced_k_response, &
                                       coefficients_response, gaussian, gaussian_gradient, &
                                       gaussian_response, gaussian_gradient_response, laplacian, laplacian_response, row_center)
-      TYPE(qs_upf_inverse_type), INTENT(IN)              :: frame
+      TYPE(qs_upf_inverse_type), INTENT(IN), TARGET      :: frame
       REAL(dp), INTENT(IN)                               :: points(:, :)
       COMPLEX(dp), INTENT(OUT)                           :: soft(:, :)
       COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: gradient(:, :, :), soft_response(:, :), &
@@ -1082,14 +1137,11 @@ CONTAINS
       COMPLEX(dp), POINTER                               :: field_gradient(:, :, :), &
                                                             field_laplacian(:, :), &
                                                             field_laplacian_response(:, :)
-      INTEGER                                            :: atom, axis, center, cfirst, clast, &
-                                                            first, hi, i, ikind, ipgf, iset, last, &
-                                                            lo, nao, ncart, npoint, nproj, rfirst, &
-                                                            rlast
+      INTEGER                                            :: atom, axis, center, first, hi, i, ikind, &
+                                                            last, lo, nao, npoint, nproj
       LOGICAL                                            :: calculate_gradient, calculate_response, &
                                                             gaussian_only
-      REAL(dp)                                           :: factor, radius
-      REAL(dp), ALLOCATABLE, TARGET                      :: coefficients(:, :)
+      REAL(dp)                                           :: factor
       TYPE(gto_basis_set_type)                           :: basis
 
       CPASSERT(frame%atom_local .OR. frame%inverse%ready)
@@ -1139,46 +1191,26 @@ CONTAINS
          first = frame%ao_first(atom)
          last = frame%ao_last(atom)
          basis = frame%bases(atom)%gto_basis_set
-         radius = 0.0_dp
-         IF (PRESENT(row_center) .AND. .NOT. frame%direct .AND. ASSOCIATED(basis%pgf_radius)) THEN
-            DO center = 1, SIZE(frame%center_atoms)
-               IF (frame%center_atoms(center) /= atom) CYCLE
-               radius = frame%delta_cache(frame%center_kinds(center))%radius
-               EXIT
-            END DO
-         END IF
-         ! The tight Gaussian part and the partial-wave difference must be sampled
-         ! with the same moving quadrature. Leave all other contractions unchanged.
+         center = 0
+         IF (PRESENT(row_center) .AND. ALLOCATED(frame%compact_center)) center = frame%compact_center(atom)
          lo = 1
          DO WHILE (lo <= npoint)
             hi = npoint
-            IF (radius > 0.0_dp) THEN
+            IF (center > 0) THEN
                hi = lo
                DO WHILE (hi < npoint)
                   IF (row_center(hi + 1) /= row_center(lo)) EXIT
                   hi = hi + 1
                END DO
-               factor = 0.5_dp
-               IF (row_center(lo) == center) factor = 1.0_dp
-               IF (row_center(lo) == 0 .OR. row_center(lo) == -center) factor = 0.0_dp
-               basis%sphi => frame%bases(atom)%gto_basis_set%sphi
-               IF (factor /= 1.0_dp) THEN
-                  DO iset = 1, basis%nset
-                     ncart = ncoset(basis%lmax(iset))
-                     cfirst = basis%first_sgf(1, iset)
-                     clast = basis%last_sgf(basis%nshell(iset), iset)
-                     DO ipgf = 1, basis%npgf(iset)
-                        IF (basis%pgf_radius(ipgf, iset) <= 0.0_dp .OR. basis%pgf_radius(ipgf, iset) >= radius) CYCLE
-                        IF (basis%zet(ipgf, iset) > frame%max_compact_exponent) CYCLE
-                        IF (.NOT. ALLOCATED(coefficients)) THEN
-                           ALLOCATE (coefficients, SOURCE=basis%sphi)
-                           basis%sphi => coefficients
-                        END IF
-                        rlast = ipgf*ncart
-                        rfirst = rlast - ncart + 1
-                        coefficients(rfirst:rlast, cfirst:clast) = factor*coefficients(rfirst:rlast, cfirst:clast)
-                     END DO
-                  END DO
+               ! As for the partial-wave differences, count each interatomic
+               ! product half on each center, even when their supports overlap.
+               ikind = frame%center_kinds(center)
+               IF (row_center(lo) == center) THEN
+                  basis%sphi => frame%bases(atom)%gto_basis_set%sphi
+               ELSE IF (row_center(lo) == 0 .OR. row_center(lo) == -center) THEN
+                  basis%sphi => frame%contractions(ikind)%smooth
+               ELSE
+                  basis%sphi => frame%contractions(ikind)%half
                END IF
             END IF
             IF (calculate_gradient) field_gradient => gc(lo:hi, first:last, :)
@@ -1203,10 +1235,6 @@ CONTAINS
                CALL gaussian_basis_fields_periodic(basis, points(:, lo:hi), frame%positions(:, atom), &
                                                    frame%cell, frame%images, frame%reduced_k, chi(lo:hi, first:last), &
                                                    field_gradient, laplacian=field_laplacian)
-            END IF
-            IF (ALLOCATED(coefficients)) THEN
-               NULLIFY (basis%sphi)
-               DEALLOCATE (coefficients)
             END IF
             lo = hi + 1
          END DO
