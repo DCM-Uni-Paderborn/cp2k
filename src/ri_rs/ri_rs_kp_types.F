@@ -17,12 +17,15 @@ MODULE ri_rs_kp_types
    USE cp_fm_struct,                    ONLY: cp_fm_struct_type
    USE cp_fm_types,                     ONLY: cp_fm_release,&
                                               cp_fm_type
+   USE fft_tools,                       ONLY: fft_deallocate
    USE kinds,                           ONLY: dp,&
                                               int_1,&
                                               int_8
-   USE kpoint_lattice_fft,              ONLY: k_grid_to_cell_work_type,&
+   USE kpoint_lattice_fft,              ONLY: k_grid_to_cell_release,&
+                                              k_grid_to_cell_work_type,&
                                               lattice_fft_profile_type
    USE kpoint_types,                    ONLY: kpoint_type
+   USE local_gemm_api,                  ONLY: local_gemm_pool_type
    USE ri_rs_types,                     ONLY: ri_rs_env
 #include "../base/base_uses.f90"
 
@@ -34,16 +37,21 @@ MODULE ri_rs_kp_types
    PUBLIC :: analytic_pair_type, ao_image_type, quadrature_block_values_type, X_ll_fft_batch_type, &
              X_ll_fft_type, ll_segment_type, grid_blocks_type, &
              radial_interpolation_type, ri_matrix_of_q_type, ri_rs_kp_type, space_group_type, &
-             d_lP_quadrature_grid_type, ri_rs_kp_release, ri_rs_translation_map_type
+             d_lP_quadrature_grid_type, ri_rs_kp_release, ri_rs_translation_map_type, &
+             X_ll_fft_release
 
    ! Fit coefficients Z_lP(q) and RI matrices of RI-RS with k-points
    TYPE ri_rs_kp_type
-      ! References to data of the caller, never released here; kpoints is also the q mesh. ri_rs
-      ! holds the ranks, output unit, atoms, cell, basis sets and RI metric
-      TYPE(kpoint_type), POINTER                :: kpoints => NULL()
+      ! References to data of the caller, never released here. kpoints is the k mesh of the
+      ! orbitals; qpoints is the mesh of the momentum transfers q = k - k', the same object as
+      ! kpoints unless the k mesh is shifted by half a mesh step. ri_rs holds the ranks, output
+      ! unit, atoms, cell, basis sets and RI metric
+      TYPE(kpoint_type), POINTER                :: kpoints => NULL(), qpoints => NULL()
       TYPE(ri_rs_env), POINTER                  :: ri_rs => NULL()
       TYPE(auto_ri_type), POINTER               :: auto_ri => NULL()
       TYPE(cp_fm_struct_type), POINTER          :: ri_matrix_struct => NULL()
+      ! All grid batches of this geometry reuse the same per-thread contexts.
+      TYPE(local_gemm_pool_type)                :: gemm
       INTEGER                                   :: nkp = 0, n_ao = 0, n_RI = 0
       ! First and last AO and RI function of each atom
       INTEGER, ALLOCATABLE                      :: i_ao_start_from_atom(:), i_ao_end_from_atom(:), &
@@ -57,7 +65,7 @@ MODULE ri_rs_kp_types
       ! Rank MOD(q,P) owns q; of ±q only q <= index_of_minus_q(q) is kept, in the local column
       ! local_index_of_q(q)
       INTEGER, ALLOCATABLE                      :: index_of_minus_q(:), local_index_of_q(:)
-      ! Index of q = 0 in the q mesh, 0 if q = 0 is not a mesh point (even k meshes)
+      ! Index of q = 0 in the q mesh, 0 if q = 0 is not a mesh point (shifted q meshes)
       INTEGER                                   :: iq_zero = 0
       ! Cells R of the lattice transforms between the k mesh and real space, indexed (1:3, cell)
       INTEGER, ALLOCATABLE                      :: cells_R_of_k_mesh(:, :)
@@ -78,10 +86,9 @@ MODULE ri_rs_kp_types
       INTEGER, ALLOCATABLE                      :: metric_lattice_cells(:, :)
    END TYPE ri_rs_kp_type
 
-   ! One stencil representation: signed bytes with denominator 64 and a shared cell phase.
    TYPE X_ll_fft_batch_type
-      INTEGER(KIND=int_1), ALLOCATABLE :: weight(:, :)
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER :: input(:) => NULL()
+      LOGICAL                               :: owns_input = .TRUE.
    END TYPE X_ll_fft_batch_type
 
    TYPE ll_segment_type
@@ -92,25 +99,32 @@ MODULE ri_rs_kp_types
    ! fraction_of_all_ll of all (r_l, r_l'); this rank owns the n_ll (r_l, r_l') from
    ! first_ll on.
    TYPE X_ll_fft_type
-      INTEGER :: first_col = 1, last_col = 0, first_ll = 1
-      REAL(KIND=dp) :: fraction_of_all_ll = 1.0_dp
-      INTEGER :: n_ll = 0, width = 0, k_batch = 0, n_G_ll_from_conjugate = 0, nmesh(3) = 0
-      INTEGER(KIND=int_8) :: nfft_grid = 0_int_8, spectrum_columns = 0_int_8
-      LOGICAL :: cache_hit = .FALSE.
-      COMPLEX(KIND=dp), ALLOCATABLE :: product_phase(:)
-      INTEGER, ALLOCATABLE :: grid_linear(:), partner_linear(:), extract_q(:), extract_partner(:), mirror_cell(:)
-      INTEGER, ALLOCATABLE :: input_to_native(:), G_ll_source_k(:), ll_counts(:), ll_displs(:), column_segments(:)
-      INTEGER, ALLOCATABLE :: q_source(:), local_index_of_q(:)
-      TYPE(ll_segment_type), ALLOCATABLE :: segments(:)
-      LOGICAL, ALLOCATABLE :: diagonal(:)
+      TYPE(local_gemm_pool_type), POINTER    :: gemm => NULL() ! Owned by ri_rs_kp_type
+      INTEGER                                :: first_col = 1, last_col = 0
+      INTEGER(KIND=int_8)                    :: first_ll = 1_int_8
+      REAL(KIND=dp)                          :: fraction_of_all_ll = 1.0_dp
+      INTEGER                                :: n_ll = 0, width = 0, k_batch = 0, output_batch = 1, &
+                                                n_G_ll_from_conjugate = 0, nmesh(3) = 0
+      INTEGER(KIND=int_8)                    :: nfft_grid = 0_int_8, spectrum_columns = 0_int_8
+      LOGICAL                                :: cache_hit = .FALSE.
+      COMPLEX(KIND=dp), ALLOCATABLE          :: product_phase(:)
+      INTEGER, ALLOCATABLE                   :: grid_linear(:), partner_linear(:), extract_q(:), &
+                                                extract_partner(:), mirror_cell(:)
+      INTEGER, ALLOCATABLE                   :: input_to_native(:), G_ll_source_k(:), &
+                                                ll_counts(:), ll_displs(:), column_segments(:)
+      INTEGER, ALLOCATABLE                   :: q_source(:), local_index_of_q(:)
+      TYPE(ll_segment_type), ALLOCATABLE     :: segments(:)
+      LOGICAL, ALLOCATABLE                   :: diagonal(:)
+      ! Signed stencil numerators with denominator 64. Unit weights need no array.
+      INTEGER(KIND=int_1), ALLOCATABLE :: weight(:, :)
       ! Lattice shift of the nearest image, directions with two nearest images, and r_l - r_l'
-      INTEGER, ALLOCATABLE :: image_shift(:, :)
-      INTEGER(KIND=int_1), ALLOCATABLE :: image_tie(:, :)
-      REAL(KIND=dp), ALLOCATABLE :: displacement(:, :)
-      TYPE(k_grid_to_cell_work_type) :: inverse
+      INTEGER, ALLOCATABLE                   :: image_shift(:, :)
+      INTEGER(KIND=int_1), ALLOCATABLE       :: image_tie(:, :)
+      REAL(KIND=dp), ALLOCATABLE             :: displacement(:, :)
+      TYPE(k_grid_to_cell_work_type)         :: inverse = k_grid_to_cell_work_type()
       TYPE(X_ll_fft_batch_type), ALLOCATABLE :: batches(:)
-      TYPE(lattice_fft_profile_type) :: profile = lattice_fft_profile_type()
-      REAL(KIND=dp) :: setup_seconds = 0.0_dp
+      TYPE(lattice_fft_profile_type)         :: profile = lattice_fft_profile_type()
+      REAL(KIND=dp)                          :: setup_seconds = 0.0_dp
    END TYPE X_ll_fft_type
 
    !> values(P,Q,j) stores the Hermitian matrix A(q) of one q point in real numbers, with j an
@@ -155,6 +169,8 @@ MODULE ri_rs_kp_types
       REAL(dp)                          :: center(3) = 0.0_dp
       REAL(dp)                          :: bound = 0.0_dp, decay = 0.0_dp
       REAL(dp), ALLOCATABLE             :: primary(:, :)
+      ! Norms of the local rows of primary, by angular momentum shell (analytic d_lP).
+      REAL(dp), ALLOCATABLE             :: shell_norm(:, :)
       INTEGER, ALLOCATABLE              :: primary_l(:)
       REAL(dp), ALLOCATABLE             :: envelope_exponents(:), &
                                            radial_envelope(:, :)
@@ -215,8 +231,8 @@ MODULE ri_rs_kp_types
    ! Cells with the same mesh residue differ only by the sign of the half-mesh twist.
    TYPE ri_rs_translation_map_type
       INTEGER, ALLOCATABLE :: cells(:, :), slot(:)
-      INTEGER :: n_stored = 0
-      LOGICAL :: separate_gamma = .FALSE.
+      INTEGER              :: n_stored = 0
+      LOGICAL              :: separate_gamma = .FALSE.
    END TYPE ri_rs_translation_map_type
 
 CONTAINS
@@ -229,9 +245,32 @@ CONTAINS
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
 
       IF (.NOT. ASSOCIATED(ri_rs_kp)) RETURN
+      CALL ri_rs_kp%gemm%release()
       IF (ALLOCATED(ri_rs_kp%metric_lattice)) CALL cp_fm_release(ri_rs_kp%metric_lattice)
       DEALLOCATE (ri_rs_kp)
 
    END SUBROUTINE ri_rs_kp_release
+
+! **************************************************************************************************
+!> \brief Release the inverse FFT workspace and the aligned inputs of the product column_batches.
+!>        Here and not in ri_rs_kp_X_ll_fft.F: hfx_ri_rs_kp_types.F releases its plan, and
+!>        ri_rs_kp_X_ll_fft.F depends on the RI-RS setup, which hfx_types.F must not depend on.
+!> \param work plan of the k ↔ R transforms of the matrices of grid-point pairs (r_l, r_l')
+! **************************************************************************************************
+   SUBROUTINE X_ll_fft_release(work)
+      TYPE(X_ll_fft_type), INTENT(INOUT)                 :: work
+
+      INTEGER                                            :: ibatch
+
+      CALL k_grid_to_cell_release(work%inverse)
+      IF (ALLOCATED(work%batches)) THEN
+         DO ibatch = 1, SIZE(work%batches)
+            IF (work%batches(ibatch)%owns_input .AND. ASSOCIATED(work%batches(ibatch)%input)) THEN
+               CALL fft_deallocate(work%batches(ibatch)%input)
+            END IF
+         END DO
+      END IF
+      work = X_ll_fft_type()
+   END SUBROUTINE X_ll_fft_release
 
 END MODULE ri_rs_kp_types

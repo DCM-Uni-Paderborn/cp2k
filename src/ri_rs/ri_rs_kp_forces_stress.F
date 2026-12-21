@@ -15,18 +15,17 @@
 ! **************************************************************************************************
 MODULE ri_rs_kp_forces_stress
    USE ai_contraction,                       ONLY: ab_contract
-   USE auto_ri_types,                        ONLY: auto_ri_contraction_of_all_atoms
-   USE basis_set_types,                      ONLY: get_gto_basis_set,&
-                                                   gto_basis_set_type
+   USE basis_set_types,                      ONLY: gto_basis_set_type
    USE cell_types,                           ONLY: cell_type,&
                                                    pbc
    USE coulomb_integral_interface,           ONLY: compute_coulomb_2c_derivs,&
                                                    coulomb_integral_cleanup,&
                                                    coulomb_integral_context_type,&
                                                    coulomb_integral_init
-   USE cp_fm_types,                          ONLY: cp_fm_release,&
-                                                   cp_fm_type
-   USE integral_library_types,               ONLY: library_libint
+   USE cp_array_utils,                       ONLY: cp_2d_r_p_type
+   USE input_constants,                      ONLY: do_potential_short
+   USE integral_library_types,               ONLY: cutoff_screen_factor,&
+                                                   library_libint
    USE kinds,                                ONLY: dp,&
                                                    int_8
    USE kpoint_coulomb_2c,                    ONLY: ewald_reciprocal_forces_stress
@@ -37,19 +36,19 @@ MODULE ri_rs_kp_forces_stress
    USE message_passing,                      ONLY: mp_mem_avail_per_rank_GB
    USE omp_lib,                              ONLY: omp_get_max_threads,&
                                                    omp_get_thread_num
-   USE orbital_pointers,                     ONLY: ncoset,&
-                                                   nso
+   USE orbital_pointers,                     ONLY: ncoset
    USE qs_environment_types,                 ONLY: qs_environment_type
+   USE r12_fundamentals,                     ONLY: r12_fundamentals_init
    USE ri_rs_ao_on_grid,                     ONLY: evaluate_ao_basis_on_grid
    USE ri_rs_kp_compute_Z_lP,                ONLY: solve_adjoint_Z_lP_q
    USE ri_rs_kp_compute_d_lP,                ONLY: cells_R_of_d_lP
    USE ri_rs_kp_compute_d_lP_analytic,       ONLY: &
-        cell_bounds, contracted_ri_coefficients, crystal_space_group, decode_integral_block, &
+        block_with_exchanged_ao_atoms, cell_bounds, contracted_ri_coefficients, &
+        crystal_space_group, d_lP_chunk_rows, decode_integral_block, &
         distinct_integral_blocks_of_orbit, flops_of_integral_block, function_ranges_of_l_blocks, &
-        message_chunk_GB, nsgf_ri, order_ao_products_by_rows_needing_them, &
-        rank_group_size_for_ri_columns, reference_ri_sets_of_block, &
-        reference_ri_sets_of_rank_in_group, rotate_solid_harmonic_index, &
-        screening_fraction_derivative, unique_integral_block, unique_integral_blocks_of_rank, &
+        message_chunk_GB, order_ao_products_by_rows_needing_them, rank_group_size_for_ri_columns, &
+        reference_ri_sets_of_block, reference_ri_sets_of_rank_in_group, &
+        rotate_solid_harmonic_index, screening_fraction, unique_integral_block, &
         unique_integral_blocks_of_rank_group
    USE ri_rs_kp_compute_d_lP_numeric,        ONLY: compute_d_lP_cutoffs,&
                                                    contract_selected_ri_potentials,&
@@ -58,26 +57,62 @@ MODULE ri_rs_kp_forces_stress
                                                    ri_potential_bound,&
                                                    tabulate_ri_potentials,&
                                                    write_ri_rs_progress
-   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: ri_2c_integrals_of_all_cells
+   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions
    USE ri_rs_kp_orbitals_on_grid,            ONLY: ao_image_values_on_grid
    USE ri_rs_kp_types,                       ONLY: analytic_pair_type,&
                                                    d_lP_quadrature_grid_type,&
                                                    radial_interpolation_type,&
                                                    ri_rs_kp_type,&
                                                    space_group_type
+   USE ri_rs_memory_budget,                  ONLY: budget_after_reserve,&
+                                                   bytes_per_GB,&
+                                                   complex_bytes
+   USE ri_rs_regularized_metric_inverse,     ONLY: regularized_inverse_eigenvalues,&
+                                                   regularized_metric_inverse_adjoint,&
+                                                   similarity_transform
    USE ri_rs_three_centre_integrals,         ONLY: three_centre_context_create,&
                                                    three_centre_context_release,&
                                                    three_centre_integral_derivatives_of_atom_triple,&
-                                                   three_centre_integrals_of_atom_triple,&
                                                    three_centre_workspace_create,&
                                                    three_centre_workspace_release
-   USE ri_rs_types,                          ONLY: rows_of_rank,&
+   USE ri_rs_types,                          ONLY: ri_rs_env,&
+                                                   rows_of_rank,&
                                                    three_centre_context_type,&
                                                    three_centre_workspace_type
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
+
+   TYPE :: ao_shells_type
+      TYPE(gto_basis_set_type), POINTER :: basis => NULL()
+      INTEGER, ALLOCATABLE :: ranges(:, :)
+   END TYPE ao_shells_type
+
+   ! Shell norms can be cached even when the AO values and gradients do not fit.
+   TYPE :: ao_frame_type
+      REAL(dp), ALLOCATABLE :: adj(:, :, :), ao(:, :), norms(:, :)
+   END TYPE ao_frame_type
+
+   ! Read-only during the orbit sum. All arrays belong to one analytic derivative evaluation.
+   TYPE :: derivative_grid_type
+      ! Image cells, lookup tables for S' = S - R and T, and pairs ordered by (a, b, S').
+      INTEGER :: nu_lower(3) = 0, d_lower(3) = 0, n_shifts_nu = 0
+      INTEGER, ALLOCATABLE :: cells_active(:, :), nu_lookup(:, :, :), d_lookup(:, :, :)
+      REAL(dp), ALLOCATABLE :: translation(:, :)
+      TYPE(analytic_pair_type), ALLOCATABLE :: pairs(:)
+      ! Packed rows and AO offsets per atom image, with the largest value or gradient per row.
+      INTEGER, ALLOCATABLE :: row_start(:, :), rows_of(:), value_start(:, :)
+      REAL(dp), ALLOCATABLE :: values(:), gradients(:, :), row_max(:)
+      TYPE(ao_shells_type), ALLOCATABLE :: atom(:)
+      TYPE(ao_frame_type), ALLOCATABLE :: frame(:)
+      ! Reference RI sets and column offsets of this rank and cutoff radii per atom.
+      INTEGER, ALLOCATABLE :: own_sets(:, :), col_offset(:)
+      REAL(dp), ALLOCATABLE :: set_share(:, :), cutoffs(:)
+      ! N_k B(T) by RI column, signed phase class of T and grid row. U maps to contracted columns.
+      INTEGER, ALLOCATABLE :: phase_class(:)
+      REAL(dp), ALLOCATABLE :: B_lattice(:, :, :), U_atom(:, :, :)
+   END TYPE derivative_grid_type
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_kp_forces_stress'
 
@@ -88,11 +123,9 @@ MODULE ri_rs_kp_forces_stress
    ! The products ϕ_μ ϕ_ν of the 3c derivative are screened with a threshold this much smaller than
    ! the rows: the virial weights them with the distance of r_l from the atoms
    REAL(KIND=dp), PARAMETER :: pair_screening_fraction = 1.0E-2_dp
-   ! Grid rows of a segment contracted by one pair of DGEMMs in
-   ! add_forces_stress_of_block_ao_values: at most max_rows_per_batch; with at least
-   ! min_rows_per_batch rows, a batch ends before a row that needs less than 3/4 of the AO products
-   ! of its first row
-   INTEGER, PARAMETER :: max_rows_per_batch = 256, min_rows_per_batch = 32
+   ! Screen up to max_rows_per_chunk rows of one integral block together. Within a chunk,
+   ! split off a new DGEMM batch when the number of required products drops by more than 1/4.
+   INTEGER, PARAMETER :: max_rows_per_chunk = 256, min_rows_per_batch = 16
    ! Relative widening of the d_lP cutoff in lattice_rows_within_cutoff, so that rounding never
    ! drops a row at the cutoff
    REAL(KIND=dp), PARAMETER :: cutoff_widening = 1.0E-10_dp
@@ -102,7 +135,8 @@ MODULE ri_rs_kp_forces_stress
 
    PUBLIC :: forces_stress_from_ao_values, &
              forces_stress_from_fit_coefficients, &
-             forces_stress_from_metric_and_coulomb
+             forces_stress_from_metric_and_coulomb, &
+             metric_and_coulomb_adjoints
 
 CONTAINS
 
@@ -131,9 +165,9 @@ CONTAINS
                                                             n_owned_k
       INTEGER, ALLOCATABLE                               :: atom_of_ao(:), owned_k(:)
       REAL(KIND=dp)                                      :: position_mu(3), term(3), &
-                                                            virial_local(3, 3), xi_R
+                                                            virial_local(3, 3)
       REAL(KIND=dp), ALLOCATABLE                         :: ao_gradients(:, :, :), ao_values(:, :), &
-                                                            dE_dR_local(:, :)
+                                                            dE_dR_local(:, :), xi_R(:, :)
 
       CALL timeset(routineN, handle)
 
@@ -151,22 +185,35 @@ CONTAINS
       CALL ao_atoms(ri_rs_kp, atom_of_ao)
 
       ALLOCATE (ao_values(n_grid, ri_rs_kp%n_ao), ao_gradients(3, n_grid, ri_rs_kp%n_ao))
+      ALLOCATE (xi_R(n_grid, ri_rs_kp%n_ao))
       ALLOCATE (dE_dR_local(3, ri_rs_kp%ri_rs%n_atom), SOURCE=0.0_dp)
       virial_local(:, :) = 0.0_dp
       DO i_cell = 1, n_cell
          IF (n_owned_k == 0) EXIT
          CALL ao_image_values_on_grid(ri_rs_kp, ri_rs_kp%ri_rs%grid_points, i_cell, ao_values, ao_gradients)
+         IF (ALL(ao_gradients == 0.0_dp)) CYCLE
+
+         ! Form Ξ(R) in parallel and sum the forces and virial in the original order.
+         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC, 1) &
+         !$OMP SHARED(ri_rs_kp, xi_R, ao_gradients, phases, xi, i_cell, n_grid) &
+         !$OMP PRIVATE(i_mu, ispin, l)
+         DO i_mu = 1, ri_rs_kp%n_ao
+            DO l = 1, n_grid
+               xi_R(l, i_mu) = 0.0_dp
+               IF (ALL(ao_gradients(:, l, i_mu) == 0.0_dp)) CYCLE
+               DO ispin = 1, SIZE(xi, 4)
+                  xi_R(l, i_mu) = xi_R(l, i_mu) + REAL(SUM(phases(i_cell, :)*xi(l, i_mu, :, ispin)), dp)
+               END DO
+            END DO
+         END DO
+         !$OMP END PARALLEL DO
          DO i_mu = 1, ri_rs_kp%n_ao
             atom_mu = atom_of_ao(i_mu)
             position_mu(:) = image_position(ri_rs_kp, atom_mu, ri_rs_kp%ao_image_cells(:, i_cell))
             DO l = 1, n_grid
-               xi_R = 0.0_dp
-               DO ispin = 1, SIZE(xi, 4)
-                  xi_R = xi_R + REAL(SUM(phases(i_cell, :)*xi(l, i_mu, :, ispin)), dp)
-               END DO
-               IF (xi_R == 0.0_dp) CYCLE
+               IF (xi_R(l, i_mu) == 0.0_dp) CYCLE
                atom_l = ri_rs_kp%ri_rs%grid_point_atom(l)
-               term(:) = 2.0_dp*xi_R*ao_gradients(:, l, i_mu)
+               term(:) = 2.0_dp*xi_R(l, i_mu)*ao_gradients(:, l, i_mu)
                dE_dR_local(:, atom_l) = dE_dR_local(:, atom_l) + term
                dE_dR_local(:, atom_mu) = dE_dR_local(:, atom_mu) - term
                CALL add_virial(virial_local, term, grid_atom_position(ri_rs_kp, l) - position_mu)
@@ -178,7 +225,7 @@ CONTAINS
       CALL ri_rs_kp%ri_rs%para_env%sum(virial_local)
       virial(:, :) = virial_local
 
-      DEALLOCATE (phases, atom_of_ao, ao_values, ao_gradients, dE_dR_local, xi)
+      DEALLOCATE (phases, atom_of_ao, ao_values, ao_gradients, dE_dR_local, xi_R, xi)
 
       CALL timestop(handle)
 
@@ -219,12 +266,12 @@ CONTAINS
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: B_and_zero, B_lP_q, B_lP_zero, Z_and_zero
       INTEGER                                            :: handle, iq, n_owned_q, n_q, nkp
-      INTEGER, ALLOCATABLE :: active_cells(:), cells_d(:, :), cells_D_llp(:, :), &
-         index_of_minus_q(:), owned_q(:), row_start(:, :), rows_of(:), value_start(:, :), &
-         weighted_q(:)
+      INTEGER, ALLOCATABLE                               :: active_cells(:), cells_d(:, :), &
+                                                            cells_D_llp(:, :), &
+                                                            index_of_minus_q(:), owned_q(:), &
+                                                            weighted_q(:)
+      REAL(dp), ALLOCATABLE                              :: dE_dR_local(:, :), Y_rows(:)
       REAL(KIND=dp)                                      :: virial_local(3, 3)
-      REAL(KIND=dp), ALLOCATABLE                         :: ao_gradients(:, :), ao_values(:), &
-                                                            dE_dR_local(:, :), Y_rows(:)
 
       CALL timeset(routineN, handle)
 
@@ -236,6 +283,8 @@ CONTAINS
 
       CALL solve_adjoint_Z_lP_q(ri_rs_kp, ri_rs_kp%ri_rs%grid_points, ri_rs_kp%local_index_of_q, &
                                 chi_z_adjoint, B_lP_q, chi_z_adjoint_zero, B_lP_zero)
+      DEALLOCATE (chi_z_adjoint)
+      IF (ALLOCATED(chi_z_adjoint_zero)) DEALLOCATE (chi_z_adjoint_zero)
       n_owned_q = SIZE(owned_q)
       IF (n_owned_q > SIZE(Z_lP_q, 3)) THEN
          ! The owner of the q point N_k + 1 appends Z(0) and B(0) to those of its mesh points
@@ -269,25 +318,16 @@ CONTAINS
                                                  index_of_minus_q, 2.0_dp/REAL(nkp, dp), dE_dR_local, &
                                                  virial_local)
       ELSE
-         ! The analytic evaluation pairs the rows of any two atom images: AO values of all rows on
-         ! every rank
-         CALL ao_values_on_nonzero_rows(ri_rs_kp, active_cells, 1, ri_rs_kp%ri_rs%n_grid_points, &
-                                        row_start, rows_of, value_start, ao_values, ao_gradients)
-         CALL forces_stress_from_d_lP_analytic(ri_rs_kp, active_cells, row_start, rows_of, &
-                                               value_start, &
-                                               ao_values, ao_gradients, cells_d, B_lP_q, owned_q, &
+         CALL forces_stress_from_d_lP_analytic(ri_rs_kp, active_cells, cells_d, B_lP_q, owned_q, &
                                                weighted_q, index_of_minus_q, 2.0_dp/REAL(nkp, dp), &
-                                               dE_dR_local, &
-                                               virial_local)
-         DEALLOCATE (ao_values, ao_gradients)
+                                               dE_dR_local, virial_local)
       END IF
       CALL ri_rs_kp%ri_rs%para_env%sum(dE_dR_local)
       dE_dR(:, :) = dE_dR + dE_dR_local
       CALL ri_rs_kp%ri_rs%para_env%sum(virial_local)
       virial(:, :) = virial + virial_local
 
-      DEALLOCATE (dE_dR_local, chi_z_adjoint)
-      IF (ALLOCATED(chi_z_adjoint_zero)) DEALLOCATE (chi_z_adjoint_zero)
+      DEALLOCATE (dE_dR_local)
 
       CALL timestop(handle)
 
@@ -297,112 +337,103 @@ CONTAINS
 !> \brief Adds (1/N_k) Σ_q Tr[Γ^M(q) dM(q) + Γ^V(q) dV_rec(q)] with Γ^M(q), Γ^V(q) from
 !>        metric_coulomb_adjoint. M(q) = Σ_R p(q,R) M(R) with M_PQ(R) = (P 0|erfc(ωr)/r|Q R) of
 !>        ri_2c_integrals_of_all_cells gives Σ_R Σ_PQ Γ̃_PQ(R) dM_PQ(R), Γ̃(R) = Re Σ_q w_q Γ^M(q)* p(q,R);
-!>        V_rec is the reciprocal Ewald part of add_ewald_reciprocal. With AUTO_RI, M(q) = Uᵀ
-!>        M_ref(q) U of the reference RI basis and the fixed contraction U, so the integrals are
-!>        differentiated in the reference basis with Γ_ref(q) = U Γ(q) Uᵀ. On even k meshes Γ^M(0)
-!>        of the charge neutralisation is the q point N_k + 1 with w_q = 1 and p = 1.
+!>        V_rec is the reciprocal Ewald part of add_ewald_reciprocal. With AUTO_RI both adjoints
+!>        stay in the contracted basis. The fixed, real U commutes with the q sum, so we expand
+!>        Γ̃(R) only for local atom pairs. The reciprocal sum applies U to Fourier vectors.
+!>        On even k meshes Γ^M(0) of the charge neutralisation is the q point N_k + 1 with
+!>        w_q = 1 and p = 1.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param qs_env Quickstep environment
 !> \param gamma_M Γ^M(q) of the solved q points owned in para_env, MOD(q,P), in the order of local_index_of_q
 !> \param gamma_V Γ^V(q), same layout
 !> \param dE_dR dE/dR_A, indexed (Cartesian direction, atom), summed over all ranks on return
 !> \param virial adds -dE/dε (CP2K convention of pv_virial)
+!> \param scale_coulomb a of the interaction v(r) = a/r + b erf(ω r)/r (default 1, Coulomb):
+!>        V(q) = a (M(q) + V_rec(q)) + b V_rec^erf(q), so Γ^M gets a Γ^V instead of Γ^V
+!> \param scale_long_range b (default 0)
+!> \param omega_long_range ω
 ! **************************************************************************************************
-   SUBROUTINE forces_stress_from_metric_and_coulomb(ri_rs_kp, qs_env, gamma_M, gamma_V, dE_dR, virial)
+   SUBROUTINE forces_stress_from_metric_and_coulomb(ri_rs_kp, qs_env, gamma_M, gamma_V, dE_dR, &
+                                                    virial, scale_coulomb, scale_long_range, &
+                                                    omega_long_range)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(qs_environment_type), POINTER                 :: qs_env
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: gamma_M(:, :, :), gamma_V(:, :, :)
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: scale_coulomb, scale_long_range, &
+                                                            omega_long_range
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_metric_and_coulomb'
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: gamma_M_ref(:, :, :), &
-                                                            gamma_times_U(:, :), &
-                                                            gamma_V_ref(:, :, :), U_Pp(:, :)
       INTEGER                                            :: batch_end, batch_start, first_cell, &
-                                                            handle, i_cell, i_q, n_batch, &
-                                                            n_metric_cells, n_owned_q, n_ri_ref, &
+                                                            handle, n_batch, n_metric_cells, n_ri, &
                                                             nkp
-      INTEGER, ALLOCATABLE                               :: index_of_minus_q(:), metric_cells(:, :), &
-                                                            owned_q(:)
-      REAL(KIND=dp)                                      :: available_GB, virial_local(3, 3)
+      INTEGER, ALLOCATABLE                               :: index_of_minus_q(:), owned_q(:)
+      REAL(KIND=dp)                                      :: a_coulomb, available_GB, b_long_range, &
+                                                            batch_elements, virial_local(3, 3)
       REAL(KIND=dp), ALLOCATABLE                         :: dE_dR_local(:, :), &
                                                             gamma_lattice(:, :, :), q_weights(:)
-      TYPE(cp_fm_type), ALLOCATABLE                      :: fm_metric(:)
+      TYPE(cp_2d_r_p_type), ALLOCATABLE                  :: contraction(:)
 
       CALL timeset(routineN, handle)
 
+      a_coulomb = 1.0_dp
+      b_long_range = 0.0_dp
+      IF (PRESENT(scale_coulomb)) a_coulomb = scale_coulomb
+      IF (PRESENT(scale_long_range)) b_long_range = scale_long_range
+
       nkp = ri_rs_kp%nkp
       CALL q_points_with_partners(ri_rs_kp, index_of_minus_q, owned_q)
-      n_owned_q = SIZE(owned_q)
-      CPASSERT(n_owned_q == SIZE(gamma_M, 3))
+      CPASSERT(SIZE(owned_q) == SIZE(gamma_M, 3))
       ALLOCATE (q_weights, SOURCE=MERGE(2.0_dp, 1.0_dp, index_of_minus_q(owned_q) > owned_q))
 
-      IF (ri_rs_kp%auto_ri%enabled) THEN
-         CALL auto_ri_contraction_of_all_atoms(ri_rs_kp%auto_ri, U_Pp)
-         ALLOCATE (gamma_M_ref(SIZE(U_Pp, 1), SIZE(U_Pp, 1), n_owned_q), &
-                   gamma_V_ref(SIZE(U_Pp, 1), SIZE(U_Pp, 1), n_owned_q))
-         ! U Γ Uᵀ
-         n_ri_ref = SIZE(U_Pp, 1)
-         ALLOCATE (gamma_times_U(ri_rs_kp%n_RI, n_ri_ref))
-         DO i_q = 1, n_owned_q
-            CALL ZGEMM("N", "T", ri_rs_kp%n_RI, n_ri_ref, ri_rs_kp%n_RI, z_one, gamma_M(:, :, i_q), &
-                       ri_rs_kp%n_RI, U_Pp, n_ri_ref, z_zero, gamma_times_U, ri_rs_kp%n_RI)
-            CALL ZGEMM("N", "N", n_ri_ref, n_ri_ref, ri_rs_kp%n_RI, z_one, U_Pp, n_ri_ref, &
-                       gamma_times_U, ri_rs_kp%n_RI, z_zero, gamma_M_ref(:, :, i_q), n_ri_ref)
-            CALL ZGEMM("N", "T", ri_rs_kp%n_RI, n_ri_ref, ri_rs_kp%n_RI, z_one, gamma_V(:, :, i_q), &
-                       ri_rs_kp%n_RI, U_Pp, n_ri_ref, z_zero, gamma_times_U, ri_rs_kp%n_RI)
-            CALL ZGEMM("N", "N", n_ri_ref, n_ri_ref, ri_rs_kp%n_RI, z_one, U_Pp, n_ri_ref, &
-                       gamma_times_U, ri_rs_kp%n_RI, z_zero, gamma_V_ref(:, :, i_q), n_ri_ref)
-         END DO
-         DEALLOCATE (gamma_times_U)
-      ELSE
-         ALLOCATE (gamma_M_ref, SOURCE=gamma_M)
-         ALLOCATE (gamma_V_ref, SOURCE=gamma_V)
-      END IF
+      ! ∂V(q)/∂M(q) = a. Combine the adjoints in the contracted basis.
+      IF (a_coulomb /= 1.0_dp) gamma_M(:, :, :) = gamma_M + (a_coulomb - 1.0_dp)*gamma_V
+      CALL atom_contractions(ri_rs_kp%auto_ri, contraction)
 
-      CALL ri_2c_integrals_of_all_cells(fm_metric, metric_cells, ri_rs_kp%ri_rs%ri_metric, 0.0_dp, qs_env, &
-                                        ri_rs_kp%ri_rs%basis_set_RI, &
-                                        ri_rs_kp%ri_matrix_struct, ri_rs_kp%auto_ri%enabled)
-      DO i_cell = 1, SIZE(fm_metric)
-         CALL cp_fm_release(fm_metric(i_cell))
-      END DO
-      DEALLOCATE (fm_metric)
+      CPASSERT(ALLOCATED(ri_rs_kp%metric_lattice_cells))
       ALLOCATE (dE_dR_local(3, ri_rs_kp%ri_rs%n_atom), SOURCE=0.0_dp)
       virial_local(:, :) = 0.0_dp
-      ! Γ^M on the lattice for batches of cells: every rank holds the matrices of all cells of a
-      ! batch before the ranks receive their cells, and the batch is the number of cells that fits
-      ! into the memory share of a rank; the reduce-scatter of a batch counts its elements in a
-      ! default integer (MoO3 on two 1.5 TB nodes: 2.7E9)
+      ! Bound the n_RI**2 x n_batch lattice and the n_batch**2 unit images used for the phases.
+      ! The reduce-scatter also needs a default-integer element count.
       CALL mp_mem_avail_per_rank_GB(ri_rs_kp%ri_rs%para_env, available_GB)
-      n_metric_cells = SIZE(metric_cells, 2)
-      n_ri_ref = SIZE(gamma_M_ref, 1)
-      n_batch = MAX(1, MIN(n_metric_cells, &
-                           INT(lattice_batch_share*available_GB*1.0E9_dp/ &
-                               (8.0_dp*REAL(n_ri_ref, dp)**2)), &
-                           INT(HUGE(0)/INT(n_ri_ref, int_8)**2)))
+      n_metric_cells = SIZE(ri_rs_kp%metric_lattice_cells, 2)
+      n_ri = SIZE(gamma_M, 1)
+      batch_elements = lattice_batch_share*available_GB*1.0E9_dp/8.0_dp
+      n_batch = MAX(1, INT(MIN(REAL(n_metric_cells, dp), SQRT(batch_elements), &
+                               MIN(batch_elements, REAL(HUGE(0), dp))/REAL(n_ri, dp)**2)))
       DO batch_start = 1, n_metric_cells, n_batch
          batch_end = MIN(batch_start + n_batch - 1, n_metric_cells)
-         CALL q_to_lattice_adjoint(ri_rs_kp, gamma_M_ref, owned_q, q_weights, &
-                                   metric_cells(:, batch_start:batch_end), gamma_lattice, &
-                                   first_cell)
-         CALL forces_stress_from_metric_lattice_sum(ri_rs_kp, metric_cells(:, &
-                                                                           batch_start:batch_end), &
-                                                    gamma_lattice, first_cell, 1.0_dp/REAL(nkp, &
-                                                                                           dp), &
-                                                    dE_dR_local, virial_local)
+         CALL q_to_lattice_adjoint(ri_rs_kp, gamma_M, owned_q, q_weights, &
+                                   ri_rs_kp%metric_lattice_cells(:, batch_start:batch_end), &
+                                   gamma_lattice, first_cell)
+         CALL forces_stress_from_metric_lattice_sum(ri_rs_kp, &
+                                                    ri_rs_kp%metric_lattice_cells(:, batch_start:batch_end), &
+                                                    gamma_lattice, first_cell, 1.0_dp/REAL(nkp, dp), &
+                                                    dE_dR_local, virial_local, contraction)
          DEALLOCATE (gamma_lattice)
       END DO
-      CALL ewald_reciprocal_forces_stress(gamma_V_ref, qs_env, ri_rs_kp%kpoints, 'RI_AUX', &
-                                          ri_rs_kp%ri_rs%ri_metric%omega, owned_q, &
-                                          q_weights/REAL(nkp, &
-                                                         dp), &
-                                          dE_dR_local, virial_local)
+      DEALLOCATE (gamma_M)
+
+      IF (a_coulomb /= 0.0_dp) THEN
+         CALL ewald_reciprocal_forces_stress(gamma_V, qs_env, ri_rs_kp%qpoints, 'RI_AUX', &
+                                             ri_rs_kp%ri_rs%ri_metric%omega, owned_q, &
+                                             a_coulomb*q_weights/REAL(nkp, dp), &
+                                             dE_dR_local, virial_local, contraction=contraction)
+      END IF
+      ! b erf(ω r)/r
+      IF (b_long_range /= 0.0_dp) THEN
+         CALL ewald_reciprocal_forces_stress(gamma_V, qs_env, ri_rs_kp%qpoints, 'RI_AUX', &
+                                             omega_long_range, owned_q, &
+                                             b_long_range*q_weights/REAL(nkp, dp), &
+                                             dE_dR_local, virial_local, &
+                                             without_q_plus_G_zero=.TRUE., contraction=contraction)
+      END IF
       CALL ri_rs_kp%ri_rs%para_env%sum(dE_dR_local)
       dE_dR(:, :) = dE_dR + dE_dR_local
       CALL ri_rs_kp%ri_rs%para_env%sum(virial_local)
       virial(:, :) = virial + virial_local
-      DEALLOCATE (dE_dR_local, gamma_M, gamma_V)
+      DEALLOCATE (dE_dR_local, gamma_V)
 
       CALL timestop(handle)
 
@@ -439,95 +470,118 @@ CONTAINS
 !> \brief Adds prefactor Σ_R Σ_PQ Γ̃_PQ(R) dM_PQ(R), M_PQ(R) = (P 0|erfc(ωr)/r|Q R) in the RI basis
 !>        of basis_set_RI (the reference basis with AUTO_RI), with d/dR_(A_P) = -d/dR_(A_Q) from the
 !>        derivative integrals of the first centre. Every rank takes the cells of its part of
-!>        gamma_lattice.
+!>        gamma_lattice. With AUTO_RI only the block U_A Γ̃_AB(R) U_Bᵀ for the current pair
+!>        is needed in the reference basis.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param cells cells R of M(R)
-!> \param gamma_lattice Γ̃(R) of the cells first_cell, first_cell + 1, ... of this rank, indexed (P,
-!>        Q, R)
+!> \param gamma_lattice Γ̃(R) of this rank's cells in the same basis as Γ^M(q)
 !> \param first_cell index in cells of the first cell of gamma_lattice
 !> \param prefactor factor in front of the sum
 !> \param dE_dR dE/dR_A of this rank, indexed (Cartesian direction, atom); the term is added
 !> \param virial -dE/dε (CP2K convention of pv_virial) is added
+!> \param contraction Atom-local reference-to-optimized basis transformations
 ! **************************************************************************************************
    SUBROUTINE forces_stress_from_metric_lattice_sum(ri_rs_kp, cells, gamma_lattice, first_cell, &
-                                                    prefactor, dE_dR, &
-                                                    virial)
+                                                    prefactor, dE_dR, virial, contraction)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       INTEGER, INTENT(IN)                                :: cells(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: gamma_lattice(:, :, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(IN), TARGET     :: gamma_lattice(:, :, :)
       INTEGER, INTENT(IN)                                :: first_cell
       REAL(KIND=dp), INTENT(IN)                          :: prefactor
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
+      TYPE(cp_2d_r_p_type), INTENT(IN), OPTIONAL         :: contraction(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_metric_lattice_sum'
 
-      INTEGER :: a, b, first_P, first_P_set, first_Q, first_Q_set, handle, i_atom, i_cell, i_xyz, &
-         iset, jset, last_P_set, last_Q_set, ncoi, ncoj, nseti, nsetj, sgfi, sgfj
-      INTEGER, DIMENSION(:), POINTER                     :: lmax_i, lmax_j, lmin_i, lmin_j, npgfi, &
-                                                            npgfj, nsgfi, nsgfj
-      INTEGER, DIMENSION(:, :), POINTER                  :: first_sgf_i, first_sgf_j
-      REAL(KIND=dp)                                      :: term(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: contracted(:, :), derivatives(:, :, :)
-      REAL(KIND=dp), DIMENSION(3)                        :: ra, rb
-      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rpgf_i, rpgf_j, sphi_i, sphi_j, zeti, &
-                                                            zetj
+      INTEGER                                            :: a, b, first_P, first_Q, handle, i_cell, &
+                                                            i_xyz, iset, jset, max_am, max_ref, &
+                                                            n_a, n_b, ncoi, ncoj, nsgfi, nsgfj, &
+                                                            sgfi, sgfj
+      REAL(KIND=dp)                                      :: dab, dr_ab, ra(3), rb(3), term(3)
+      REAL(KIND=dp), ALLOCATABLE                         :: contracted(:, :), derivatives(:, :, :), &
+                                                            work(:, :)
+      REAL(KIND=dp), ALLOCATABLE, TARGET                 :: gamma_ref(:, :)
+      REAL(KIND=dp), POINTER                             :: gamma_ab(:, :)
       TYPE(coulomb_integral_context_type)                :: context
       TYPE(gto_basis_set_type), POINTER                  :: basis_a, basis_b
+      TYPE(ri_rs_env), POINTER                           :: ri_rs
 
       CALL timeset(routineN, handle)
 
-      CALL coulomb_integral_init(context, &
-                                 max_am_2c=MAXVAL([(basis_lmax(ri_rs_kp, a), a=1, &
-                                                    ri_rs_kp%ri_rs%n_atom)]), &
-                                 derivative_order=1, library=library_libint)
-      DO a = 1, ri_rs_kp%ri_rs%n_atom
-         basis_a => ri_rs_kp%ri_rs%basis_set_RI(ri_rs_kp%ri_rs%particle_set(a)%atomic_kind% &
-                                                kind_number)% &
-                    gto_basis_set
-         CALL get_gto_basis_set(basis_a, first_sgf=first_sgf_i, lmax=lmax_i, lmin=lmin_i, &
-                                npgf=npgfi, nset=nseti, nsgf_set=nsgfi, pgf_radius=rpgf_i, &
-                                sphi=sphi_i, zet=zeti)
-         first_P = 1 + SUM([(nsgf_ri(ri_rs_kp, i_atom), i_atom=1, a - 1)])
-         ra = pbc(ri_rs_kp%ri_rs%particle_set(a)%r, ri_rs_kp%ri_rs%cell)
-         DO b = 1, ri_rs_kp%ri_rs%n_atom
-            basis_b => ri_rs_kp%ri_rs%basis_set_RI(ri_rs_kp%ri_rs%particle_set(b)%atomic_kind% &
-                                                   kind_number)% &
-                       gto_basis_set
-            CALL get_gto_basis_set(basis_b, first_sgf=first_sgf_j, lmax=lmax_j, lmin=lmin_j, &
-                                   npgf=npgfj, nset=nsetj, nsgf_set=nsgfj, pgf_radius=rpgf_j, &
-                                   sphi=sphi_j, zet=zetj)
-            first_Q = 1 + SUM([(nsgf_ri(ri_rs_kp, i_atom), i_atom=1, b - 1)])
-            DO i_cell = first_cell, first_cell + SIZE(gamma_lattice, 3) - 1
-               rb = pbc(ri_rs_kp%ri_rs%particle_set(b)%r, ri_rs_kp%ri_rs%cell) + &
-                    MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(cells(:, i_cell), dp))
-               IF (a == b .AND. ALL(cells(:, i_cell) == 0)) CYCLE
-               DO iset = 1, nseti
-                  ncoi = npgfi(iset)*ncoset(lmax_i(iset))
-                  sgfi = first_sgf_i(1, iset)
-                  ! RI functions P and Q of the two sets in Γ̃(R)
-                  first_P_set = first_P + sgfi - 1
-                  last_P_set = first_P_set + nsgfi(iset) - 1
-                  DO jset = 1, nsetj
-                     ncoj = npgfj(jset)*ncoset(lmax_j(jset))
-                     sgfj = first_sgf_j(1, jset)
-                     first_Q_set = first_Q + sgfj - 1
-                     last_Q_set = first_Q_set + nsgfj(jset) - 1
-                     ALLOCATE (derivatives(ncoi, ncoj, 3), contracted(nsgfi(iset), nsgfj(jset)))
+      ! First derivatives need one extra order. Grow the shared table before any thread reads it.
+      ri_rs => ri_rs_kp%ri_rs
+      max_am = 0
+      DO a = 1, ri_rs%n_atom
+         basis_a => ri_rs%basis_set_RI(ri_rs%particle_set(a)%atomic_kind%kind_number)%gto_basis_set
+         max_am = MAX(max_am, MAXVAL(basis_a%lmax))
+      END DO
+      CALL r12_fundamentals_init(2*max_am + 1, ri_rs%ri_metric, ri_rs%para_env)
+
+      ! For the short-range metric use the same bound as the primitive screening in compute_coulomb_2c_derivs.
+      dr_ab = HUGE(1.0_dp)
+      IF (ri_rs%ri_metric%potential_type == do_potential_short) THEN
+         dr_ab = ri_rs%ri_metric%cutoff_radius*cutoff_screen_factor
+      END IF
+      !$OMP PARALLEL DEFAULT(NONE) &
+      !$OMP SHARED(ri_rs_kp, ri_rs, first_cell, gamma_lattice, cells, prefactor, ncoset, max_am, contraction, dr_ab) &
+      !$OMP PRIVATE(context, A, b, basis_a, basis_b, first_P, first_Q, n_a, n_b, ra, rb, dab, i_cell, &
+      !$OMP         iset, jset, ncoi, ncoj, sgfi, sgfj, nsgfi, nsgfj, i_xyz, term, &
+      !$OMP         max_ref, gamma_ab, gamma_ref, work, derivatives, contracted) &
+      !$OMP REDUCTION(+:dE_dR, virial)
+      IF (PRESENT(contraction)) THEN
+         max_ref = MAXVAL(ri_rs_kp%auto_ri%sizes_ref_RI)
+         ALLOCATE (gamma_ref(max_ref, max_ref), work(max_ref, MAXVAL(ri_rs_kp%auto_ri%sizes_opt_RI)))
+         gamma_ab => gamma_ref
+      END IF
+      context = coulomb_integral_context_type()
+      CALL coulomb_integral_init(context, max_am_2c=max_am, derivative_order=1, library=library_libint)
+      DO a = 1, ri_rs%n_atom
+         first_P = ri_rs_kp%i_RI_start_from_atom(a)
+         n_a = ri_rs_kp%i_RI_end_from_atom(a) - first_P + 1
+         IF (n_a == 0) CYCLE
+         basis_a => ri_rs%basis_set_RI(ri_rs%particle_set(a)%atomic_kind%kind_number)%gto_basis_set
+         ra = pbc(ri_rs%particle_set(a)%r, ri_rs%cell)
+         DO b = 1, ri_rs%n_atom
+            first_Q = ri_rs_kp%i_RI_start_from_atom(b)
+            n_b = ri_rs_kp%i_RI_end_from_atom(b) - first_Q + 1
+            IF (n_b == 0) CYCLE
+            basis_b => ri_rs%basis_set_RI(ri_rs%particle_set(b)%atomic_kind%kind_number)%gto_basis_set
+            !$OMP DO SCHEDULE(DYNAMIC)
+            DO i_cell = 1, SIZE(gamma_lattice, 3)
+               IF (a == b .AND. ALL(cells(:, first_cell + i_cell - 1) == 0)) CYCLE
+               rb = image_position(ri_rs_kp, b, cells(:, first_cell + i_cell - 1))
+               dab = NORM2(rb - ra)
+               IF (basis_a%kind_radius + basis_b%kind_radius + dr_ab < dab) CYCLE
+               IF (PRESENT(contraction)) THEN
+                  ! U_A Γ̃_AB(R) U_Bᵀ. Read the contracted block with its lattice leading dimension.
+                  CALL dgemm('N', 'N', basis_a%nsgf, n_b, n_a, 1.0_dp, contraction(a)%array, basis_a%nsgf, &
+                             gamma_lattice(first_P, first_Q, i_cell), SIZE(gamma_lattice, 1), 0.0_dp, work, max_ref)
+                  CALL dgemm('N', 'T', basis_a%nsgf, basis_b%nsgf, n_b, 1.0_dp, work, max_ref, &
+                             contraction(b)%array, basis_b%nsgf, 0.0_dp, gamma_ref, max_ref)
+               ELSE
+                  gamma_ab => gamma_lattice(first_P:first_P + n_a - 1, first_Q:first_Q + n_b - 1, i_cell)
+               END IF
+               DO iset = 1, basis_a%nset
+                  ncoi = basis_a%npgf(iset)*ncoset(basis_a%lmax(iset))
+                  sgfi = basis_a%first_sgf(1, iset)
+                  nsgfi = basis_a%nsgf_set(iset)
+                  DO jset = 1, basis_b%nset
+                     IF (basis_a%set_radius(iset) + basis_b%set_radius(jset) + dr_ab < dab) CYCLE
+                     ncoj = basis_b%npgf(jset)*ncoset(basis_b%lmax(jset))
+                     sgfj = basis_b%first_sgf(1, jset)
+                     nsgfj = basis_b%nsgf_set(jset)
+                     ALLOCATE (derivatives(ncoi, ncoj, 3), contracted(nsgfi, nsgfj))
                      derivatives = 0.0_dp
-                     CALL compute_coulomb_2c_derivs(derivatives, lmin_i(iset), lmax_i(iset), &
-                                                    npgfi(iset), zeti(:, iset), rpgf_i(:, iset), &
-                                                    ra, lmin_j(jset), lmax_j(jset), npgfj(jset), &
-                                                    zetj(:, jset), rpgf_j(:, jset), rb, &
-                                                    NORM2(rb - ra), context, &
-                                                    ri_rs_kp%ri_rs%ri_metric)
+                     CALL compute_coulomb_2c_derivs(derivatives, basis_a%lmin(iset), basis_a%lmax(iset), &
+                                                    basis_a%npgf(iset), basis_a%zet(:, iset), basis_a%pgf_radius(:, iset), &
+                                                    ra, basis_b%lmin(jset), basis_b%lmax(jset), basis_b%npgf(jset), &
+                                                    basis_b%zet(:, jset), basis_b%pgf_radius(:, jset), rb, dab, &
+                                                    context, ri_rs%ri_metric)
                      DO i_xyz = 1, 3
                         contracted = 0.0_dp
-                        CALL ab_contract(contracted, derivatives(:, :, i_xyz), sphi_i(:, sgfi:), &
-                                         sphi_j(:, sgfj:), ncoi, ncoj, nsgfi(iset), nsgfj(jset))
-                        term(i_xyz) = prefactor* &
-                                      SUM(contracted*gamma_lattice(first_P_set:last_P_set, &
-                                                                   first_Q_set:last_Q_set, &
-                                                                   i_cell - first_cell + 1))
+                        CALL ab_contract(contracted, derivatives(:, :, i_xyz), basis_a%sphi(:, sgfi:), &
+                                         basis_b%sphi(:, sgfj:), ncoi, ncoj, nsgfi, nsgfj)
+                        term(i_xyz) = prefactor*SUM(contracted*gamma_ab(sgfi:sgfi + nsgfi - 1, sgfj:sgfj + nsgfj - 1))
                      END DO
                      dE_dR(:, a) = dE_dR(:, a) + term
                      dE_dR(:, b) = dE_dR(:, b) - term
@@ -536,32 +590,16 @@ CONTAINS
                   END DO
                END DO
             END DO
+            !$OMP END DO NOWAIT
          END DO
       END DO
       CALL coulomb_integral_cleanup(context)
+      IF (PRESENT(contraction)) DEALLOCATE (gamma_ref, work)
+      !$OMP END PARALLEL
 
       CALL timestop(handle)
 
    END SUBROUTINE forces_stress_from_metric_lattice_sum
-
-! **************************************************************************************************
-!> \brief Largest angular momentum of the RI basis of an atom.
-!> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
-!> \param atom index of the atom
-!> \return largest angular momentum quantum number of the RI basis functions of the atom
-! **************************************************************************************************
-   INTEGER FUNCTION basis_lmax(ri_rs_kp, atom)
-      TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
-      INTEGER, INTENT(IN)                                :: atom
-
-      INTEGER, DIMENSION(:), POINTER                     :: lmax
-
-      CALL get_gto_basis_set(ri_rs_kp%ri_rs%basis_set_RI( &
-                             ri_rs_kp%ri_rs%particle_set(atom)%atomic_kind%kind_number)%gto_basis_set, &
-                             lmax=lmax)
-      basis_lmax = MAXVAL(lmax)
-
-   END FUNCTION basis_lmax
 
 ! **************************************************************************************************
 !> \brief virial -= term ⊗ separation: -dE/dε of a force term along the relative position of its
@@ -623,7 +661,7 @@ CONTAINS
 !>        the sum for its cells only.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param values_q values(q) of the owned q points
-!> \param owned_q indices of the owned q points; N_k + 1 is q = 0 on even k meshes
+!> \param owned_q indices of the owned q points; N_k + 1 is q = 0 on shifted q meshes
 !> \param q_weights w_q of the owned q points
 !> \param cells integer cell vectors T, indexed (3, cell)
 !> \param lattice result for the cells of this rank, indexed as values_q with the cell as last index
@@ -636,43 +674,67 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: owned_q(:)
       REAL(KIND=dp), INTENT(IN)                          :: q_weights(:)
       INTEGER, INTENT(IN)                                :: cells(:, :)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: lattice(:, :, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT), TARGET    :: lattice(:, :, :)
       INTEGER, INTENT(OUT)                               :: first_cell
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: phases(:, :)
-      INTEGER                                            :: high, i_cell, i_q, i_rank, last_cell, &
-                                                            low, n_cell
+      INTEGER                                            :: first_col, high, i_q, i_rank, last_cell, &
+                                                            last_col, low, n_cell, n_cols, n_pack, &
+                                                            n_phase, n_rows
       INTEGER, ALLOCATABLE                               :: counts(:)
-      REAL(KIND=dp), ALLOCATABLE                         :: received(:)
+      REAL(dp), ALLOCATABLE                              :: packed(:, :, :), weights(:, :)
       REAL(KIND=dp), ALLOCATABLE, TARGET                 :: lattice_all(:, :, :)
-      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: lattice_cells
+      REAL(KIND=dp), CONTIGUOUS, POINTER                 :: lattice_cells(:, :), received(:)
 
       n_cell = SIZE(cells, 2)
-      ALLOCATE (lattice_all(SIZE(values_q, 1), SIZE(values_q, 2), n_cell), SOURCE=0.0_dp)
-      IF (SIZE(owned_q) > 0) THEN
+      n_rows = SIZE(values_q, 1)
+      n_phase = 2*SIZE(owned_q)
+      ALLOCATE (lattice_all(n_rows, SIZE(values_q, 2), n_cell))
+      IF (n_phase > 0) THEN
          CALL cell_phases_of_q(ri_rs_kp, owned_q, cells, phases)
+         ! Re[conjg(Γ) p] = Re[Γ] Re[p] + Im[Γ] Im[p]. Pack a few RI columns at a
+         ! time to avoid a second copy of the full complex matrix on the local q mesh.
+         ALLOCATE (weights(n_phase, n_cell))
          DO i_q = 1, SIZE(owned_q)
-            DO i_cell = 1, n_cell
-               lattice_all(:, :, i_cell) = lattice_all(:, :, i_cell) + &
-                                           q_weights(i_q)* &
-                                           REAL(CONJG(values_q(:, :, i_q))*phases(i_cell, i_q), dp)
-            END DO
+            weights(2*i_q - 1, :) = q_weights(i_q)*REAL(phases(:, i_q), dp)
+            weights(2*i_q, :) = q_weights(i_q)*AIMAG(phases(:, i_q))
          END DO
+         DEALLOCATE (phases)
+         ! At most 8 MiB of packing space, unless a single column is larger.
+         n_cols = MIN(SIZE(values_q, 2), MAX(1, 1048576/n_phase/n_rows))
+         ALLOCATE (packed(n_rows, n_cols, n_phase))
+         DO first_col = 1, SIZE(values_q, 2), n_cols
+            n_pack = MIN(n_cols, SIZE(values_q, 2) - first_col + 1)
+            last_col = first_col + n_pack - 1
+            DO i_q = 1, SIZE(owned_q)
+               packed(:, :n_pack, 2*i_q - 1) = REAL(values_q(:, first_col:last_col, i_q), dp)
+               packed(:, :n_pack, 2*i_q) = AIMAG(values_q(:, first_col:last_col, i_q))
+            END DO
+            CALL dgemm('N', 'N', n_rows*n_pack, n_cell, n_phase, 1.0_dp, &
+                       packed, n_rows*n_cols, weights, n_phase, 0.0_dp, lattice_all(1, first_col, 1), &
+                       n_rows*SIZE(values_q, 2))
+         END DO
+         DEALLOCATE (packed, weights)
+      ELSE
+         lattice_all(:, :, :) = 0.0_dp
+      END IF
+      IF (ri_rs_kp%ri_rs%para_env%num_pe == 1) THEN
+         first_cell = 1
+         CALL MOVE_ALLOC(lattice_all, lattice)
+         RETURN
       END IF
       ALLOCATE (counts(ri_rs_kp%ri_rs%para_env%num_pe))
       DO i_rank = 0, ri_rs_kp%ri_rs%para_env%num_pe - 1
          CALL rows_of_rank(n_cell, i_rank, ri_rs_kp%ri_rs%para_env%num_pe, low, high)
-         counts(i_rank + 1) = SIZE(values_q, 1)*SIZE(values_q, 2)*MAX(0, high - low + 1)
+         counts(i_rank + 1) = n_rows*SIZE(values_q, 2)*MAX(0, high - low + 1)
       END DO
       CALL rows_of_rank(n_cell, ri_rs_kp%ri_rs%para_env%mepos, ri_rs_kp%ri_rs%para_env%num_pe, &
-                        first_cell, &
-                        last_cell)
-      ALLOCATE (received(MAX(1, counts(ri_rs_kp%ri_rs%para_env%mepos + 1))))
-      ! one column: the serial branch of sum_scatter copies only the first column of the send buffer
+                        first_cell, last_cell)
+      ! Receive directly into the local cells, including ranks with an empty range.
+      ALLOCATE (lattice(n_rows, SIZE(values_q, 2), MAX(0, last_cell - first_cell + 1)))
       lattice_cells(1:SIZE(lattice_all), 1:1) => lattice_all
+      received(1:SIZE(lattice)) => lattice
       CALL ri_rs_kp%ri_rs%para_env%sum_scatter(lattice_cells, received, counts)
-      ALLOCATE (lattice(SIZE(values_q, 1), SIZE(values_q, 2), MAX(0, last_cell - first_cell + 1)))
-      lattice(:, :, :) = RESHAPE(received(1:SIZE(lattice)), SHAPE(lattice))
 
    END SUBROUTINE q_to_lattice_adjoint
 
@@ -688,7 +750,7 @@ CONTAINS
 !> \param cells_D translations Δ = R - R' of D_ll'(Δ)
 !> \param Y_rows Y(q) of the weighted q on the rows of this rank, see Y_q_on_owned_rows
 !> \param weighted_q ascending indices of all q points with w_q > 0 (index_of_minus_q(q) >= q); N_k + 1 is
-!>        q = 0 on even k meshes
+!>        q = 0 on shifted q meshes
 !> \param index_of_minus_q index of -q of every q point
 !> \param prefactor factor in front of the sum
 !> \param dE_dR dE/dR_A of this rank, indexed (Cartesian direction, atom); the term is added
@@ -907,35 +969,22 @@ CONTAINS
 !>        block, formed from its columns of B(q); nothing is sent.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param active_cells image cells R with nonzero AO values on the grid
-!> \param row_start first entry in rows_of of every atom image, indexed (atom a, image cell i)
-!>        (ao_values_on_nonzero_rows)
-!> \param rows_of grid rows l with nonzero AO values of every atom image, image after image,
-!>        ascending within an image, here for all grid rows
-!> \param value_start offset in ao_values before the AO values of every atom image, indexed (atom a,
-!>        image cell i)
-!> \param ao_values ϕ_μ^R(r_l) on the rows of rows_of, n_ao(a) values per row
-!> \param ao_gradients ∇ϕ_μ^R(r_l), indexed (Cartesian direction, index of ao_values)
 !> \param cells_d cells T of d(T)
 !> \param B_lP_q B(q) of the q points owned in para_env, MOD(q,P); deallocated once B(T) of the
 !>        columns of this rank is formed (B_lattice_of_own_ri_columns)
-!> \param owned_q indices of the q points of B_lP_q, in their order; N_k + 1 is q = 0 on even k
+!> \param owned_q indices of the q points of B_lP_q, in their order; N_k + 1 is q = 0 on shifted q
 !>        meshes
 !> \param weighted_q ascending indices of all q points with w_q > 0 (index_of_minus_q(q) >= q); N_k + 1 is
-!>        q = 0 on even k meshes
+!>        q = 0 on shifted q meshes
 !> \param index_of_minus_q index of -q of every q point
 !> \param prefactor factor in front of the sum
 !> \param dE_dR dE/dR_A of this rank, indexed (Cartesian direction, atom); the term is added
 !> \param virial -dE/dε (CP2K convention of pv_virial) is added
 ! **************************************************************************************************
-   SUBROUTINE forces_stress_from_d_lP_analytic(ri_rs_kp, active_cells, row_start, rows_of, &
-                                               value_start, &
-                                               ao_values, ao_gradients, cells_d, B_lP_q, owned_q, &
+   SUBROUTINE forces_stress_from_d_lP_analytic(ri_rs_kp, active_cells, cells_d, B_lP_q, owned_q, &
                                                weighted_q, index_of_minus_q, prefactor, dE_dR, virial)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
-      INTEGER, INTENT(IN)                                :: active_cells(:), row_start(:, :), &
-                                                            rows_of(:), value_start(:, :)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN)              :: ao_values(:), ao_gradients(:, :)
-      INTEGER, INTENT(IN)                                :: cells_d(:, :)
+      INTEGER, INTENT(IN)                                :: active_cells(:), cells_d(:, :)
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: B_lP_q(:, :, :)
       INTEGER, INTENT(IN)                                :: owned_q(:), weighted_q(:), &
                                                             index_of_minus_q(:)
@@ -944,194 +993,190 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_d_lP_analytic'
 
-      INTEGER :: a, b, block(9), c, handle, i, i_pair, i_shift_P, i_unique_block, j, l, &
-         max_ao_per_atom, n_active_cells, n_ao, n_block, n_grid, n_owned_unique_blocks, n_pairs, &
-         n_ranks_per_rank_group, n_rows, n_segments, n_shifts_nu, n_shifts_P, next_progress, &
-         rank_in_rank_group, row, thread, value_offset
+      INTEGER :: a, active_lower(3), b, block(9), handle, i, i_pair, i_unique_block, j, l, &
+         max_ao_per_atom, max_ri_per_atom, n_active_cells, n_ao, n_grid, n_owned_unique_blocks, &
+         n_pairs, n_ranks_per_rank_group, n_rows, n_segments, next_progress, rank_in_rank_group, &
+         row, rows_per_chunk, thread, value_offset
       INTEGER(KIND=int_8)                                :: n_done, n_done_now, n_rows_orbit
-      INTEGER(KIND=int_8), ALLOCATABLE                   :: owned_unique_block_indices(:), &
-                                                            unique_block_indices(:)
-      INTEGER, ALLOCATABLE :: active_lookup(:, :, :), block_list(:, :), cells_active(:, :), &
-         col_offset(:), d_lookup(:, :, :), largest_first(:), nu_lookup(:, :, :), &
-         own_functions(:, :), own_sets(:, :), phase_class(:), position_a(:), position_b(:), &
-         segment_image(:, :), segment_n_rows(:), shifts_nu(:, :), shifts_P(:, :)
-      INTEGER, DIMENSION(3)                              :: active_lower, d_lower, nu_lower
-      LOGICAL, ALLOCATABLE                               :: is_derivative_block(:)
-      REAL(KIND=dp)                                      :: center(3), column_GB, pair_center(3), &
-                                                            pair_radius, rotation_buffer_GB, &
-                                                            start_time, threshold
-      REAL(KIND=dp), ALLOCATABLE :: B_lattice(:, :, :), cell_phases(:, :), class_phases(:, :), &
-         cutoffs(:), dE_dR_thread(:, :, :), flops(:), kind_flops(:), pair_weight_buffer(:, :), &
-         positions_in_rank_group(:), row_max(:), segment_center(:, :), segment_radius(:), &
-         set_share(:, :), virial_thread(:, :, :)
-      TYPE(analytic_pair_type), ALLOCATABLE              :: pairs(:)
+      INTEGER(KIND=int_8), ALLOCATABLE                   :: owned_unique_block_indices(:)
+      INTEGER(KIND=int_8), POINTER                       :: unique_block_indices(:)
+      INTEGER, ALLOCATABLE :: active_lookup(:, :, :), largest_first(:), n_owned_of_rank(:), &
+         own_functions(:, :), position_a(:), position_b(:), segment_image(:, :), &
+         segment_n_rows(:), shifts_nu(:, :)
+      REAL(dp)                                           :: center(3), column_GB, &
+                                                            integral_buffer_GB, start_time, &
+                                                            thread_buffers_GB, threshold
+      REAL(dp), ALLOCATABLE :: cell_phases(:, :), class_phases(:, :), dE_dR_thread(:, :, :), &
+         flops(:), kind_flops(:), pair_weight_buffer(:, :), positions_in_rank_group(:), &
+         segment_amax(:), segment_center(:, :), segment_radius(:), virial_thread(:, :, :)
+      TYPE(derivative_grid_type)                         :: grid
       TYPE(space_group_type)                             :: space_group
       TYPE(three_centre_context_type)                    :: integral_context
       TYPE(three_centre_workspace_type), ALLOCATABLE     :: derivative_workspace(:), &
                                                             integral_workspace(:)
 
+      ! Each rank pairs arbitrary atom images, so it needs all nonzero rows.
+      CALL ao_values_on_nonzero_rows(ri_rs_kp, active_cells, 1, ri_rs_kp%ri_rs%n_grid_points, &
+                                     grid%row_start, grid%rows_of, grid%value_start, grid%values, grid%gradients)
       CALL timeset(routineN, handle)
 
       CPASSERT(ALLOCATED(ri_rs_kp%d_lP_derivative_blocks))
-      CALL compute_d_lP_cutoffs(ri_rs_kp, cutoffs)
+      CALL compute_d_lP_cutoffs(ri_rs_kp, grid%cutoffs)
       ! ALLOCATE with SOURCE= of a vector-subscripted section gives lower bounds 0 with gfortran 14
       n_active_cells = SIZE(active_cells)
-      ALLOCATE (cells_active(3, n_active_cells))
-      cells_active(:, :) = ri_rs_kp%ao_image_cells(:, active_cells)
-      CALL cell_lookup_table(cells_active, active_lookup, active_lower)
-      CALL cell_lookup_table(cells_d, d_lookup, d_lower)
-      ! S' = S - R between image cells, T' = T - R from an image cell to a cell of d(T)
-      CALL cell_differences(cells_active, cells_active, shifts_nu)
-      CALL cell_lookup_table(shifts_nu, nu_lookup, nu_lower)
-      CALL cell_differences(cells_d, cells_active, shifts_P)
-      n_shifts_nu = SIZE(shifts_nu, 2)
-      n_shifts_P = SIZE(shifts_P, 2)
+      ALLOCATE (grid%cells_active(3, n_active_cells), grid%translation(3, n_active_cells))
+      grid%cells_active(:, :) = ri_rs_kp%ao_image_cells(:, active_cells)
+      DO i = 1, n_active_cells
+         grid%translation(:, i) = MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(grid%cells_active(:, i), dp))
+      END DO
+      CALL cell_lookup_table(grid%cells_active, active_lookup, active_lower)
+      CALL cell_lookup_table(cells_d, grid%d_lookup, grid%d_lower)
+      ! S' = S - R between image cells
+      CALL cell_differences(grid%cells_active, grid%cells_active, shifts_nu)
+      CALL cell_lookup_table(shifts_nu, grid%nu_lookup, grid%nu_lower)
+      grid%n_shifts_nu = SIZE(shifts_nu, 2)
       CALL crystal_space_group(ri_rs_kp, cells_d, space_group)
       CALL weighted_cell_phases(ri_rs_kp, weighted_q, index_of_minus_q, cells_d, cell_phases)
-      CALL cells_with_equal_phases(cell_phases, phase_class, class_phases)
+      CALL cells_with_equal_phases(cell_phases, grid%phase_class, class_phases)
       DEALLOCATE (cell_phases)
       n_grid = ri_rs_kp%ri_rs%n_grid_points
 
+      ! Largest AO value or AO gradient of every row of every image (a, R_i)
+      ALLOCATE (grid%row_max(SIZE(grid%rows_of)))
+      !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(DYNAMIC) &
+      !$OMP SHARED(ri_rs_kp, n_active_cells, grid) PRIVATE(A, i, j, n_ao, value_offset)
+      DO i = 1, n_active_cells
+         DO a = 1, ri_rs_kp%ri_rs%n_atom
+            n_ao = ri_rs_kp%i_ao_end_from_atom(a) - ri_rs_kp%i_ao_start_from_atom(a) + 1
+            DO j = grid%row_start(a, i), next_row_start(grid%row_start, a, i) - 1
+               value_offset = grid%value_start(a, i) + (j - grid%row_start(a, i))*n_ao
+               grid%row_max(j) = MAX(MAXVAL(ABS(grid%values(value_offset + 1:value_offset + n_ao))), &
+                                     MAXVAL(ABS(grid%gradients(:, value_offset + 1:value_offset + n_ao))))
+            END DO
+         END DO
+      END DO
+      !$OMP END PARALLEL DO
+
       ! Pairs (a 0, b S') on every rank, with their segments: the image cells (i, j) of a and b with
       ! shared grid rows and the sphere around these rows, shifted by -R_i into the frame of the
-      ! pair. The pairs of this rank list the blocks (c, T') whose RI centre lies within the d_lP
-      ! cutoff of a segment sphere.
-      n_pairs = ri_rs_kp%ri_rs%n_atom**2*n_shifts_nu
-      ALLOCATE (pairs(n_pairs))
-      !$OMP PARALLEL DEFAULT(NONE) SHARED(ri_rs_kp, cells_active, active_lookup, active_lower, &
-      !$OMP        shifts_nu, shifts_P, row_start, rows_of, n_active_cells, n_grid, n_pairs, &
-      !$OMP        n_shifts_nu, n_shifts_P, pairs, cutoffs) PRIVATE(A, b, c, i, i_pair, i_shift_P, &
-      !$OMP        j, n_block, n_rows, n_segments, position_a, position_b, segment_image, &
-      !$OMP        segment_n_rows, segment_center, segment_radius, block_list, center, &
-      !$OMP        pair_center, pair_radius, l, row)
+      ! pair. Store the largest product of the row bounds for each segment.
+      n_pairs = ri_rs_kp%ri_rs%n_atom**2*grid%n_shifts_nu
+      ALLOCATE (grid%pairs(n_pairs))
+      !$OMP PARALLEL DEFAULT(NONE) SHARED(ri_rs_kp, grid, active_lookup, active_lower, &
+      !$OMP shifts_nu, n_active_cells, n_grid, n_pairs) PRIVATE(A, b, i, i_pair, j, n_rows, n_segments, &
+      !$OMP        position_a, position_b, segment_image, segment_n_rows, segment_center, &
+      !$OMP        segment_radius, segment_amax, center, l, row)
       ALLOCATE (position_a(n_grid), position_b(n_grid), segment_image(2, n_active_cells), &
                 segment_n_rows(n_active_cells), segment_center(3, n_active_cells), &
-                segment_radius(n_active_cells), block_list(4, ri_rs_kp%ri_rs%n_atom*n_shifts_P))
+                segment_radius(n_active_cells), segment_amax(n_active_cells))
       !$OMP DO SCHEDULE(DYNAMIC)
       DO i_pair = 1, n_pairs
-         a = (i_pair - 1)/(ri_rs_kp%ri_rs%n_atom*n_shifts_nu) + 1
-         b = MODULO((i_pair - 1)/n_shifts_nu, ri_rs_kp%ri_rs%n_atom) + 1
-         pairs(i_pair)%atom_a = a
-         pairs(i_pair)%atom_b = b
-         pairs(i_pair)%cell = shifts_nu(:, MODULO(i_pair - 1, n_shifts_nu) + 1)
+         a = (i_pair - 1)/(ri_rs_kp%ri_rs%n_atom*grid%n_shifts_nu) + 1
+         b = MODULO((i_pair - 1)/grid%n_shifts_nu, ri_rs_kp%ri_rs%n_atom) + 1
+         grid%pairs(i_pair)%atom_a = a
+         grid%pairs(i_pair)%atom_b = b
+         grid%pairs(i_pair)%cell = shifts_nu(:, MODULO(i_pair - 1, grid%n_shifts_nu) + 1)
          n_segments = 0
          DO i = 1, n_active_cells
-            j = cell_lookup(active_lookup, active_lower, cells_active(:, i) + pairs(i_pair)%cell)
+            j = cell_lookup(active_lookup, active_lower, grid%cells_active(:, i) + grid%pairs(i_pair)%cell)
             IF (j == 0) CYCLE
-            CALL intersect_sorted(rows_of(row_start(a, i):next_row_start(row_start, a, i) - 1), &
-                                  rows_of(row_start(b, j):next_row_start(row_start, b, j) - 1), &
+            CALL intersect_sorted(grid%rows_of(grid%row_start(a, i):next_row_start(grid%row_start, a, i) - 1), &
+                                  grid%rows_of(grid%row_start(b, j):next_row_start(grid%row_start, b, j) - 1), &
                                   position_a, position_b, n_rows)
             IF (n_rows == 0) CYCLE
             n_segments = n_segments + 1
             segment_image(:, n_segments) = [i, j]
             segment_n_rows(n_segments) = n_rows
             center(:) = 0.0_dp
+            segment_amax(n_segments) = 0.0_dp
             DO l = 1, n_rows
-               row = rows_of(row_start(a, i) + position_a(l) - 1)
+               segment_amax(n_segments) = MAX(segment_amax(n_segments), &
+                                              grid%row_max(grid%row_start(a, i) + position_a(l) - 1)* &
+                                              grid%row_max(grid%row_start(b, j) + position_b(l) - 1))
+               row = grid%rows_of(grid%row_start(a, i) + position_a(l) - 1)
                center(:) = center + ri_rs_kp%ri_rs%grid_points(:, row)
             END DO
             center(:) = center/REAL(n_rows, dp)
             segment_radius(n_segments) = 0.0_dp
             DO l = 1, n_rows
-               row = rows_of(row_start(a, i) + position_a(l) - 1)
+               row = grid%rows_of(grid%row_start(a, i) + position_a(l) - 1)
                segment_radius(n_segments) = MAX(segment_radius(n_segments), &
                                                 NORM2(center - ri_rs_kp%ri_rs%grid_points(:, row)))
             END DO
-            segment_center(:, n_segments) = &
-               center - MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(cells_active(:, i), dp))
+            segment_center(:, n_segments) = center - grid%translation(:, i)
          END DO
-         pairs(i_pair)%n_seg = n_segments
+         grid%pairs(i_pair)%n_seg = n_segments
          IF (n_segments == 0) CYCLE
-         ALLOCATE (pairs(i_pair)%seg_image(2, n_segments), &
-                   pairs(i_pair)%seg_center(3, n_segments), pairs(i_pair)%seg_radius(n_segments), &
-                   pairs(i_pair)%seg_n_rows(n_segments))
-         pairs(i_pair)%seg_image(:, :) = segment_image(:, 1:n_segments)
-         pairs(i_pair)%seg_n_rows(:) = segment_n_rows(1:n_segments)
-         pairs(i_pair)%seg_center(:, :) = segment_center(:, 1:n_segments)
-         pairs(i_pair)%seg_radius(:) = segment_radius(1:n_segments)
-         IF (MODULO(i_pair, ri_rs_kp%ri_rs%para_env%num_pe) /= ri_rs_kp%ri_rs%para_env%mepos) CYCLE
-         pair_center(:) = SUM(segment_center(:, 1:n_segments), DIM=2)/REAL(n_segments, dp)
-         pair_radius = MAXVAL(NORM2(segment_center(:, 1:n_segments) - &
-                                    SPREAD(pair_center, 2, n_segments), DIM=1) + &
-                              segment_radius(1:n_segments))
-         n_block = 0
-         DO c = 1, ri_rs_kp%ri_rs%n_atom
-            DO i_shift_P = 1, n_shifts_P
-               center(:) = image_position(ri_rs_kp, c, shifts_P(:, i_shift_P))
-               IF (NORM2(center - pair_center) - pair_radius > cutoffs(c)) CYCLE
-               n_block = n_block + 1
-               block_list(:, n_block) = [c, shifts_P(:, i_shift_P)]
-            END DO
-         END DO
-         pairs(i_pair)%n_block = n_block
-         ALLOCATE (pairs(i_pair)%block_list(4, n_block))
-         pairs(i_pair)%block_list(:, :) = block_list(:, 1:n_block)
+         ALLOCATE (grid%pairs(i_pair)%seg_image(2, n_segments), &
+                   grid%pairs(i_pair)%seg_center(3, n_segments), grid%pairs(i_pair)%seg_radius(n_segments), &
+                   grid%pairs(i_pair)%seg_n_rows(n_segments), grid%pairs(i_pair)%seg_amax(n_segments))
+         grid%pairs(i_pair)%seg_image(:, :) = segment_image(:, 1:n_segments)
+         grid%pairs(i_pair)%seg_n_rows(:) = segment_n_rows(1:n_segments)
+         grid%pairs(i_pair)%seg_center(:, :) = segment_center(:, 1:n_segments)
+         grid%pairs(i_pair)%seg_radius(:) = segment_radius(1:n_segments)
+         grid%pairs(i_pair)%seg_amax(:) = segment_amax(1:n_segments)
       END DO
       !$OMP END DO
       DEALLOCATE (position_a, position_b, segment_image, segment_n_rows, segment_center, &
-                  segment_radius, block_list)
+                  segment_radius, segment_amax)
       !$OMP END PARALLEL
-      ! Symmetry-unique blocks with their estimated flops per reference RI function. The flops of
-      ! the blocks of every kind set the reference RI sets of each rank of a rank group and the
-      ! smallest rank group of consecutive ranks whose largest share of B(q) fits into memory; the
-      ! blocks are dealt to the rank groups with the same flops per rank group.
-      CALL unique_integral_blocks_of_rank(ri_rs_kp, space_group, pairs, unique_block_indices)
+      ! The forward fit saved the unique blocks at the derivative threshold on their listing
+      ! ranks. Estimate the work on those blocks directly, using the derivative grid rows.
+      unique_block_indices => ri_rs_kp%d_lP_derivative_blocks
       ALLOCATE (flops(SIZE(unique_block_indices)))
-      ! Only the blocks above the bound of the analytic d_lP, owned by the same rank there: both
-      ! lists are sorted, so one pass through both marks them
-      ALLOCATE (is_derivative_block(SIZE(unique_block_indices)))
-      is_derivative_block(:) = .FALSE.
-      j = 1
-      DO i = 1, SIZE(unique_block_indices)
-         DO WHILE (j <= SIZE(ri_rs_kp%d_lP_derivative_blocks))
-            IF (ri_rs_kp%d_lP_derivative_blocks(j) >= unique_block_indices(i)) EXIT
-            j = j + 1
-         END DO
-         IF (j > SIZE(ri_rs_kp%d_lP_derivative_blocks)) EXIT
-         is_derivative_block(i) = &
-            ri_rs_kp%d_lP_derivative_blocks(j) == unique_block_indices(i)
-      END DO
       !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) SHARED(ri_rs_kp, space_group, &
-      !$OMP        unique_block_indices, flops, pairs, nu_lookup, nu_lower, n_shifts_nu, &
-      !$OMP        cells_active, d_lookup, d_lower, cutoffs, is_derivative_block) &
+      !$OMP unique_block_indices, flops, grid) &
       !$OMP        PRIVATE(i, block, n_rows_orbit)
       DO i = 1, SIZE(unique_block_indices)
          flops(i) = 0.0_dp
-         IF (.NOT. is_derivative_block(i)) CYCLE
-         n_rows_orbit = estimated_rows_of_orbit(ri_rs_kp, space_group, unique_block_indices(i), &
-                                                pairs, nu_lookup, nu_lower, n_shifts_nu, &
-                                                cells_active, d_lookup, d_lower, cutoffs)
+         n_rows_orbit = estimated_rows_of_orbit(ri_rs_kp, space_group, unique_block_indices(i), grid)
          block = decode_integral_block(space_group, unique_block_indices(i))
          IF (n_rows_orbit > 0) flops(i) = flops_of_integral_block(ri_rs_kp, block(1), block(2), n_rows_orbit)
       END DO
       !$OMP END PARALLEL DO
-      DEALLOCATE (is_derivative_block)
-      ! A column of B(T) of all rows and of the cells with different phases, the rotation buffer of
-      ! every thread (three n_ao(a) n_ao(b) per column) and the chunks of B(q) summed over the ranks
+      ! A column of B(T) of all rows and of the cells with different phases, the integral buffers of
+      ! every thread and the chunks of B(q) exchanged between ranks. Per column, a thread holds
+      ! n_ao(a) n_ao(b) values of: the integrals of the unique block and their derivatives for both
+      ! AO centres (7), the pair weights (1), the kept integrals and weights (2) and, for B(T) in
+      ! the contracted RI basis, the contracted integrals and weights and the reference weights (3).
+      ! Each retained derivative also needs one index into the dense pair weights.
+      ALLOCATE (n_owned_of_rank(ri_rs_kp%ri_rs%para_env%num_pe))
+      CALL ri_rs_kp%ri_rs%para_env%allgather(SIZE(owned_q), n_owned_of_rank)
+      CPASSERT(SUM(n_owned_of_rank) == SIZE(weighted_q))
       column_GB = 8.0_dp*REAL(SIZE(class_phases, 2), dp)*REAL(n_grid, dp)/1.0E9_dp
-      max_ao_per_atom = MAXVAL(ri_rs_kp%i_ao_end_from_atom - ri_rs_kp%i_ao_start_from_atom + 1)
-      rotation_buffer_GB = 3.0_dp*8.0_dp*REAL(max_ao_per_atom, dp)**2/1.0E9_dp
+      max_ao_per_atom = MAXVAL(ri_rs_kp%ri_rs%sizes_AO)
+      integral_buffer_GB = (13.0_dp*8.0_dp + STORAGE_SIZE(0)/8)*REAL(max_ao_per_atom, dp)**2/1.0E9_dp
       CALL rank_group_size_for_ri_columns(ri_rs_kp, space_group, unique_block_indices, flops, &
-                                          column_GB, rotation_buffer_GB, B_lattice_share, .TRUE., &
-                                          n_ranks_per_rank_group, kind_flops)
+                                          column_GB, integral_buffer_GB, n_owned_of_rank, &
+                                          n_ranks_per_rank_group, kind_flops, rows_per_chunk)
       rank_in_rank_group = MODULO(ri_rs_kp%ri_rs%para_env%mepos, n_ranks_per_rank_group)
       CALL reference_ri_sets_of_rank_in_group(ri_rs_kp, n_ranks_per_rank_group, rank_in_rank_group, &
-                                              kind_flops, own_sets, own_functions, col_offset, &
-                                              set_share)
+                                              kind_flops, grid%own_sets, own_functions, grid%col_offset, &
+                                              grid%set_share)
       ! N_k B_lp(T) = Re Σ_m w_m B_lp(q_m)* p_m(T) of every row l and of the cells T with
       ! different phases is formed once for all blocks: the time of the blocks does not grow with
       ! the k mesh
       CALL B_lattice_of_own_ri_columns(ri_rs_kp, B_lP_q, owned_q, weighted_q, class_phases, &
                                        n_ranks_per_rank_group, rank_in_rank_group, kind_flops, &
-                                       B_lattice)
-      DEALLOCATE (B_lP_q, class_phases)
-      IF (ri_rs_kp%ri_rs%unit_nr > 0) WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T72,I9)') &
-         'RPA forces: ranks per rank group holding B(q) of all q:', n_ranks_per_rank_group
+                                       n_owned_of_rank, rows_per_chunk, grid%B_lattice, grid%U_atom)
+      DEALLOCATE (B_lP_q, class_phases, n_owned_of_rank)
+      max_ri_per_atom = MAXVAL(grid%col_offset(2:) - grid%col_offset(:ri_rs_kp%ri_rs%n_atom))
+      thread_buffers_GB = REAL(omp_get_max_threads(), dp)*integral_buffer_GB*max_ri_per_atom
+      IF (ri_rs_kp%ri_rs%unit_nr > 0) THEN
+         WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T72,I9)') &
+            'RI-RS forces: ranks per rank group holding B(q) of all q:', n_ranks_per_rank_group
+         WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T72,F9.2)') &
+            'd_lP derivative B(T) of rank 0 [GB]:', 8.0_dp*REAL(SIZE(grid%B_lattice), dp)/1.0E9_dp
+         WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T72,F9.2)') &
+            'd_lP derivative integral buffers of the threads of rank 0 [GB]:', thread_buffers_GB
+         FLUSH (ri_rs_kp%ri_rs%unit_nr)
+      END IF
+      CALL build_grid_cache(ri_rs_kp, space_group, thread_buffers_GB, grid)
       CALL unique_integral_blocks_of_rank_group(ri_rs_kp, space_group, n_ranks_per_rank_group, &
                                                 unique_block_indices, flops, owned_unique_block_indices, &
                                                 positions_in_rank_group, largest_first)
       n_owned_unique_blocks = SIZE(owned_unique_block_indices)
-      DEALLOCATE (unique_block_indices, flops)
+      DEALLOCATE (flops)
 
       CALL three_centre_context_create(integral_context, ri_rs_kp%ri_rs%ri_metric, &
                                        ri_rs_kp%ri_rs%basis_set_AO, ri_rs_kp%ri_rs%basis_set_AO, &
@@ -1139,7 +1184,7 @@ CONTAINS
                                        ri_rs_kp%ri_rs%atomic_kind_set, &
                                        ri_rs_kp%ri_rs%cell, ri_rs_kp%ri_rs%n_atom, &
                                        ri_rs_kp%ri_rs%para_env, &
-                                       ri_rs_kp%ri_rs%particle_set)
+                                       ri_rs_kp%ri_rs%particle_set, derivative_order=1)
       ALLOCATE (integral_workspace(0:omp_get_max_threads() - 1), &
                 derivative_workspace(0:omp_get_max_threads() - 1))
       !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_context, integral_workspace, &
@@ -1151,29 +1196,10 @@ CONTAINS
       ALLOCATE (dE_dR_thread(3, ri_rs_kp%ri_rs%n_atom, 0:omp_get_max_threads() - 1), &
                 virial_thread(3, 3, 0:omp_get_max_threads() - 1))
       ! Σ_l ϕ'_μ(r_l) ϕ'_ν(r_l) B'_lp(T) of a block in the frame of its unique block, per thread
-      ALLOCATE (pair_weight_buffer(MAXVAL(ri_rs_kp%i_ao_end_from_atom - &
-                                          ri_rs_kp%i_ao_start_from_atom + 1)**2* &
-                                   MAXVAL(col_offset(2:) - col_offset(:ri_rs_kp%ri_rs%n_atom)), &
-                                   0:omp_get_max_threads() - 1))
+      ALLOCATE (pair_weight_buffer(max_ao_per_atom**2*max_ri_per_atom, 0:omp_get_max_threads() - 1))
       dE_dR_thread(:, :, :) = 0.0_dp
       virial_thread(:, :, :) = 0.0_dp
-      threshold = screening_fraction_derivative*d_lP_integration_accuracy(ri_rs_kp)
-      ! Largest AO value or AO gradient of every row of every image (a, R_i)
-      ALLOCATE (row_max(SIZE(rows_of)))
-      !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(DYNAMIC) SHARED(ri_rs_kp, n_active_cells, &
-      !$OMP        row_start, value_start, ao_values, ao_gradients, row_max) PRIVATE(A, i, j, &
-      !$OMP        n_ao, value_offset)
-      DO i = 1, n_active_cells
-         DO a = 1, ri_rs_kp%ri_rs%n_atom
-            n_ao = ri_rs_kp%i_ao_end_from_atom(a) - ri_rs_kp%i_ao_start_from_atom(a) + 1
-            DO j = row_start(a, i), next_row_start(row_start, a, i) - 1
-               value_offset = value_start(a, i) + (j - row_start(a, i))*n_ao
-               row_max(j) = MAX(MAXVAL(ABS(ao_values(value_offset + 1:value_offset + n_ao))), &
-                                MAXVAL(ABS(ao_gradients(:, value_offset + 1:value_offset + n_ao))))
-            END DO
-         END DO
-      END DO
-      !$OMP END PARALLEL DO
+      threshold = screening_fraction*d_lP_integration_accuracy(ri_rs_kp)
       n_done = 0
       next_progress = 1
       start_time = m_walltime()
@@ -1187,29 +1213,17 @@ CONTAINS
       END IF
       !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) SHARED(ri_rs_kp, space_group, &
       !$OMP        owned_unique_block_indices, n_owned_unique_blocks, integral_context, &
-      !$OMP        integral_workspace, derivative_workspace, pairs, nu_lookup, nu_lower, &
-      !$OMP        n_shifts_nu, cells_active, d_lookup, d_lower, row_start, rows_of, value_start, &
-      !$OMP        row_max, ao_values, ao_gradients, B_lattice, phase_class, own_sets, set_share, &
-      !$OMP        col_offset, cutoffs, threshold, prefactor, dE_dR_thread, virial_thread, n_done, &
+      !$OMP integral_workspace, derivative_workspace, grid, threshold, prefactor, &
+      !$OMP dE_dR_thread, virial_thread, n_done, &
       !$OMP        next_progress, start_time, positions_in_rank_group, largest_first, &
       !$OMP        pair_weight_buffer) PRIVATE(i, i_unique_block, n_done_now, thread)
       DO i = 1, n_owned_unique_blocks
          i_unique_block = largest_first(i)
          thread = omp_get_thread_num()
-         CALL add_forces_stress_of_orbit(ri_rs_kp, space_group, &
-                                         owned_unique_block_indices(i_unique_block), &
-                                         positions_in_rank_group(i_unique_block), &
-                                         integral_context, &
-                                         integral_workspace(thread), &
-                                         derivative_workspace(thread), pairs, &
-                                         nu_lookup, nu_lower, n_shifts_nu, cells_active, d_lookup, &
-                                         d_lower, row_start, rows_of, value_start, row_max, &
-                                         ao_values, &
-                                         ao_gradients, B_lattice, phase_class, own_sets, &
-                                         set_share, &
-                                         col_offset, cutoffs, threshold, prefactor, &
-                                         pair_weight_buffer, &
-                                         dE_dR_thread, virial_thread)
+         CALL add_forces_stress_of_orbit(ri_rs_kp, space_group, owned_unique_block_indices(i_unique_block), &
+                                         positions_in_rank_group(i_unique_block), integral_context, &
+                                         integral_workspace(thread), derivative_workspace(thread), grid, &
+                                         threshold, prefactor, pair_weight_buffer, dE_dR_thread, virial_thread)
          !$OMP ATOMIC CAPTURE
          n_done = n_done + 1
          n_done_now = n_done
@@ -1235,6 +1249,138 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE forces_stress_from_d_lP_analytic
+
+! **************************************************************************************************
+!> \brief Cache AO values, gradients and shell norms in the frames used by the derivative.
+!>        Cap the extra storage at a tenth of the memory per rank that is left after the reserve
+!>        and the integral buffers of the threads. Cache the smaller shell norms first to avoid
+!>        repeating the reductions for every chunk, then as many full AO frames as fit.
+!> \param ri_rs_kp RI-RS k-point data
+!> \param space_group crystal operations
+!> \param thread_buffers_GB integral buffers of all threads of a rank, allocated after the cache [GB]
+!> \param grid packed AO data and cached frames
+! **************************************************************************************************
+   SUBROUTINE build_grid_cache(ri_rs_kp, space_group, thread_buffers_GB, grid)
+      TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
+      TYPE(space_group_type), INTENT(IN)                 :: space_group
+      REAL(dp), INTENT(IN)                               :: thread_buffers_GB
+      TYPE(derivative_grid_type), INTENT(INOUT)          :: grid
+
+      REAL(dp), PARAMETER                                :: cache_share = 0.1_dp
+
+      INTEGER                                            :: a, first, i, j, n, n_cached, n_full, &
+                                                            n_norms, n_rows, n_values, nao, &
+                                                            nshell, ofs, op
+      INTEGER, ALLOCATABLE                               :: offsets(:)
+      REAL(dp)                                           :: ao_GB, available_GB, cache_GB, norms_GB
+
+      ALLOCATE (grid%atom(ri_rs_kp%ri_rs%n_atom), grid%frame(space_group%n_op))
+      nshell = 0
+      DO a = 1, SIZE(grid%atom)
+         grid%atom(a)%basis => ri_rs_kp%ri_rs%basis_set_AO(ri_rs_kp%ri_rs%particle_set(a)%atomic_kind%kind_number)%gto_basis_set
+         CALL function_ranges_of_l_blocks(grid%atom(a)%basis, grid%atom(a)%ranges)
+         nshell = MAX(nshell, SIZE(grid%atom(a)%ranges, 2))
+      END DO
+      DO op = 1, space_group%n_op
+         IF (space_group%is_pure_translation(op)) CYCLE
+         ASSOCIATE (rot => space_group%sph_rot(:, :, :, op))
+            ALLOCATE (grid%frame(op)%adj, SOURCE=RESHAPE(rot, SHAPE(rot), ORDER=[2, 1, 3]))
+         END ASSOCIATE
+      END DO
+
+      n_rows = SIZE(grid%rows_of)
+      n_values = SIZE(grid%values)
+      CALL mp_mem_avail_per_rank_GB(ri_rs_kp%ri_rs%para_env, available_GB)
+      IF (n_rows == 0 .OR. n_values == 0 .OR. nshell == 0) RETURN
+      cache_GB = cache_share*MAX(0.0_dp, budget_after_reserve(available_GB)/bytes_per_GB - thread_buffers_GB)
+      norms_GB = 8.0E-9_dp*REAL(nshell, dp)*n_rows
+      ao_GB = 8.0E-9_dp*4.0_dp*n_values
+      n_full = INT(MIN(REAL(space_group%n_op, dp), cache_GB/(ao_GB + norms_GB)))
+      n_norms = INT(MIN(REAL(space_group%n_op, dp), cache_GB/norms_GB))
+      n_cached = INT(MIN(REAL(n_norms, dp), MAX(0.0_dp, cache_GB - n_norms*norms_GB)/ao_GB))
+      ! Keep the full frames if dropping one would add at most one set of shell norms.
+      IF (n_norms - n_full <= n_full - n_cached) THEN
+         n_norms = n_full
+         n_cached = n_full
+      END IF
+      IF (n_norms == 0) RETURN
+      DO op = 1, n_norms
+         ALLOCATE (grid%frame(op)%norms(nshell, n_rows))
+         IF (op <= n_cached) ALLOCATE (grid%frame(op)%ao(4, n_values))
+      END DO
+      !$OMP PARALLEL DO DEFAULT(NONE) COLLAPSE(2) SCHEDULE(DYNAMIC) &
+      !$OMP SHARED(grid, n_norms) PRIVATE(op, A, i, n, nao, ofs, j, offsets, first)
+      DO op = 1, n_norms
+         DO a = 1, SIZE(grid%atom)
+            nao = grid%atom(a)%basis%nsgf
+            DO i = 1, SIZE(grid%cells_active, 2)
+               first = grid%row_start(a, i)
+               n = next_row_start(grid%row_start, a, i) - first
+               IF (n == 0) CYCLE
+               ofs = grid%value_start(a, i)
+               ALLOCATE (offsets(n))
+               offsets(:) = [(ofs + (j - 1)*nao, j=1, n)]
+               IF (ALLOCATED(grid%frame(op)%ao)) THEN
+                  CALL transform_ao_rows(grid%atom(a), grid%frame(op)%adj, grid%values, grid%gradients, offsets, &
+                                         grid%frame(op)%ao(:, ofs + 1:ofs + n*nao), &
+                                         grid%frame(op)%norms(:, first:first + n - 1))
+               ELSE
+                  CALL transform_ao_rows(grid%atom(a), grid%frame(op)%adj, grid%values, grid%gradients, offsets, &
+                                         norms=grid%frame(op)%norms(:, first:first + n - 1))
+               END IF
+               DEALLOCATE (offsets)
+            END DO
+         END DO
+      END DO
+      !$OMP END PARALLEL DO
+   END SUBROUTINE build_grid_cache
+
+! **************************************************************************************************
+!> \brief Transform the AO index of the values and gradients and take their joint shell norms.
+!> \param atom AO basis and shell ranges of the atom
+!> \param adj adjoint rotation, unallocated for pure translations
+!> \param values packed AO values
+!> \param gradients packed AO gradients
+!> \param offsets offset of each row in the packed arrays
+!> \param ao transformed values and gradients
+!> \param norms transformed shell norms of each row
+! **************************************************************************************************
+   SUBROUTINE transform_ao_rows(atom, adj, values, gradients, offsets, ao, norms)
+      TYPE(ao_shells_type), INTENT(IN)                   :: atom
+      REAL(dp), ALLOCATABLE, INTENT(IN)                  :: adj(:, :, :)
+      REAL(dp), INTENT(IN)                               :: values(:), gradients(:, :)
+      INTEGER, INTENT(IN)                                :: offsets(:)
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: ao(:, :), norms(:, :)
+
+      INTEGER                                            :: hi, j, l, lo, n, nao, ofs
+      REAL(dp), ALLOCATABLE                              :: raw(:, :, :), rot(:, :, :)
+      TYPE(gto_basis_set_type), POINTER                  :: basis
+
+      basis => atom%basis
+      n = SIZE(offsets)
+      nao = basis%nsgf
+      ALLOCATE (raw(4, n, nao))
+      DO j = 1, n
+         ofs = offsets(j)
+         raw(1, j, :) = values(ofs + 1:ofs + nao)
+         raw(2:4, j, :) = gradients(:, ofs + 1:ofs + nao)
+      END DO
+      IF (ALLOCATED(adj)) THEN
+         ALLOCATE (rot(4, n, nao))
+         CALL rotate_solid_harmonic_index(basis, [1, basis%nset], adj, 4*n, nao, raw, rot)
+      ELSE
+         CALL MOVE_ALLOC(raw, rot)
+      END IF
+      DO j = 1, n
+         IF (PRESENT(ao)) ao(:, (j - 1)*nao + 1:j*nao) = rot(:, j, :)
+         IF (.NOT. PRESENT(norms)) CYCLE
+         DO l = 1, SIZE(atom%ranges, 2)
+            lo = atom%ranges(1, l)
+            hi = atom%ranges(2, l)
+            norms(l, j) = NORM2([NORM2(rot(1, j, lo:hi)), NORM2(rot(2:4, j, lo:hi))])
+         END DO
+      END DO
+   END SUBROUTINE transform_ao_rows
 
 ! **************************************************************************************************
 !> \brief End + 1 of the row list of atom a in image cell i in the layout (atom fastest, then cell)
@@ -1387,11 +1533,9 @@ CONTAINS
    END SUBROUTINE ao_atoms
 
 ! **************************************************************************************************
-!> \brief All blocks (a 0, b S'|c T') in the orbit of one symmetry-unique block (the blocks g(unique
-!>        block) and their exchange a <-> b for all operations g): the integrals and their
-!>        derivatives are computed once for the unique block in the reference RI sets of this rank;
-!>        every block of the orbit is one OpenMP task (add_forces_stress_of_orbit_block), so that
-!>        the threads of the rank share the blocks of a large orbit.
+!> \brief Compute the integrals and derivatives once for a symmetry-unique block.
+!>        Each OpenMP task handles one block of its orbit, including the contribution of the
+!>        exchanged AO pair when both orders map to the unique block by the same rotation.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param space_group space group of the crystal (crystal_space_group)
 !> \param unique_block_index packed index of the symmetry-unique block (unique_integral_block)
@@ -1402,36 +1546,7 @@ CONTAINS
 !> \param integral_workspace workspace of the calling thread for the three-centre integrals
 !> \param derivative_workspace workspace of the calling thread for the derivatives of the
 !>        three-centre integrals
-!> \param pairs pairs (a 0, b S') with their segments, index ((a - 1) n_atom + b - 1) n_shifts_nu +
-!>        index of S'
-!> \param nu_lookup index of every cell of the bounding box of the differences S' in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param nu_lower lowest cell of the box of nu_lookup
-!> \param n_shifts_nu number of differences S' = S - R of two image cells
-!> \param cells_active integer cell vectors of the image cells with nonzero AO values, indexed (3,
-!>        image cell)
-!> \param d_lookup index of every cell of the bounding box of the cells T of d(T) in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param d_lower lowest cell of the box of d_lookup
-!> \param row_start first entry in rows_of of every atom image, indexed (atom a, image cell i)
-!>        (ao_values_on_nonzero_rows)
-!> \param rows_of grid rows l with nonzero AO values of every atom image, image after image,
-!>        ascending within an image
-!> \param value_start offset in ao_values before the AO values of every atom image, indexed (atom a,
-!>        image cell i)
-!> \param row_max largest absolute AO value or AO gradient of every row of every atom image, in the
-!>        layout of rows_of
-!> \param ao_values ϕ_μ^R(r_l) on the rows of rows_of, n_ao(a) values per row
-!> \param ao_gradients ∇ϕ_μ^R(r_l), indexed (Cartesian direction, index of ao_values)
-!> \param B_lattice N_k B(T) of the reference RI columns of this rank, indexed (p, phase class of
-!>        the cell T, l)
-!> \param phase_class phase class of every cell of d(T) (cells_with_equal_phases)
-!> \param own_sets reference RI sets of this rank, (first, last set) of every atom
-!> \param set_share fractions of the blocks of the first and last own set of every atom
-!>        (reference_ri_sets_of_block)
-!> \param col_offset the reference RI columns of this rank of atom c are col_offset(c) + 1, ...,
-!>        col_offset(c + 1)
-!> \param cutoffs d_lP cutoff radius R_cut of every RI atom [bohr] (compute_d_lP_cutoffs)
+!> \param grid AO rows, image pairs and RI columns shared by the derivative blocks
 !> \param threshold screening threshold: rows and AO products whose bound of the term lies below it
 !>        are skipped
 !> \param prefactor factor in front of the sum
@@ -1440,129 +1555,76 @@ CONTAINS
 !> \param dE_dR_thread dE/dR_A of every thread of the rank, indexed (direction, atom, thread)
 !> \param virial_thread virial of every thread of the rank
 ! **************************************************************************************************
-   SUBROUTINE add_forces_stress_of_orbit(ri_rs_kp, space_group, unique_block_index, &
-                                         position_in_rank_group, &
-                                         integral_context, integral_workspace, &
-                                         derivative_workspace, &
-                                         pairs, nu_lookup, nu_lower, n_shifts_nu, cells_active, &
-                                         d_lookup, &
-                                         d_lower, row_start, rows_of, value_start, row_max, &
-                                         ao_values, &
-                                         ao_gradients, B_lattice, phase_class, own_sets, &
-                                         set_share, &
-                                         col_offset, cutoffs, threshold, prefactor, &
-                                         pair_weight_buffer, &
-                                         dE_dR_thread, virial_thread)
+   SUBROUTINE add_forces_stress_of_orbit(ri_rs_kp, space_group, unique_block_index, position_in_rank_group, &
+                                         integral_context, integral_workspace, derivative_workspace, grid, &
+                                         threshold, prefactor, pair_weight_buffer, dE_dR_thread, virial_thread)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(space_group_type), INTENT(IN)                 :: space_group
       INTEGER(KIND=int_8), INTENT(IN)                    :: unique_block_index
       REAL(KIND=dp), INTENT(IN)                          :: position_in_rank_group
       TYPE(three_centre_context_type), INTENT(IN)        :: integral_context
       TYPE(three_centre_workspace_type), INTENT(INOUT)   :: integral_workspace, derivative_workspace
-      TYPE(analytic_pair_type), INTENT(IN)               :: pairs(:)
-      INTEGER, INTENT(IN) :: nu_lookup(:, :, :), nu_lower(3), n_shifts_nu, cells_active(:, :), &
-         d_lookup(:, :, :), d_lower(3), row_start(:, :), rows_of(:), value_start(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: row_max(:)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN)              :: ao_values(:), ao_gradients(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: B_lattice(:, :, :)
-      INTEGER, INTENT(IN)                                :: phase_class(:), own_sets(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: set_share(:, :)
-      INTEGER, INTENT(IN)                                :: col_offset(:)
-      REAL(KIND=dp), INTENT(IN)                          :: cutoffs(:), threshold, prefactor
+      TYPE(derivative_grid_type), INTENT(IN)             :: grid
+      REAL(dp), INTENT(IN)                               :: threshold, prefactor
       REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT)           :: pair_weight_buffer(:, 0:)
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR_thread(:, :, 0:), &
                                                             virial_thread(:, :, 0:)
 
-      INTEGER :: block_functions(2), block_sets(2), first_a, first_b, first_column, i_orbit_block, &
-         i_set, i_shell, j_set, j_shell, last_a, last_b, n_orbit_blocks, unique(9)
-      INTEGER, ALLOCATABLE                               :: orbit_block(:, :)
+      INTEGER :: block_functions(2), block_sets(2), exchanged_op, first_column, i_operation, &
+         i_orbit_block, i_shell, j_shell, kind_c, n_der, n_orbit_blocks, unique(9)
+      INTEGER(int_8)                                     :: code
+      INTEGER, ALLOCATABLE                               :: der_index(:), orbit_block(:, :)
       LOGICAL                                            :: screened
-      REAL(KIND=dp)                                      :: block_max
-      REAL(KIND=dp), ALLOCATABLE                         :: pair_bound(:, :), squares(:, :)
-      REAL(KIND=dp), ALLOCATABLE, TARGET                 :: unique_der_a(:, :, :, :), &
-                                                            unique_der_b(:, :, :, :), &
+      REAL(dp)                                           :: block_max, block_prefactor
+      REAL(dp), ALLOCATABLE                              :: deriv(:, :), pair_bound(:), &
+                                                            squares(:, :), &
                                                             unique_integrals(:, :, :)
 
       unique = decode_integral_block(space_group, unique_block_index)
-      ! A space-group operation maps the RI atom onto an atom of the same kind, with the same sets
-      ! of this rank
-      CALL reference_ri_sets_of_block(ri_rs_kp%ri_rs%basis_set_RI( &
-                                      ri_rs_kp%ri_rs%particle_set(unique(6))%atomic_kind%kind_number)% &
-                                      gto_basis_set, &
-                                      own_sets(:, unique(6)), set_share(:, unique(6)), &
-                                      position_in_rank_group, block_sets, block_functions, &
-                                      first_column)
+      ! Symmetry preserves the RI kind and the sets assigned to this rank.
+      kind_c = ri_rs_kp%ri_rs%particle_set(unique(6))%atomic_kind%kind_number
+      CALL reference_ri_sets_of_block(ri_rs_kp%ri_rs%basis_set_RI(kind_c)%gto_basis_set, &
+                                      grid%own_sets(:, unique(6)), grid%set_share(:, unique(6)), &
+                                      position_in_rank_group, block_sets, block_functions, first_column)
       IF (block_sets(1) > block_sets(2)) RETURN
-      ALLOCATE (unique_integrals(ri_rs_kp%i_ao_end_from_atom(unique(1)) - &
-                                 ri_rs_kp%i_ao_start_from_atom(unique(1)) + 1, &
-                                 ri_rs_kp%i_ao_end_from_atom(unique(2)) - &
-                                 ri_rs_kp%i_ao_start_from_atom(unique(2)) + 1, &
+      ALLOCATE (unique_integrals(grid%atom(unique(1))%basis%nsgf, grid%atom(unique(2))%basis%nsgf, &
                                  block_functions(2) - block_functions(1) + 1))
-      ALLOCATE (unique_der_a(SIZE(unique_integrals, 1), SIZE(unique_integrals, 2), &
-                             SIZE(unique_integrals, 3), 3), &
-                unique_der_b(SIZE(unique_integrals, 1), SIZE(unique_integrals, 2), &
-                             SIZE(unique_integrals, 3), 3))
-      unique_integrals = 0.0_dp
-      CALL three_centre_integrals_of_atom_triple(unique_integrals, integral_context, &
-                                                 integral_workspace, unique(1), unique(2), &
-                                                 unique(6), [0, 0, 0], unique(3:5), unique(7:9), &
-                                                 i_offset=1 - block_functions(1), &
-                                                 screened=screened, i_sets=block_sets)
+      ALLOCATE (deriv(6, SIZE(unique_integrals)), der_index(SIZE(unique_integrals)))
+      CALL three_centre_integral_derivatives_of_atom_triple(deriv, der_index, n_der, integral_context, &
+                                                            derivative_workspace, unique(1), unique(2), unique(6), &
+                                                            [0, 0, 0], unique(3:5), unique(7:9), block_sets, &
+                                                            unique_integrals, integral_workspace, screened, block_max, squares)
       IF (screened) RETURN
-      CALL three_centre_integral_derivatives_of_atom_triple(unique_der_a, unique_der_b, &
-                                                            integral_context, &
-                                                            derivative_workspace, unique(1), &
-                                                            unique(2), unique(6), [0, 0, 0], &
-                                                            unique(3:5), unique(7:9), block_sets)
-      block_max = MAX(MAXVAL(ABS(unique_integrals)), MAXVAL(ABS(unique_der_a)), &
-                      MAXVAL(ABS(unique_der_b)))
-      ! Bound of the integrals and derivatives of a product ϕ_μ ϕ_ν in every block of the orbit: the
-      ! norm over the functions of the two AO l blocks, all p and all components does not change
-      ! under the rotation
-      ALLOCATE (squares, &
-                SOURCE=SUM(unique_integrals**2, DIM=3) + SUM(SUM(unique_der_a**2, DIM=4), DIM=3) + &
-                SUM(SUM(unique_der_b**2, DIM=4), DIM=3))
-      ALLOCATE (pair_bound(SIZE(squares, 1), SIZE(squares, 2)))
-      ASSOCIATE (basis_a => ri_rs_kp%ri_rs%basis_set_AO(ri_rs_kp%ri_rs%particle_set(unique(1))% &
-                                                        atomic_kind%kind_number)%gto_basis_set, &
-                 basis_b => ri_rs_kp%ri_rs%basis_set_AO(ri_rs_kp%ri_rs%particle_set(unique(2))% &
-                                                        atomic_kind%kind_number)%gto_basis_set)
-         DO i_set = 1, basis_a%nset
-            DO i_shell = 1, basis_a%nshell(i_set)
-               first_a = basis_a%first_sgf(i_shell, i_set)
-               last_a = first_a + nso(basis_a%l(i_shell, i_set)) - 1
-               DO j_set = 1, basis_b%nset
-                  DO j_shell = 1, basis_b%nshell(j_set)
-                     first_b = basis_b%first_sgf(j_shell, j_set)
-                     last_b = first_b + nso(basis_b%l(j_shell, j_set)) - 1
-                     pair_bound(first_a:last_a, &
-                                first_b:last_b) = SQRT(SUM(squares(first_a:last_a, first_b:last_b)))
-                  END DO
-               END DO
+      ! The norm over both AO shells, all RI functions and all seven components is rotation invariant.
+      ASSOCIATE (sa => grid%atom(unique(1))%ranges, sb => grid%atom(unique(2))%ranges)
+         ALLOCATE (pair_bound(SIZE(sa, 2)*SIZE(sb, 2)))
+         DO j_shell = 1, SIZE(sb, 2)
+            DO i_shell = 1, SIZE(sa, 2)
+               pair_bound(i_shell + (j_shell - 1)*SIZE(sa, 2)) = &
+                  SQRT(SUM(squares(sa(1, i_shell):sa(2, i_shell), sb(1, j_shell):sb(2, j_shell))))
             END DO
          END DO
       END ASSOCIATE
 
       CALL distinct_integral_blocks_of_orbit(space_group, unique_block_index, n_orbit_blocks, orbit_block)
       DO i_orbit_block = 1, n_orbit_blocks
-         !$OMP TASK DEFAULT(NONE) FIRSTPRIVATE(i_orbit_block) SHARED(ri_rs_kp, space_group, &
-         !$OMP        unique_block_index, orbit_block, pairs, nu_lookup, nu_lower, n_shifts_nu, &
-         !$OMP        cells_active, d_lookup, d_lower, row_start, rows_of, value_start, row_max, &
-         !$OMP        ao_values, ao_gradients, B_lattice, phase_class, col_offset, first_column, &
-         !$OMP        block_sets, unique_integrals, unique_der_a, unique_der_b, block_max, &
-         !$OMP        pair_bound, cutoffs, threshold, prefactor, pair_weight_buffer, dE_dR_thread, &
-         !$OMP        virial_thread)
-         CALL add_forces_stress_of_orbit_block(ri_rs_kp, space_group, unique_block_index, &
-                                               orbit_block(:, i_orbit_block), pairs, nu_lookup, &
-                                               nu_lower, &
-                                               n_shifts_nu, cells_active, d_lookup, d_lower, &
-                                               row_start, &
-                                               rows_of, value_start, row_max, ao_values, &
-                                               ao_gradients, &
-                                               B_lattice, phase_class, col_offset, first_column, &
-                                               block_sets, unique_integrals, unique_der_a, &
-                                               unique_der_b, &
-                                               block_max, pair_bound, cutoffs, threshold, prefactor, &
+         ! A negative operation exchanges the AO centres before rotating. Its partner uses the
+         ! same rows and B(T) in the same frame, with R and S interchanged. If two different
+         ! rotations map the two orders to the unique block, keep both as in the full sum.
+         CALL unique_integral_block(space_group, orbit_block(:, i_orbit_block), code, i_operation)
+         CPASSERT(code == unique_block_index)
+         IF (i_operation < 0) CYCLE
+         CALL unique_integral_block(space_group, block_with_exchanged_ao_atoms(orbit_block(:, i_orbit_block)), &
+                                    code, exchanged_op)
+         block_prefactor = MERGE(2.0_dp, 1.0_dp, exchanged_op < 0)*prefactor
+         !$OMP TASK DEFAULT(NONE) FIRSTPRIVATE(i_orbit_block, i_operation, block_prefactor) &
+         !$OMP SHARED(ri_rs_kp, space_group, orbit_block, grid, first_column, block_sets, &
+         !$OMP unique_integrals, deriv, der_index, n_der, block_max, pair_bound, threshold, &
+         !$OMP pair_weight_buffer, dE_dR_thread, virial_thread)
+         CALL add_forces_stress_of_orbit_block(ri_rs_kp, space_group, i_operation, orbit_block(:, i_orbit_block), &
+                                               grid, first_column, block_sets, unique_integrals, &
+                                               deriv(:, 1:n_der), der_index(1:n_der), block_max, pair_bound, &
+                                               threshold, block_prefactor, &
                                                pair_weight_buffer(:, omp_get_thread_num()), &
                                                dE_dR_thread(:, :, omp_get_thread_num()), &
                                                virial_thread(:, :, omp_get_thread_num()))
@@ -1573,54 +1635,23 @@ CONTAINS
    END SUBROUTINE add_forces_stress_of_orbit
 
 ! **************************************************************************************************
-!> \brief One block (a 0, b S'|c T') of the orbit of a symmetry-unique block: its grid rows within
-!>        the cutoff of the RI centre, of which the rows below the screening threshold are dropped
-!>        before the block is rotated; the integrals and derivatives of the unique block rotated
-!>        into this block and contracted with the columns of B of the reference RI sets of this rank
-!>        (add_forces_stress_of_block_ao_values). For r' = O r + t, the derivative of a block with
-!>        respect to its centre A is ∂_i (block) = Σ_j O_ji D⁻¹ ∂_j (unique block) with the rotation
-!>        D⁻¹ of the function indices.
+!> \brief Accumulate the gradient and virial of one symmetry-related block.
+!>        Screen its grid rows and form the AO pair weights in the frame of the unique block.
+!>        Contract the weights with the packed integral derivatives in that frame and rotate
+!>        the two resulting Cartesian gradients back to the original frame.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param space_group space group of the crystal (crystal_space_group)
-!> \param unique_block_index packed index of the symmetry-unique block (unique_integral_block)
+!> \param i_operation space-group operation mapping the block to the unique block
 !> \param block the block (a, b, S', c, T')
-!> \param pairs pairs (a 0, b S') with their segments, index ((a - 1) n_atom + b - 1) n_shifts_nu +
-!>        index of S'
-!> \param nu_lookup index of every cell of the bounding box of the differences S' in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param nu_lower lowest cell of the box of nu_lookup
-!> \param n_shifts_nu number of differences S' = S - R of two image cells
-!> \param cells_active integer cell vectors of the image cells with nonzero AO values, indexed (3,
-!>        image cell)
-!> \param d_lookup index of every cell of the bounding box of the cells T of d(T) in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param d_lower lowest cell of the box of d_lookup
-!> \param row_start first entry in rows_of of every atom image, indexed (atom a, image cell i)
-!>        (ao_values_on_nonzero_rows)
-!> \param rows_of grid rows l with nonzero AO values of every atom image, image after image,
-!>        ascending within an image
-!> \param value_start offset in ao_values before the AO values of every atom image, indexed (atom a,
-!>        image cell i)
-!> \param row_max largest absolute AO value or AO gradient of every row of every atom image, in the
-!>        layout of rows_of
-!> \param ao_values ϕ_μ^R(r_l) on the rows of rows_of, n_ao(a) values per row
-!> \param ao_gradients ∇ϕ_μ^R(r_l), indexed (Cartesian direction, index of ao_values)
-!> \param B_lattice N_k B(T) of the reference RI columns of this rank, indexed (p, phase class of
-!>        the cell T, l)
-!> \param phase_class phase class of every cell T of d(T) times its sign s(T)
-!>        (cells_with_equal_phases)
-!> \param col_offset the reference RI columns of this rank of atom c are col_offset(c) + 1, ...,
-!>        col_offset(c + 1)
+!> \param grid AO rows, image pairs and RI columns shared by the derivative blocks
 !> \param first_column column of the first function of block_sets among the columns of an atom of
 !>        this rank
 !> \param block_sets first and last reference RI set of this rank for the block
 !> \param unique_integrals integrals of the unique block in block_sets, indexed (μ, ν, p)
-!> \param unique_der_a derivatives with respect to the centre of a, indexed (μ, ν, p, direction)
-!> \param unique_der_b derivatives with respect to the centre of b
+!> \param deriv packed derivatives on the first and second AO centre in the unique frame
+!> \param der_index index of the pair weight for each derivative column
 !> \param block_max largest absolute integral or derivative of the unique block
-!> \param pair_bound bound of the integrals and derivatives of every product ϕ_μ ϕ_ν of the unique
-!>        block, indexed (μ, ν)
-!> \param cutoffs d_lP cutoff radius R_cut of every RI atom [bohr] (compute_d_lP_cutoffs)
+!> \param pair_bound norm of the integrals and their derivatives for each pair of AO shells
 !> \param threshold screening threshold: rows and AO products whose bound of the term lies below it
 !>        are skipped
 !> \param prefactor factor in front of the sum
@@ -1631,153 +1662,87 @@ CONTAINS
 !> \param virial virial of the executing thread, -dE/dε (CP2K convention of pv_virial); the terms
 !>        are added
 ! **************************************************************************************************
-   SUBROUTINE add_forces_stress_of_orbit_block(ri_rs_kp, space_group, unique_block_index, block, &
-                                               pairs, &
-                                               nu_lookup, nu_lower, n_shifts_nu, cells_active, &
-                                               d_lookup, &
-                                               d_lower, row_start, rows_of, value_start, row_max, &
-                                               ao_values, ao_gradients, B_lattice, phase_class, &
-                                               col_offset, first_column, block_sets, &
-                                               unique_integrals, &
-                                               unique_der_a, unique_der_b, block_max, pair_bound, &
-                                               cutoffs, &
-                                               threshold, prefactor, pair_weight, dE_dR, virial)
+   SUBROUTINE add_forces_stress_of_orbit_block(ri_rs_kp, space_group, i_operation, block, grid, first_column, &
+                                               block_sets, unique_integrals, deriv, der_index, &
+                                               block_max, pair_bound, threshold, prefactor, pair_weight, dE_dR, virial)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(space_group_type), INTENT(IN)                 :: space_group
-      INTEGER(KIND=int_8), INTENT(IN)                    :: unique_block_index
-      INTEGER, INTENT(IN)                                :: block(9)
-      TYPE(analytic_pair_type), INTENT(IN)               :: pairs(:)
-      INTEGER, INTENT(IN) :: nu_lookup(:, :, :), nu_lower(3), n_shifts_nu, cells_active(:, :), &
-         d_lookup(:, :, :), d_lower(3), row_start(:, :), rows_of(:), value_start(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: row_max(:)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN)              :: ao_values(:), ao_gradients(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: B_lattice(:, :, :)
-      INTEGER, INTENT(IN)                                :: phase_class(:), col_offset(:), &
-                                                            first_column, block_sets(2)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN), TARGET      :: unique_integrals(:, :, :), &
-                                                            unique_der_a(:, :, :, :), &
-                                                            unique_der_b(:, :, :, :)
-      REAL(KIND=dp), INTENT(IN)                          :: block_max, pair_bound(:, :), cutoffs(:), &
-                                                            threshold, prefactor
+      INTEGER, INTENT(IN)                                :: i_operation, block(9)
+      TYPE(derivative_grid_type), INTENT(IN)             :: grid
+      INTEGER, INTENT(IN)                                :: first_column, block_sets(2)
+      REAL(dp), CONTIGUOUS, INTENT(IN)                   :: unique_integrals(:, :, :)
+      INTEGER, CONTIGUOUS, INTENT(IN)                    :: der_index(:)
+      REAL(dp), INTENT(IN)                               :: deriv(6, SIZE(der_index)), block_max, &
+                                                            pair_bound(:), threshold, prefactor
       REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT)           :: pair_weight(:)
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
-      INTEGER                                            :: a, b, c, i_dir, i_operation, i_pair, &
-                                                            i_shift_nu, n, n_p, n_selected_rows
-      INTEGER(KIND=int_8)                                :: unique_index_of_block
+      INTEGER                                            :: a, b, c, i, i_pair, i_shift_nu, &
+                                                            n_selected_rows
       INTEGER, ALLOCATABLE                               :: selected_rows(:, :)
-      REAL(KIND=dp)                                      :: rotation(3, 3), term_a(3), term_b(3), &
-                                                            term_first(3), term_second(3)
-      REAL(KIND=dp), DIMENSION(:), POINTER               :: der_a_flat, der_b_flat, integrals_flat
+      REAL(KIND=dp)                                      :: rotation(3, 3), term(6), term_a(3), &
+                                                            term_b(3)
 
       c = block(6)
-      i_shift_nu = cell_lookup(nu_lookup, nu_lower, block(3:5))
+      i_shift_nu = cell_lookup(grid%nu_lookup, grid%nu_lower, block(3:5))
       IF (i_shift_nu == 0) RETURN
-      i_pair = ((block(1) - 1)*ri_rs_kp%ri_rs%n_atom + block(2) - 1)*n_shifts_nu + i_shift_nu
-      CALL block_rows_within_cutoff(ri_rs_kp, pairs(i_pair), c, block(7:9), cells_active, d_lookup, &
-                                    d_lower, row_start, rows_of, cutoffs, selected_rows, &
-                                    n_selected_rows)
-      IF (n_selected_rows == 0) RETURN
-      ! Rows that pass the screening, before the block is rotated
-      CALL rows_above_screening_threshold(pairs(i_pair), block_max, row_start, row_max, threshold, &
-                                          selected_rows, n_selected_rows)
+      i_pair = ((block(1) - 1)*ri_rs_kp%ri_rs%n_atom + block(2) - 1)*grid%n_shifts_nu + i_shift_nu
+      CALL block_rows_within_cutoff(ri_rs_kp, grid%pairs(i_pair), c, block(7:9), grid, block_max, threshold, &
+                                    selected_rows, n_selected_rows)
       IF (n_selected_rows == 0) RETURN
 
-      ! The block is the unique block rotated by the operation i_operation: the AO values, AO
-      ! gradients and B(T) are taken to the frame of the unique block instead
-      ! (add_forces_stress_of_block_ao_values), which gives Σ_l ϕ'_μ(r_l) ϕ'_ν(r_l) B'_lp(T) in that
-      ! frame
-      n = SIZE(unique_integrals)
-      n_p = SIZE(unique_integrals, 3)
-      integrals_flat(1:n) => unique_integrals
-      der_a_flat(1:3*n) => unique_der_a
-      der_b_flat(1:3*n) => unique_der_b
-      CALL unique_integral_block(space_group, block, unique_index_of_block, i_operation)
-      CPASSERT(unique_index_of_block == unique_block_index)
+      CALL add_forces_stress_of_block_ao_values(ri_rs_kp, i_operation, grid%pairs(i_pair), c, block_sets, &
+                                                unique_integrals, pair_bound, selected_rows, n_selected_rows, &
+                                                grid, grid%col_offset(c) + first_column - 1, threshold, prefactor, &
+                                                dE_dR, virial, pair_weight(1:SIZE(unique_integrals)))
 
-      ! Terms with the derivatives of the AO values, and Σ_l ϕ'_μ(r_l) ϕ'_ν(r_l) B'_lp(T) of the
-      ! block
-      CALL add_forces_stress_of_block_ao_values(ri_rs_kp, space_group, i_operation, pairs(i_pair), &
-                                                c, &
-                                                block_sets, integrals_flat, pair_bound, &
-                                                selected_rows, &
-                                                n_selected_rows, cells_active, value_start, &
-                                                ao_values, &
-                                                ao_gradients, B_lattice, phase_class, &
-                                                col_offset(c) + first_column - 1, n_p, threshold, &
-                                                prefactor, &
-                                                dE_dR, virial, pair_weight(1:n))
-
-      ! Σ_l ϕ'_μ(r_l) ϕ'_ν(r_l) B'_lp(T) contracted with the derivatives of the integrals with
-      ! respect to the two AO centres of the unique block, which are those of a and b for
-      ! i_operation > 0 and of b and a for i_operation < 0; the three components rotate with the
-      ! operation.
-      DO i_dir = 1, 3
-         term_first(i_dir) = prefactor* &
-                             DOT_PRODUCT(pair_weight(1:n), der_a_flat((i_dir - 1)*n + 1:i_dir*n))
-         term_second(i_dir) = prefactor* &
-                              DOT_PRODUCT(pair_weight(1:n), der_b_flat((i_dir - 1)*n + 1:i_dir*n))
+      ! der_index maps the retained columns to the dense AO pair weights.
+      term(:) = 0.0_dp
+      DO i = 1, SIZE(der_index)
+         term(:) = term + deriv(:, i)*pair_weight(der_index(i))
       END DO
+      term(:) = prefactor*term
       rotation(:, :) = MATMUL(ri_rs_kp%ri_rs%cell%hmat, &
-                              MATMUL(REAL(space_group%frac_rot(:, :, ABS(i_operation)), dp), &
+                              MATMUL(REAL(space_group%frac_rot(:, :, i_operation), dp), &
                                      ri_rs_kp%ri_rs%cell%h_inv))
-      IF (i_operation > 0) THEN
-         term_a(:) = MATMUL(term_first, rotation)
-         term_b(:) = MATMUL(term_second, rotation)
-      ELSE
-         term_a(:) = MATMUL(term_second, rotation)
-         term_b(:) = MATMUL(term_first, rotation)
-      END IF
-      a = pairs(i_pair)%atom_a
-      b = pairs(i_pair)%atom_b
+      term_a(:) = MATMUL(term(1:3), rotation)
+      term_b(:) = MATMUL(term(4:6), rotation)
+      a = grid%pairs(i_pair)%atom_a
+      b = grid%pairs(i_pair)%atom_b
       dE_dR(:, a) = dE_dR(:, a) + term_a
       dE_dR(:, b) = dE_dR(:, b) + term_b
       dE_dR(:, c) = dE_dR(:, c) - term_a - term_b
       CALL add_virial(virial, term_a, &
                       image_position(ri_rs_kp, a, [0, 0, 0]) - image_position(ri_rs_kp, c, block(7:9)))
-      CALL add_virial(virial, term_b, image_position(ri_rs_kp, b, pairs(i_pair)%cell) - &
+      CALL add_virial(virial, term_b, image_position(ri_rs_kp, b, grid%pairs(i_pair)%cell) - &
                       image_position(ri_rs_kp, c, block(7:9)))
 
    END SUBROUTINE add_forces_stress_of_orbit_block
 
 ! **************************************************************************************************
 !> \brief Gradient and virial of one block (a 0, b S'|c T') from the derivatives of the AO values,
-!>        for the reference RI columns p of B held by this rank: B_lp(T) of the rows l of the block
+!>        expressed in the reference RI basis. B_lp(T) for the rows l of the block
 !>        is contracted with the integrals and the derivatives of the AO values at r_l. The block is
 !>        the unique block rotated by the operation i_operation; the AO values ϕ'_μ' = Σ_μ D(μ', μ)
 !>        ϕ_μ, the AO gradients (their AO index) and B'_lp'(T) = Σ_p D(p', p) B_lp(T) are taken to
-!>        the frame of the unique block, where the integrals of the unique block are used as they
-!>        are. Returns Σ_l ϕ'_μ'(r_l) ϕ'_ν'(r_l) B'_lp'(T) in that frame, which the caller contracts
-!>        with the derivatives of the integrals of the unique block.
+!>        the frame of the unique block. For contracted B(T), apply the RI transformation to
+!>        the integrals and their weights instead. The caller contracts the returned weights
+!>        Σ_l ϕ'_μ'(r_l) ϕ'_ν'(r_l) B'_lp'(T) with the derivatives in the reference basis.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
-!> \param space_group space group of the crystal (crystal_space_group)
-!> \param i_operation operation that maps the unique block onto this block (unique_integral_block); its index
-!>        1 runs over the functions of a for i_operation > 0 and of b for i_operation < 0
+!> \param i_operation space-group operation mapping the block to the unique block
 !> \param pair the pair (a 0, b S') with its segments
 !> \param c RI atom of the block
 !> \param block_sets first and last reference RI set of this rank for the block
-!> \param integrals integrals of the unique block in the reference RI basis, indexed (μ' ν', p')
-!> \param pair_bound bound of the integrals and their derivatives of every product ϕ'_μ' ϕ'_ν' of
-!>        the unique block
+!> \param integrals integrals of the unique block in the reference RI basis, indexed (μ', ν', p')
+!> \param pair_bound norm of the integrals and their derivatives for each pair of AO shells
 !> \param selected_rows (row l, segment, index of T, position of l in the rows of a and of b) of the
-!>        rows of the block kept by rows_above_screening_threshold, ordered by segment
+!>        rows of the block kept by block_rows_within_cutoff, ordered by segment
 !> \param n_selected_rows number of rows in selected_rows
-!> \param cells_active integer cell vectors of the image cells with nonzero AO values, indexed (3,
-!>        image cell)
-!> \param value_start offset in ao_values before the AO values of every atom image, indexed (atom a,
-!>        image cell i)
-!> \param ao_values ϕ_μ^R(r_l) on the rows of rows_of, n_ao(a) values per row
-!> \param ao_gradients ∇ϕ_μ^R(r_l), indexed (Cartesian direction, index of ao_values)
-!> \param B_lattice N_k B(T) of the reference RI columns of this rank, indexed (p, phase class of
-!>        the cell T, l)
-!> \param phase_class phase class of every cell T of d(T) times its sign s(T)
-!>        (cells_with_equal_phases)
+!> \param grid AO rows, image pairs and RI columns shared by the derivative blocks
 !> \param columns_before reference RI columns of this rank before the first reference RI function of
 !>        the block
-!> \param n_ref number of reference RI functions p of the block
-!> \param threshold pairs (s1, s2) of l blocks with |ϕ'_s1(r_l)| |ϕ'_s2(r_l)| times the largest
-!>        pair_bound of the pair below pair_screening_fraction threshold are skipped at row r_l, the
-!>        norms including the AO gradients at the row
+!> \param threshold skip shell pairs whose bound times both AO norms (including gradients)
+!>        does not exceed pair_screening_fraction times this threshold
 !> \param prefactor factor in front of the sum
 !> \param dE_dR dE/dR_A of the executing thread, indexed (Cartesian direction, atom); the terms
 !>        are added
@@ -1785,249 +1750,253 @@ CONTAINS
 !>        are added
 !> \param pair_weight Σ_l ϕ'_μ'(r_l) ϕ'_ν'(r_l) B'_lp'(T), indexed (μ' ν', p')
 ! **************************************************************************************************
-   SUBROUTINE add_forces_stress_of_block_ao_values(ri_rs_kp, space_group, i_operation, pair, c, &
-                                                   block_sets, &
-                                                   integrals, pair_bound, selected_rows, &
-                                                   n_selected_rows, &
-                                                   cells_active, value_start, ao_values, &
-                                                   ao_gradients, &
-                                                   B_lattice, phase_class, columns_before, n_ref, &
+   SUBROUTINE add_forces_stress_of_block_ao_values(ri_rs_kp, i_operation, pair, c, block_sets, integrals, &
+                                                   pair_bound, selected_rows, n_selected_rows, grid, columns_before, &
                                                    threshold, prefactor, dE_dR, virial, pair_weight)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
-      TYPE(space_group_type), INTENT(IN)                 :: space_group
       INTEGER, INTENT(IN)                                :: i_operation
       TYPE(analytic_pair_type), INTENT(IN)               :: pair
       INTEGER, INTENT(IN)                                :: c, block_sets(2)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN), TARGET      :: integrals(:)
-      REAL(KIND=dp), INTENT(IN)                          :: pair_bound(:, :)
-      INTEGER, INTENT(IN)                                :: selected_rows(:, :), n_selected_rows, &
-                                                            cells_active(:, :), value_start(:, :)
-      REAL(KIND=dp), CONTIGUOUS, INTENT(IN)              :: ao_values(:), ao_gradients(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: B_lattice(:, :, :)
-      INTEGER, INTENT(IN)                                :: phase_class(:), columns_before, n_ref
+      REAL(dp), CONTIGUOUS, INTENT(IN), TARGET           :: integrals(:, :, :)
+      REAL(dp), INTENT(IN)                               :: pair_bound(:)
+      INTEGER, INTENT(IN)                                :: selected_rows(:, :), n_selected_rows
+      TYPE(derivative_grid_type), INTENT(IN), TARGET     :: grid
+      INTEGER, INTENT(IN)                                :: columns_before
       REAL(KIND=dp), INTENT(IN)                          :: threshold, prefactor
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
       REAL(KIND=dp), CONTIGUOUS, INTENT(OUT), TARGET     :: pair_weight(:)
 
-      INTEGER :: a, atom_1, atom_2, atom_l, b, first_of_segment, first_row, i, i_class, i_keep, &
-         is, j, js, k, l, last_of_segment, mu, n_ab, n_keep, n_mu, n_needed, n_nu, n_products, &
-         n_rows, n_segment_rows, n_sh1, n_sh2, n_u1, n_u2, row, value_a, value_b
-      INTEGER, ALLOCATABLE                               :: keep_mu(:), keep_nu(:), &
-                                                            l_blocks_1(:, :), l_blocks_2(:, :), &
-                                                            last_needed(:), row_order(:)
-      LOGICAL                                            :: rotation
-      REAL(KIND=dp)                                      :: term_1(3), term_2(3), term_a(3), &
-                                                            term_b(3)
-      REAL(KIND=dp), ALLOCATABLE :: ao_pair(:, :), B_ref(:, :), B_rotated(:, :), contracted(:, :), &
-         gradients_1(:, :, :), gradients_2(:, :, :), gradients_a(:, :, :), gradients_b(:, :, :), &
-         kept_integrals(:, :), kept_weight(:, :), l_block_pair_bound(:), sph_rot(:, :, :), &
-         sph_rot_adjoint(:, :, :), values_1(:, :), values_2(:, :), values_a(:, :), values_b(:, :)
-      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block_columns, weight
-      TYPE(gto_basis_set_type), POINTER                  :: basis_1, basis_2, basis_c
+      INTEGER :: a, atom_l, b, chunk_start, first_row, i, i_class, i_keep, idx, j, k, l, ldb, mu, &
+         n_ab, n_chunk, n_col, n_keep, n_mu, n_needed, n_new, n_nu, n_products, n_ref, n_rows, &
+         n_sh1, n_sh2, n_used, offset, p0, row, segment, value_a, value_b
+      INTEGER, ALLOCATABLE :: keep_mu(:), keep_nu(:), last_needed(:), offsets_a(:), offsets_b(:), &
+         product_index(:), row_order(:), slot(:), used(:)
+      LOGICAL                                            :: project, rotation
+      REAL(dp)                                           :: ra(3), rb(3), rl(3), term_1(3), &
+                                                            term_2(3), term_a(3), term_b(3)
+      REAL(dp), ALLOCATABLE                              :: coeff(:, :), local_norms(:, :), &
+                                                            ref_buffer(:, :), trans(:, :)
+      REAL(dp), ALLOCATABLE, TARGET                      :: B_buffer(:, :), local_ao(:, :), &
+                                                            opt_integrals(:, :), opt_weight(:, :)
+      REAL(dp), CONTIGUOUS, POINTER :: ao_a(:, :), ao_b(:, :), B_ref(:, :), B_rotated(:, :), &
+         block_columns(:, :), block_integrals(:, :), block_weight(:, :), weight(:, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: kept_integrals(:, :), kept_weight(:, :), &
+                                                            norms_1(:, :), norms_2(:, :), &
+                                                            pair_buffer(:, :)
+      TYPE(ao_frame_type), POINTER                       :: frame
+      TYPE(gto_basis_set_type), POINTER                  :: basis_c
 
       a = pair%atom_a
       b = pair%atom_b
-      n_mu = ri_rs_kp%i_ao_end_from_atom(a) - ri_rs_kp%i_ao_start_from_atom(a) + 1
-      n_nu = ri_rs_kp%i_ao_end_from_atom(b) - ri_rs_kp%i_ao_start_from_atom(b) + 1
+      n_mu = grid%atom(a)%basis%nsgf
+      n_nu = grid%atom(b)%basis%nsgf
       n_ab = n_mu*n_nu
-      IF (i_operation > 0) THEN
-         atom_1 = a
-         atom_2 = b
-      ELSE
-         atom_1 = b
-         atom_2 = a
-      END IF
-      n_u1 = ri_rs_kp%i_ao_end_from_atom(atom_1) - ri_rs_kp%i_ao_start_from_atom(atom_1) + 1
-      n_u2 = ri_rs_kp%i_ao_end_from_atom(atom_2) - ri_rs_kp%i_ao_start_from_atom(atom_2) + 1
-      CPASSERT(SIZE(integrals) == n_ab*n_ref)
-      block_columns(1:n_ab, 1:n_ref) => integrals(1:n_ab*n_ref)
-      weight(1:n_ab, 1:n_ref) => pair_weight(1:n_ab*n_ref)
-      weight(:, :) = 0.0_dp
-      basis_1 => ri_rs_kp%ri_rs%basis_set_AO(ri_rs_kp%ri_rs%particle_set(atom_1)%atomic_kind% &
-                                             kind_number)% &
-                 gto_basis_set
-      basis_2 => ri_rs_kp%ri_rs%basis_set_AO(ri_rs_kp%ri_rs%particle_set(atom_2)%atomic_kind% &
-                                             kind_number)% &
-                 gto_basis_set
-      basis_c => ri_rs_kp%ri_rs%basis_set_RI(ri_rs_kp%ri_rs%particle_set(c)%atomic_kind% &
-                                             kind_number)% &
-                 gto_basis_set
-      rotation = .NOT. ALL(space_group%frac_rot(:, :, ABS(i_operation)) == &
-                           RESHAPE([1, 0, 0, 0, 1, 0, 0, 0, 1], [3, 3]))
-      IF (rotation) THEN
-         ALLOCATE (sph_rot, SOURCE=space_group%sph_rot(:, :, :, ABS(i_operation)))
-         ALLOCATE (sph_rot_adjoint, SOURCE=RESHAPE(sph_rot, SHAPE(sph_rot), ORDER=[2, 1, 3]))
-      END IF
-      ! Bound of the integrals and their derivatives of every pair (s1, s2) of l blocks, index s1 +
-      ! (s2 - 1) n_sh1
-      CALL function_ranges_of_l_blocks(basis_1, l_blocks_1)
-      CALL function_ranges_of_l_blocks(basis_2, l_blocks_2)
-      n_sh1 = SIZE(l_blocks_1, 2)
-      n_sh2 = SIZE(l_blocks_2, 2)
-      ALLOCATE (l_block_pair_bound(n_sh1*n_sh2), SOURCE=0.0_dp)
-      DO js = 1, n_sh2
-         DO is = 1, n_sh1
-            l_block_pair_bound(is + (js - 1)*n_sh1) = &
-               MAXVAL(pair_bound(l_blocks_1(1, is):l_blocks_1(2, is), &
-                                 l_blocks_2(1, js):l_blocks_2(2, js)))
-         END DO
-      END DO
-      ALLOCATE (kept_integrals(n_ab, n_ref), kept_weight(n_ab, n_ref), &
-                B_ref(max_rows_per_batch, n_ref), B_rotated(max_rows_per_batch, n_ref), &
-                ao_pair(n_ab, max_rows_per_batch), contracted(n_ab, max_rows_per_batch))
-
-      ! The selected rows are ordered by the segments (image cells i, j of a and b) of the pair
-      first_of_segment = 1
-      DO WHILE (first_of_segment <= n_selected_rows)
-         last_of_segment = first_of_segment
-         DO WHILE (last_of_segment < n_selected_rows)
-            IF (selected_rows(2, last_of_segment + 1) /= selected_rows(2, first_of_segment)) EXIT
-            last_of_segment = last_of_segment + 1
-         END DO
-         n_segment_rows = last_of_segment - first_of_segment + 1
-         i = pair%seg_image(1, selected_rows(2, first_of_segment))
-         j = pair%seg_image(2, selected_rows(2, first_of_segment))
-         ! AO values and gradients of the rows of the segment in the frame of the unique block
-         ! Rows first, so that the rotation runs over all rows of the segment at once
-         ALLOCATE (values_a(n_segment_rows, n_mu), values_b(n_segment_rows, n_nu), &
-                   gradients_a(n_segment_rows, 3, n_mu), gradients_b(n_segment_rows, 3, n_nu), &
-                   values_1(n_segment_rows, n_u1), values_2(n_segment_rows, n_u2), &
-                   gradients_1(n_segment_rows, 3, n_u1), gradients_2(n_segment_rows, 3, n_u2))
-         DO k = 1, n_segment_rows
-            value_a = value_start(a, i) + (selected_rows(4, first_of_segment + k - 1) - 1)*n_mu
-            value_b = value_start(b, j) + (selected_rows(5, first_of_segment + k - 1) - 1)*n_nu
-            values_a(k, :) = ao_values(value_a + 1:value_a + n_mu)
-            values_b(k, :) = ao_values(value_b + 1:value_b + n_nu)
-            gradients_a(k, :, :) = ao_gradients(:, value_a + 1:value_a + n_mu)
-            gradients_b(k, :, :) = ao_gradients(:, value_b + 1:value_b + n_nu)
-         END DO
-         IF (i_operation > 0 .AND. rotation) THEN
-            CALL rotate_solid_harmonic_index(basis_1, [1, basis_1%nset], sph_rot_adjoint, &
-                                             n_segment_rows, n_u1, values_a, values_1)
-            CALL rotate_solid_harmonic_index(basis_2, [1, basis_2%nset], sph_rot_adjoint, &
-                                             n_segment_rows, n_u2, values_b, values_2)
-            CALL rotate_solid_harmonic_index(basis_1, [1, basis_1%nset], sph_rot_adjoint, &
-                                             3*n_segment_rows, n_u1, gradients_a, gradients_1)
-            CALL rotate_solid_harmonic_index(basis_2, [1, basis_2%nset], sph_rot_adjoint, &
-                                             3*n_segment_rows, n_u2, gradients_b, gradients_2)
-         ELSE IF (i_operation > 0) THEN
-            values_1(:, :) = values_a
-            values_2(:, :) = values_b
-            gradients_1(:, :, :) = gradients_a
-            gradients_2(:, :, :) = gradients_b
-         ELSE IF (rotation) THEN
-            CALL rotate_solid_harmonic_index(basis_1, [1, basis_1%nset], sph_rot_adjoint, &
-                                             n_segment_rows, n_u1, values_b, values_1)
-            CALL rotate_solid_harmonic_index(basis_2, [1, basis_2%nset], sph_rot_adjoint, &
-                                             n_segment_rows, n_u2, values_a, values_2)
-            CALL rotate_solid_harmonic_index(basis_1, [1, basis_1%nset], sph_rot_adjoint, &
-                                             3*n_segment_rows, n_u1, gradients_b, gradients_1)
-            CALL rotate_solid_harmonic_index(basis_2, [1, basis_2%nset], sph_rot_adjoint, &
-                                             3*n_segment_rows, n_u2, gradients_a, gradients_2)
+      n_ref = SIZE(integrals, 3)
+      CPASSERT(SIZE(integrals, 1) == n_mu .AND. SIZE(integrals, 2) == n_nu)
+      block_columns(1:n_ab, 1:n_ref) => integrals
+      weight(1:n_ab, 1:n_ref) => pair_weight
+      basis_c => ri_rs_kp%ri_rs%basis_set_RI(ri_rs_kp%ri_rs%particle_set(c)%atomic_kind%kind_number)%gto_basis_set
+      frame => grid%frame(i_operation)
+      rotation = ALLOCATED(frame%adj)
+      n_sh1 = SIZE(grid%atom(a)%ranges, 2)
+      n_sh2 = SIZE(grid%atom(b)%ranges, 2)
+      ! In the unique frame B' = B_opt C with C = U^T D. Factor C out of the row batches.
+      ! I B'^T = (I C^T) B_opt^T and the adjoint weight of I is W_opt C.
+      ! Use the reference integrals for the bounds and the selection of AO products.
+      project = ALLOCATED(grid%U_atom)
+      IF (project) THEN
+         offset = ri_rs_kp%i_RI_start_from_atom(c) - 1
+         n_col = ri_rs_kp%i_RI_end_from_atom(c) - offset
+         p0 = basis_c%first_sgf(1, block_sets(1))
+         ALLOCATE (trans(n_col, n_ref), opt_integrals(n_ab, n_col), opt_weight(n_ab, n_col))
+         trans(:, :) = TRANSPOSE(grid%U_atom(p0:p0 + n_ref - 1, 1:n_col, c))
+         IF (rotation) THEN
+            ALLOCATE (coeff(n_col, n_ref))
+            CALL rotate_solid_harmonic_index(basis_c, block_sets, frame%adj, n_col, n_ref, trans, coeff)
          ELSE
-            values_1(:, :) = values_b
-            values_2(:, :) = values_a
-            gradients_1(:, :, :) = gradients_b
-            gradients_2(:, :, :) = gradients_a
+            CALL MOVE_ALLOC(trans, coeff)
          END IF
-         ! Pairs of l blocks needed at each row of the segment: |ϕ'_s1| |ϕ'_s2| times the bound of
+         ALLOCATE (slot(n_ab), used(n_ab), ref_buffer(n_ab, n_ref))
+         slot(:) = 0
+         n_used = 0
+         block_integrals => opt_integrals
+         block_weight => opt_weight
+      ELSE
+         n_col = n_ref
+         offset = columns_before
+         block_integrals => block_columns
+         block_weight => weight
+      END IF
+      block_weight(:, :) = 0.0_dp
+      n_chunk = MIN(max_rows_per_chunk, n_selected_rows)
+      ALLOCATE (kept_integrals(n_ab, n_col), kept_weight(n_ab, n_col), &
+                B_buffer(n_chunk*n_col, 2), product_index(n_ab), pair_buffer(n_ab, n_chunk))
+      IF (ALLOCATED(frame%ao)) THEN
+         ao_a => frame%ao
+         ao_b => frame%ao
+      ELSE
+         ! Reuse one chunk of AO storage for both atoms across all image segments.
+         ALLOCATE (local_ao(4, (n_mu + n_nu)*n_chunk))
+         ao_a => local_ao(:, 1:n_mu*n_chunk)
+         ao_b => local_ao(:, n_mu*n_chunk + 1:)
+         IF (.NOT. ALLOCATED(frame%norms)) ALLOCATE (local_norms(MAX(n_sh1, n_sh2), n_chunk))
+      END IF
+
+      ! All image segments of this block share the integrals and the rotation. Screen and
+      ! contract their rows together, keeping the image offsets and B(T) specific to each row.
+      ra(:) = image_position(ri_rs_kp, a, [0, 0, 0])
+      rb(:) = image_position(ri_rs_kp, b, [0, 0, 0])
+      DO chunk_start = 1, n_selected_rows, max_rows_per_chunk
+         n_chunk = MIN(max_rows_per_chunk, n_selected_rows - chunk_start + 1)
+         ALLOCATE (norms_1(n_chunk, n_sh1), norms_2(n_chunk, n_sh2), offsets_a(n_chunk), offsets_b(n_chunk))
+         DO k = 1, n_chunk
+            row = chunk_start + k - 1
+            segment = selected_rows(2, row)
+            i = pair%seg_image(1, segment)
+            j = pair%seg_image(2, segment)
+            offsets_a(k) = grid%value_start(a, i) + (selected_rows(4, row) - 1)*n_mu
+            offsets_b(k) = grid%value_start(b, j) + (selected_rows(5, row) - 1)*n_nu
+            IF (ALLOCATED(frame%norms)) THEN
+               norms_1(k, :) = frame%norms(1:n_sh1, grid%row_start(a, i) + selected_rows(4, row) - 1)
+               norms_2(k, :) = frame%norms(1:n_sh2, grid%row_start(b, j) + selected_rows(5, row) - 1)
+            END IF
+         END DO
+         IF (ALLOCATED(local_ao)) THEN
+            ! An unallocated local_norms omits the optional output when norms are cached.
+            CALL transform_ao_rows(grid%atom(a), frame%adj, grid%values, grid%gradients, offsets_a, ao_a, local_norms)
+            IF (ALLOCATED(local_norms)) norms_1(:, :) = TRANSPOSE(local_norms(1:n_sh1, 1:n_chunk))
+            CALL transform_ao_rows(grid%atom(b), frame%adj, grid%values, grid%gradients, offsets_b, ao_b, local_norms)
+            IF (ALLOCATED(local_norms)) norms_2(:, :) = TRANSPOSE(local_norms(1:n_sh2, 1:n_chunk))
+            DO k = 1, n_chunk
+               offsets_a(k) = (k - 1)*n_mu
+               offsets_b(k) = (k - 1)*n_nu
+            END DO
+         END IF
+         ! Pairs of l blocks needed at each row: |ϕ'_s1| |ϕ'_s2| times the bound of
          ! the integrals and their derivatives above pair_screening_fraction times the threshold,
          ! with the norms over the AO values and AO gradients of an l block at the row. Products
          ! ordered by pairs of l blocks, the pairs needed at most rows first; each row contracts
          ! the products 1 ... last_needed(row)
-         CALL order_ao_products_by_rows_needing_them(values_1, values_2, l_blocks_1, l_blocks_2, &
-                                                     l_block_pair_bound, &
-                                                     pair_screening_fraction*threshold, n_keep, &
-                                                     keep_mu, keep_nu, last_needed, row_order, &
-                                                     n_needed, gradients_1, gradients_2)
-         DO k = 1, n_ref
-            kept_integrals(1:n_keep, &
-                           k) = block_columns(keep_mu(1:n_keep) + (keep_nu(1:n_keep) - 1)*n_u1, k)
+         CALL order_ao_products_by_rows_needing_them(norms_1, norms_2, grid%atom(a)%ranges, grid%atom(b)%ranges, &
+                                                     pair_bound, pair_screening_fraction*threshold, n_keep, &
+                                                     keep_mu, keep_nu, last_needed, row_order, n_needed)
+         product_index(1:n_keep) = keep_mu(1:n_keep) + (keep_nu(1:n_keep) - 1)*n_mu
+         ! Project each product only once. Its slot in the adjoint is the same across chunks.
+         IF (project) THEN
+            n_new = 0
+            DO i_keep = 1, n_keep
+               idx = product_index(i_keep)
+               IF (slot(idx) == 0) THEN
+                  n_new = n_new + 1
+                  used(n_used + n_new) = idx
+                  slot(idx) = n_used + n_new
+               END IF
+               product_index(i_keep) = slot(idx)
+            END DO
+            IF (n_new > 0) THEN
+               DO k = 1, n_ref
+                  ref_buffer(1:n_new, k) = block_columns(used(n_used + 1:n_used + n_new), k)
+               END DO
+               CALL dgemm('N', 'T', n_new, n_col, n_ref, 1.0_dp, ref_buffer, n_ab, &
+                          coeff, n_col, 0.0_dp, opt_integrals(n_used + 1, 1), n_ab)
+               n_used = n_used + n_new
+            END IF
+         END IF
+         DO k = 1, n_col
+            kept_integrals(1:n_keep, k) = block_integrals(product_index(1:n_keep), k)
          END DO
-         kept_weight(1:n_keep, :) = 0.0_dp
          first_row = 1
          DO WHILE (first_row <= n_needed)
             ! Rows sorted by last_needed: a batch takes rows down to 3/4 of the products of its
             ! first row
             n_products = last_needed(row_order(first_row))
             n_rows = 1
-            DO WHILE (n_rows < max_rows_per_batch .AND. first_row + n_rows <= n_needed)
+            DO WHILE (first_row + n_rows <= n_needed)
                IF (4*last_needed(row_order(first_row + n_rows)) < 3*n_products .AND. &
                    n_rows >= min_rows_per_batch) EXIT
                n_rows = n_rows + 1
             END DO
-            DO k = 1, n_rows
-               row = first_of_segment - 1 + row_order(first_row + k - 1)
-               ! B(T) = s(T) B(class) + B(constant), cells_with_equal_phases
-               i_class = phase_class(selected_rows(3, row))
-               B_ref(k, :) = SIGN(1.0_dp, REAL(i_class, dp))* &
-                             B_lattice(columns_before + 1:columns_before + n_ref, ABS(i_class), &
-                                       selected_rows(1, row)) + &
-                             B_lattice(columns_before + 1:columns_before + n_ref, &
-                                       SIZE(B_lattice, 2), selected_rows(1, row))
-            END DO
-            ! B'_lp'(T) = Σ_p D(p', p) B_lp(T)
-            IF (rotation) THEN
-               CALL rotate_solid_harmonic_index(basis_c, block_sets, sph_rot_adjoint, n_rows, &
-                                                n_ref, B_ref(1:n_rows, :), B_rotated(1:n_rows, :))
+            ! Read contracted RI columns contiguously. In the reference basis the rotation
+            ! operates on all rows of each column at once.
+            IF (project) THEN
+               B_ref(1:n_col, 1:n_rows) => B_buffer(:, 1)
             ELSE
-               B_rotated(1:n_rows, :) = B_ref(1:n_rows, :)
+               B_ref(1:n_rows, 1:n_col) => B_buffer(:, 1)
             END IF
+            B_rotated(1:n_rows, 1:n_col) => B_buffer(:, 2)
             DO k = 1, n_rows
-               row = row_order(first_row + k - 1)
-               ao_pair(1:n_products, k) = values_1(row, keep_mu(1:n_products))* &
-                                          values_2(row, keep_nu(1:n_products))
+               row = chunk_start - 1 + row_order(first_row + k - 1)
+               ! B(T) = s(T) B(class) + B(constant), cells_with_equal_phases
+               i_class = grid%phase_class(selected_rows(3, row))
+               ASSOCIATE (cols => grid%B_lattice(offset + 1:offset + n_col, :, selected_rows(1, row)))
+                  IF (project) THEN
+                     B_ref(:, k) = SIGN(1.0_dp, REAL(i_class, dp))*cols(:, ABS(i_class)) + cols(:, SIZE(cols, 2))
+                  ELSE
+                     B_ref(k, :) = SIGN(1.0_dp, REAL(i_class, dp))*cols(:, ABS(i_class)) + cols(:, SIZE(cols, 2))
+                  END IF
+               END ASSOCIATE
             END DO
+            ! For reference columns B'_lp'(T) = Σ_p D(p', p) B_lp(T)
+            IF (rotation .AND. .NOT. project) THEN
+               CALL rotate_solid_harmonic_index(basis_c, block_sets, frame%adj, n_rows, &
+                                                n_col, B_ref, B_rotated)
+            ELSE
+               B_rotated => B_ref
+            END IF
             ! Σ_p' (μ' ν'|p') B'_lp'(T) for every row, contracted with the derivatives of ϕ'_μ'(r_l)
             ! ϕ'_ν'(r_l)
-            CALL dgemm('N', 'T', n_products, n_rows, n_ref, 1.0_dp, kept_integrals, n_ab, &
-                       B_rotated, max_rows_per_batch, 0.0_dp, contracted, n_ab)
+            ldb = MERGE(n_col, n_rows, project)
+            CALL dgemm('N', MERGE('N', 'T', project), n_products, n_rows, n_col, 1.0_dp, kept_integrals, n_ab, &
+                       B_rotated, ldb, 0.0_dp, pair_buffer, n_ab)
+            ! Replace each contraction by the AO product as soon as both gradients have used it.
             DO k = 1, n_rows
                row = row_order(first_row + k - 1)
-               l = selected_rows(1, first_of_segment - 1 + row)
+               value_a = offsets_a(row)
+               value_b = offsets_b(row)
+               l = selected_rows(1, chunk_start - 1 + row)
+               segment = selected_rows(2, chunk_start - 1 + row)
                term_1(:) = 0.0_dp
                term_2(:) = 0.0_dp
                DO i_keep = 1, n_products
-                  term_1(:) = term_1 + gradients_1(row, :, keep_mu(i_keep))* &
-                              (contracted(i_keep, k)*values_2(row, keep_nu(i_keep)))
-                  term_2(:) = term_2 + gradients_2(row, :, keep_nu(i_keep))* &
-                              (contracted(i_keep, k)*values_1(row, keep_mu(i_keep)))
+                  i = value_a + keep_mu(i_keep)
+                  j = value_b + keep_nu(i_keep)
+                  term_1(:) = term_1 + ao_a(2:4, i)*(pair_buffer(i_keep, k)*ao_b(1, j))
+                  term_2(:) = term_2 + ao_b(2:4, j)*(pair_buffer(i_keep, k)*ao_a(1, i))
+                  pair_buffer(i_keep, k) = ao_a(1, i)*ao_b(1, j)
                END DO
-               ! The AO gradients keep their Cartesian components: term_1 belongs to the atom of
-               ! index 1
-               IF (i_operation > 0) THEN
-                  term_a(:) = prefactor*term_1
-                  term_b(:) = prefactor*term_2
-               ELSE
-                  term_a(:) = prefactor*term_2
-                  term_b(:) = prefactor*term_1
-               END IF
+               term_a(:) = prefactor*term_1
+               term_b(:) = prefactor*term_2
                atom_l = ri_rs_kp%ri_rs%grid_point_atom(l)
                dE_dR(:, atom_l) = dE_dR(:, atom_l) + term_a + term_b
                dE_dR(:, a) = dE_dR(:, a) - term_a
                dE_dR(:, b) = dE_dR(:, b) - term_b
-               CALL add_virial(virial, term_a, &
-                               grid_atom_position(ri_rs_kp, l) - &
-                               image_position(ri_rs_kp, a, cells_active(:, i)))
-               CALL add_virial(virial, term_b, &
-                               grid_atom_position(ri_rs_kp, l) - &
-                               image_position(ri_rs_kp, b, cells_active(:, j)))
+               rl(:) = grid_atom_position(ri_rs_kp, l)
+               CALL add_virial(virial, term_a, rl - (ra + grid%translation(:, pair%seg_image(1, segment))))
+               CALL add_virial(virial, term_b, rl - (rb + grid%translation(:, pair%seg_image(2, segment))))
             END DO
             ! Σ_l ϕ'_μ'(r_l) ϕ'_ν'(r_l) B'_lp'(T), contracted with the derivatives of the integrals
-            CALL dgemm('N', 'N', n_products, n_ref, n_rows, 1.0_dp, ao_pair, n_ab, B_rotated, &
-                       max_rows_per_batch, 1.0_dp, kept_weight, n_ab)
+            ! The first batch covers all kept products; subsequent batches add to a prefix.
+            CALL dgemm('N', MERGE('T', 'N', project), n_products, n_col, n_rows, 1.0_dp, pair_buffer, n_ab, B_rotated, &
+                       ldb, MERGE(0.0_dp, 1.0_dp, first_row == 1), kept_weight, n_ab)
             first_row = first_row + n_rows
          END DO
-         DO k = 1, n_ref
+         DO k = 1, n_col
             DO i_keep = 1, n_keep
-               mu = keep_mu(i_keep) + (keep_nu(i_keep) - 1)*n_u1
-               weight(mu, k) = weight(mu, k) + kept_weight(i_keep, k)
+               mu = product_index(i_keep)
+               block_weight(mu, k) = block_weight(mu, k) + kept_weight(i_keep, k)
             END DO
          END DO
-         DEALLOCATE (values_a, values_b, gradients_a, gradients_b, values_1, values_2, &
-                     gradients_1, gradients_2, last_needed, row_order)
-         first_of_segment = last_of_segment + 1
+         DEALLOCATE (norms_1, norms_2, last_needed, row_order, offsets_a, offsets_b)
       END DO
+      ! Back-transform once per block before contracting with the integral derivatives.
+      IF (project) THEN
+         weight(:, :) = 0.0_dp
+         CALL dgemm('N', 'N', n_used, n_ref, n_col, 1.0_dp, opt_weight, n_ab, &
+                    coeff, n_col, 0.0_dp, ref_buffer, n_ab)
+         DO k = 1, n_ref
+            weight(used(1:n_used), k) = ref_buffer(1:n_used, k)
+         END DO
+      END IF
 
    END SUBROUTINE add_forces_stress_of_block_ao_values
 
@@ -2039,28 +2008,20 @@ CONTAINS
 !> \param pair the pair (a 0, b S') with its segments
 !> \param c RI atom of the block
 !> \param cell_T cell T' of the RI centre relative to the cell of a
-!> \param cells_active integer cell vectors of the image cells with nonzero AO values, indexed (3,
-!>        image cell)
-!> \param d_lookup index of every cell of the bounding box of the cells T of d(T) in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param d_lower lowest cell of the box of d_lookup
-!> \param row_start first entry in rows_of of every atom image, indexed (atom a, image cell i)
-!>        (ao_values_on_nonzero_rows)
-!> \param rows_of grid rows l with nonzero AO values of every atom image, image after image,
-!>        ascending within an image
-!> \param cutoffs d_lP cutoff radius R_cut of every RI atom [bohr] (compute_d_lP_cutoffs)
+!> \param grid image rows, cell lookup tables and RI cutoffs
+!> \param block_max largest absolute integral or derivative of the unique block
+!> \param threshold skip rows with a product bound at or below this value
 !> \param selected_rows (row l, segment, index of T, position of l in the rows of a and of b) of
 !>        every selected row
 !> \param n_selected_rows number of selected rows
 ! **************************************************************************************************
-   SUBROUTINE block_rows_within_cutoff(ri_rs_kp, pair, c, cell_T, cells_active, d_lookup, d_lower, &
-                                       row_start, rows_of, cutoffs, selected_rows, n_selected_rows)
+   SUBROUTINE block_rows_within_cutoff(ri_rs_kp, pair, c, cell_T, grid, block_max, threshold, &
+                                       selected_rows, n_selected_rows)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(analytic_pair_type), INTENT(IN)               :: pair
-      INTEGER, INTENT(IN)                                :: c, cell_T(3), cells_active(:, :), &
-                                                            d_lookup(:, :, :), d_lower(3), &
-                                                            row_start(:, :), rows_of(:)
-      REAL(KIND=dp), INTENT(IN)                          :: cutoffs(:)
+      INTEGER, INTENT(IN)                                :: c, cell_T(3)
+      TYPE(derivative_grid_type), INTENT(IN)             :: grid
+      REAL(dp), INTENT(IN)                               :: block_max, threshold
       INTEGER, ALLOCATABLE, INTENT(INOUT)                :: selected_rows(:, :)
       INTEGER, INTENT(OUT)                               :: n_selected_rows
 
@@ -2072,23 +2033,25 @@ CONTAINS
       n_selected_rows = 0
       center(:) = image_position(ri_rs_kp, c, cell_T)
       DO i_segment = 1, pair%n_seg
+         ! Allow for roundoff in the different association of the three factors.
+         IF (block_max*pair%seg_amax(i_segment) <= 0.5_dp*threshold) CYCLE
          distance = NORM2(center - pair%seg_center(:, i_segment))
-         IF (distance - pair%seg_radius(i_segment) > cutoffs(c)) CYCLE
+         IF (distance - pair%seg_radius(i_segment) > grid%cutoffs(c)) CYCLE
          ! all rows of the segment lie within the cutoff sphere
-         inside = distance + pair%seg_radius(i_segment) <= cutoffs(c)
+         inside = distance + pair%seg_radius(i_segment) <= grid%cutoffs(c)
          i = pair%seg_image(1, i_segment)
          j = pair%seg_image(2, i_segment)
-         i_T = cell_lookup(d_lookup, d_lower, cells_active(:, i) + cell_T)
+         i_T = cell_lookup(grid%d_lookup, grid%d_lower, grid%cells_active(:, i) + cell_T)
          IF (i_T == 0) CYCLE
-         n_rows = next_row_start(row_start, pair%atom_a, i) - row_start(pair%atom_a, i)
+         n_rows = next_row_start(grid%row_start, pair%atom_a, i) - grid%row_start(pair%atom_a, i)
          IF (ALLOCATED(position_a)) THEN
             IF (SIZE(position_a) < n_rows) DEALLOCATE (position_a, position_b)
          END IF
          IF (.NOT. ALLOCATED(position_a)) ALLOCATE (position_a(n_rows), position_b(n_rows))
-         CALL intersect_sorted(rows_of(row_start(pair%atom_a, i): &
-                                       next_row_start(row_start, pair%atom_a, i) - 1), &
-                               rows_of(row_start(pair%atom_b, j): &
-                                       next_row_start(row_start, pair%atom_b, j) - 1), &
+         CALL intersect_sorted(grid%rows_of(grid%row_start(pair%atom_a, i): &
+                                            next_row_start(grid%row_start, pair%atom_a, i) - 1), &
+                               grid%rows_of(grid%row_start(pair%atom_b, j): &
+                                            next_row_start(grid%row_start, pair%atom_b, j) - 1), &
                                position_a, position_b, n_rows)
          IF (.NOT. ALLOCATED(selected_rows)) ALLOCATE (selected_rows(5, MAX(1024, n_rows)))
          IF (n_selected_rows + n_rows > SIZE(selected_rows, 2)) THEN
@@ -2096,11 +2059,13 @@ CONTAINS
             grown(:, 1:n_selected_rows) = selected_rows(:, 1:n_selected_rows)
             CALL MOVE_ALLOC(grown, selected_rows)
          END IF
-         center_i(:) = center + MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(cells_active(:, i), dp))
+         center_i(:) = center + grid%translation(:, i)
          DO i_row = 1, n_rows
-            l = rows_of(row_start(pair%atom_a, i) + position_a(i_row) - 1)
+            IF (block_max*grid%row_max(grid%row_start(pair%atom_a, i) + position_a(i_row) - 1)* &
+                grid%row_max(grid%row_start(pair%atom_b, j) + position_b(i_row) - 1) <= threshold) CYCLE
+            l = grid%rows_of(grid%row_start(pair%atom_a, i) + position_a(i_row) - 1)
             IF (.NOT. inside) THEN
-               IF (SUM((ri_rs_kp%ri_rs%grid_points(:, l) - center_i)**2) > cutoffs(c)**2) CYCLE
+               IF (SUM((ri_rs_kp%ri_rs%grid_points(:, l) - center_i)**2) > grid%cutoffs(c)**2) CYCLE
             END IF
             n_selected_rows = n_selected_rows + 1
             selected_rows(:, n_selected_rows) = [l, i_segment, i_T, position_a(i_row), &
@@ -2241,28 +2206,27 @@ CONTAINS
    END SUBROUTINE Y_q_on_owned_rows
 
 ! **************************************************************************************************
-!> \brief N_k B_lp(T) = Re Σ_m w_m B_lp(q_m)* p_m(T) of the cells T with different phases, in the
-!>        columns p of the reference RI sets of this rank (reference_ri_sets_of_rank_in_group), from
-!>        B(q) of all q with w_q > 0 in the reference RI basis, B_lp(q) = Σ_P B_lP(q) U_pP. Every
-!>        rank group holds B(T) once. B(q) of the columns of one position in the rank groups is
-!>        summed over all ranks in chunks of rows l of at most message_chunk_GB, position after
-!>        position, and the ranks at this position turn each chunk into B(T) at once: no rank holds
-!>        B(q) of all rows.
+!> \brief Form N_k B(T) from B(q) in chunks of grid rows, once per rank group.
+!>        With AUTO_RI and a single rank per group keep B(T) in the contracted basis.
+!>        Otherwise send the reference columns of each rank, B_lp(q) = Σ_P B_lP(q) U_pP.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param B_lP_q B(q) of the q points owned in para_env, MOD(q,P)
-!> \param owned_q indices of the q points of B_lP_q, in their order; N_k + 1 is q = 0 on even k
+!> \param owned_q indices of the q points of B_lP_q, in their order; N_k + 1 is q = 0 on shifted q
 !>        meshes
 !> \param weighted_q ascending indices of all q points with w_q > 0 (index_of_minus_q(q) >= q); N_k + 1 is
-!>        q = 0 on even k meshes
+!>        q = 0 on shifted q meshes
 !> \param class_phases weighted phases of the cells with different phases, indexed (2m, class)
 !> \param n_ranks_per_rank_group ranks per rank group, consecutive ranks
 !> \param rank_in_rank_group position of this rank in its rank group, counted from zero
 !> \param kind_flops estimated flops of every RI-atom kind (reference_ri_sets_of_rank_in_group)
-!> \param B_lattice N_k B_lp(T) of the columns of this rank, indexed (p, class, l)
+!> \param n_owned_of_rank number of weighted q points owned by each rank
+!> \param rows_per_chunk grid rows exchanged at once
+!> \param B_lattice N_k B(T) on this rank, indexed (RI column, class, l)
+!> \param U_atom RI contraction coefficients, returned only for contracted B(T)
 ! **************************************************************************************************
    SUBROUTINE B_lattice_of_own_ri_columns(ri_rs_kp, B_lP_q, owned_q, weighted_q, class_phases, &
                                           n_ranks_per_rank_group, rank_in_rank_group, kind_flops, &
-                                          B_lattice)
+                                          n_owned_of_rank, rows_per_chunk, B_lattice, U_atom)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       COMPLEX(KIND=dp), INTENT(IN)                       :: B_lP_q(:, :, :)
       INTEGER, INTENT(IN)                                :: owned_q(:), weighted_q(:)
@@ -2270,71 +2234,146 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: n_ranks_per_rank_group, &
                                                             rank_in_rank_group
       REAL(KIND=dp), INTENT(IN)                          :: kind_flops(:)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: B_lattice(:, :, :)
+      INTEGER, INTENT(IN)                                :: n_owned_of_rank(:), rows_per_chunk
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: B_lattice(:, :, :), U_atom(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'B_lattice_of_own_ri_columns'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: B_ref(:, :)
-      INTEGER                                            :: c, first_l, first_P, handle, i_q, &
-                                                            i_rank, l, last_l, last_P, m, n_class, &
-                                                            n_cols, n_grid, n_phase, rows_per_chunk
-      INTEGER, ALLOCATABLE                               :: col_offset(:), functions(:, :), &
-                                                            sets(:, :)
-      REAL(KIND=dp), ALLOCATABLE                         :: buffer(:, :, :), set_share(:, :), &
-                                                            U_atom(:, :, :)
+      INTEGER :: c, first_l, first_P, handle, i_col, i_owned_q, i_position, i_q, i_rank, i_recv, &
+         i_send, im_row, l, last_l, last_P, n_class, n_cols, n_grid, n_owned, n_phase, n_rows, &
+         num_pe, offset
+      INTEGER, ALLOCATABLE :: col_offset(:, :), col_offset_of_position(:), functions(:, :, :), &
+         functions_of_position(:, :), m_displs(:), m_of_rank(:), owned_m(:), position_offset(:), &
+         recv_counts(:), recv_displs(:), send_counts(:), send_displs(:), sets(:, :)
+      LOGICAL                                            :: project
+      REAL(KIND=dp), ALLOCATABLE                         :: buffer(:, :, :), recv_buffer(:), &
+                                                            send_buffer(:), set_share(:, :)
 
       CALL timeset(routineN, handle)
 
       CALL contracted_ri_coefficients(ri_rs_kp, U_atom)
+      project = ri_rs_kp%auto_ri%enabled .AND. n_ranks_per_rank_group == 1
       n_grid = SIZE(B_lP_q, 1)
       n_phase = SIZE(class_phases, 1)
       n_class = SIZE(class_phases, 2)
-      DO i_rank = 0, n_ranks_per_rank_group - 1
-         CALL reference_ri_sets_of_rank_in_group(ri_rs_kp, n_ranks_per_rank_group, i_rank, &
-                                                 kind_flops, sets, functions, col_offset, set_share)
-         n_cols = col_offset(ri_rs_kp%ri_rs%n_atom + 1)
-         IF (i_rank == rank_in_rank_group) ALLOCATE (B_lattice(n_cols, n_class, n_grid))
-         rows_per_chunk = MAX(1, MIN(n_grid, &
-                                     INT(message_chunk_GB*1.0E9_dp/ &
-                                         (16.0_dp*REAL(SIZE(weighted_q), dp)* &
-                                          REAL(MAX(1, n_cols), dp)))))
-         ALLOCATE (buffer(2*SIZE(weighted_q), n_cols, rows_per_chunk))
-         DO first_l = 1, n_grid, rows_per_chunk
-            last_l = MIN(first_l + rows_per_chunk - 1, n_grid)
-            buffer(:, :, :) = 0.0_dp
-            DO i_q = 1, SIZE(owned_q)
-               m = FINDLOC(weighted_q, owned_q(i_q), DIM=1)
-               IF (m == 0) CYCLE
+      num_pe = ri_rs_kp%ri_rs%para_env%num_pe
+
+      ! Columns of every position in the rank groups, one after the other in the sent rows
+      ALLOCATE (functions(2, ri_rs_kp%ri_rs%n_atom, 0:n_ranks_per_rank_group - 1), &
+                col_offset(ri_rs_kp%ri_rs%n_atom + 1, 0:n_ranks_per_rank_group - 1), &
+                position_offset(0:n_ranks_per_rank_group))
+      position_offset(0) = 0
+      DO i_position = 0, n_ranks_per_rank_group - 1
+         CALL reference_ri_sets_of_rank_in_group(ri_rs_kp, n_ranks_per_rank_group, i_position, &
+                                                 kind_flops, sets, functions_of_position, &
+                                                 col_offset_of_position, set_share)
+         functions(:, :, i_position) = functions_of_position
+         IF (project) THEN
+            col_offset(1:ri_rs_kp%ri_rs%n_atom, i_position) = ri_rs_kp%i_RI_start_from_atom - 1
+            col_offset(ri_rs_kp%ri_rs%n_atom + 1, i_position) = ri_rs_kp%n_RI
+         ELSE
+            col_offset(:, i_position) = col_offset_of_position
+         END IF
+         position_offset(i_position + 1) = position_offset(i_position) + &
+                                           col_offset(ri_rs_kp%ri_rs%n_atom + 1, i_position)
+      END DO
+      n_cols = col_offset(ri_rs_kp%ri_rs%n_atom + 1, rank_in_rank_group)
+
+      ! Positions m in weighted_q of the q points of every rank
+      n_owned = SIZE(owned_q)
+      ALLOCATE (owned_m(n_owned), m_displs(num_pe), m_of_rank(SIZE(weighted_q)))
+      DO i_q = 1, n_owned
+         owned_m(i_q) = FINDLOC(weighted_q, owned_q(i_q), DIM=1)
+      END DO
+      CPASSERT(ALL(owned_m > 0))
+      m_displs(1) = 0
+      DO i_rank = 2, num_pe
+         m_displs(i_rank) = m_displs(i_rank - 1) + n_owned_of_rank(i_rank - 1)
+      END DO
+      CALL ri_rs_kp%ri_rs%para_env%allgatherv(owned_m, m_of_rank, n_owned_of_rank, &
+                                              m_displs)
+
+      ALLOCATE (B_lattice(n_cols, n_class, n_grid), buffer(n_phase, n_cols, rows_per_chunk), &
+                send_buffer(MAX(1, 2*n_owned*position_offset(n_ranks_per_rank_group)* &
+                                rows_per_chunk)), &
+                recv_buffer(MAX(1, n_phase*n_cols*rows_per_chunk)), &
+                send_counts(num_pe), send_displs(num_pe), recv_counts(num_pe), recv_displs(num_pe))
+      DO first_l = 1, n_grid, rows_per_chunk
+         last_l = MIN(first_l + rows_per_chunk - 1, n_grid)
+         n_rows = last_l - first_l + 1
+         ! Re and Im B_lp(q) of the owned q, (2k - 1, p, l) and (2k, p, l), for the columns of each
+         ! position; the ranks at one position read the same part of send_buffer
+         DO i_position = 0, n_ranks_per_rank_group - 1
+            offset = 2*n_owned*position_offset(i_position)*n_rows
+            DO i_owned_q = 1, n_owned
                DO c = 1, ri_rs_kp%ri_rs%n_atom
-                  IF (functions(1, c) > functions(2, c)) CYCLE
                   first_P = ri_rs_kp%i_RI_start_from_atom(c)
                   last_P = ri_rs_kp%i_RI_end_from_atom(c)
-                  ALLOCATE (B_ref, SOURCE=MATMUL(B_lP_q(first_l:last_l, first_P:last_P, i_q), &
-                                                 TRANSPOSE(U_atom(functions(1, c):functions(2, c), &
-                                                                  1:last_P - first_P + 1, c))))
-                  DO l = first_l, last_l
-                     buffer(2*m - 1, col_offset(c) + 1:col_offset(c + 1), l - first_l + 1) = &
-                        REAL(B_ref(l - first_l + 1, :), dp)
-                     buffer(2*m, col_offset(c) + 1:col_offset(c + 1), &
-                            l - first_l + 1) = AIMAG(B_ref(l - first_l + 1, :))
+                  IF (project) THEN
+                     ALLOCATE (B_ref, SOURCE=B_lP_q(first_l:last_l, first_P:last_P, i_owned_q))
+                  ELSE
+                     IF (functions(1, c, i_position) > functions(2, c, i_position)) CYCLE
+                     ALLOCATE (B_ref, SOURCE=MATMUL(B_lP_q(first_l:last_l, first_P:last_P, &
+                                                           i_owned_q), &
+                                                    TRANSPOSE(U_atom(functions(1, c, i_position): &
+                                                                     functions(2, c, i_position), &
+                                                                     1:last_P - first_P + 1, c))))
+                  END IF
+                  DO l = 1, n_rows
+                     DO i_col = 1, SIZE(B_ref, 2)
+                        i_send = offset + 2*i_owned_q - 1 + &
+                                 2*n_owned*(col_offset(c, i_position) + i_col - 1) + &
+                                 2*n_owned*(position_offset(i_position + 1) - &
+                                            position_offset(i_position))*(l - 1)
+                        send_buffer(i_send) = REAL(B_ref(l, i_col), dp)
+                        send_buffer(i_send + 1) = AIMAG(B_ref(l, i_col))
+                     END DO
                   END DO
                   DEALLOCATE (B_ref)
                END DO
             END DO
-            CALL ri_rs_kp%ri_rs%para_env%sum(buffer)
-            IF (i_rank /= rank_in_rank_group) CYCLE
-            !$OMP PARALLEL DO DEFAULT(NONE) SHARED(buffer, class_phases, B_lattice, first_l, &
-            !$OMP        last_l, n_class, n_cols, n_phase) PRIVATE(l)
-            DO l = first_l, last_l
-               CALL dgemm('T', 'N', n_cols, n_class, n_phase, 1.0_dp, &
-                          buffer(:, :, l - first_l + 1), n_phase, class_phases, n_phase, 0.0_dp, &
-                          B_lattice(:, :, l), MAX(1, n_cols))
-            END DO
-            !$OMP END PARALLEL DO
          END DO
-         DEALLOCATE (buffer)
+         DO i_rank = 1, num_pe
+            i_position = MODULO(i_rank - 1, n_ranks_per_rank_group)
+            send_counts(i_rank) = 2*n_owned*(position_offset(i_position + 1) - &
+                                             position_offset(i_position))*n_rows
+            send_displs(i_rank) = 2*n_owned*position_offset(i_position)*n_rows
+            recv_counts(i_rank) = 2*n_owned_of_rank(i_rank)*n_cols*n_rows
+         END DO
+         recv_displs(1) = 0
+         DO i_rank = 2, num_pe
+            recv_displs(i_rank) = recv_displs(i_rank - 1) + recv_counts(i_rank - 1)
+         END DO
+         CALL ri_rs_kp%ri_rs%para_env%alltoall(send_buffer, send_counts, send_displs, &
+                                               recv_buffer, recv_counts, recv_displs)
+         ! Re B_lp(q_m) into row 2m - 1 of buffer, Im B_lp(q_m) into row 2m
+         DO i_rank = 1, num_pe
+            DO i_owned_q = 1, n_owned_of_rank(i_rank)
+               im_row = 2*m_of_rank(m_displs(i_rank) + i_owned_q)
+               DO l = 1, n_rows
+                  DO i_col = 1, n_cols
+                     i_recv = recv_displs(i_rank) + 2*i_owned_q - 1 + &
+                              2*n_owned_of_rank(i_rank)*(i_col - 1) + &
+                              2*n_owned_of_rank(i_rank)*n_cols*(l - 1)
+                     buffer(im_row - 1, i_col, l) = recv_buffer(i_recv)
+                     buffer(im_row, i_col, l) = recv_buffer(i_recv + 1)
+                  END DO
+               END DO
+            END DO
+         END DO
+         !$OMP PARALLEL DO DEFAULT(NONE) SHARED(buffer, class_phases, B_lattice, first_l, &
+         !$OMP        last_l, n_class, n_cols, n_phase) PRIVATE(l)
+         DO l = first_l, last_l
+            CALL dgemm('T', 'N', n_cols, n_class, n_phase, 1.0_dp, &
+                       buffer(:, :, l - first_l + 1), n_phase, class_phases, n_phase, 0.0_dp, &
+                       B_lattice(:, :, l), MAX(1, n_cols))
+         END DO
+         !$OMP END PARALLEL DO
       END DO
+      DEALLOCATE (buffer, send_buffer, recv_buffer)
 
+      IF (.NOT. project) DEALLOCATE (U_atom)
       CALL timestop(handle)
 
    END SUBROUTINE B_lattice_of_own_ri_columns
@@ -2546,7 +2585,7 @@ CONTAINS
 !>        cell_to_k_transform, so that for X(q) with real and imaginary parts at 2m - 1 and 2m, Σ_m
 !>        X_m cell_phases(m, T) = Re Σ_q w_q X(q)* p(q,T).
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
-!> \param weighted_q indices of the q points with w_q > 0; N_k + 1 is q = 0 on even k meshes
+!> \param weighted_q indices of the q points with w_q > 0; N_k + 1 is q = 0 on shifted q meshes
 !> \param index_of_minus_q index of -q
 !> \param cells integer cell vectors T, indexed (3, cell)
 !> \param cell_phases weighted phases, indexed (2m - 1 and 2m for the m-th q point, cell T)
@@ -2592,7 +2631,7 @@ CONTAINS
       phases(:, n_mesh + 1:) = z_one
       IF (n_mesh == 0) RETURN
       CALL cell_phases_at_k_points(ri_rs_kp, cells, &
-                                   ri_rs_kp%kpoints%xkp(:, q_indices(1:n_mesh)), &
+                                   ri_rs_kp%qpoints%xkp(:, q_indices(1:n_mesh)), &
                                    phases_mesh)
       phases(:, 1:n_mesh) = phases_mesh
 
@@ -2633,44 +2672,6 @@ CONTAINS
    END SUBROUTINE cell_phases_at_k_points
 
 ! **************************************************************************************************
-!> \brief Rows of a block (a 0, b S'|c T') whose AO values and gradients give products below the
-!>        screening threshold with the largest integral or integral derivative of the
-!>        symmetry-unique block are removed from the selected rows, before the block is rotated.
-!> \param pair the pair (a 0, b S') with its segments
-!> \param block_max largest absolute integral or integral derivative of the symmetry-unique block
-!> \param row_start first entry in rows_of of every atom image, indexed (atom a, image cell i)
-!>        (ao_values_on_nonzero_rows)
-!> \param row_max largest AO value or AO gradient of the image on every row, in the layout of
-!>        rows_of
-!> \param threshold rows with block_max times row_max of a times row_max of b at or below it are
-!>        removed
-!> \param selected_rows rows from block_rows_within_cutoff, reduced to the rows kept
-!> \param n_selected_rows number of rows in selected_rows, on return the number of rows kept
-! **************************************************************************************************
-   SUBROUTINE rows_above_screening_threshold(pair, block_max, row_start, row_max, threshold, &
-                                             selected_rows, n_selected_rows)
-      TYPE(analytic_pair_type), INTENT(IN)               :: pair
-      REAL(KIND=dp), INTENT(IN)                          :: block_max
-      INTEGER, INTENT(IN)                                :: row_start(:, :)
-      REAL(KIND=dp), INTENT(IN)                          :: row_max(:), threshold
-      INTEGER, INTENT(INOUT)                             :: selected_rows(:, :), n_selected_rows
-
-      INTEGER                                            :: i, j, k, n_keep
-
-      n_keep = 0
-      DO k = 1, n_selected_rows
-         i = pair%seg_image(1, selected_rows(2, k))
-         j = pair%seg_image(2, selected_rows(2, k))
-         IF (block_max*row_max(row_start(pair%atom_a, i) + selected_rows(4, k) - 1)* &
-             row_max(row_start(pair%atom_b, j) + selected_rows(5, k) - 1) <= threshold) CYCLE
-         n_keep = n_keep + 1
-         selected_rows(:, n_keep) = selected_rows(:, k)
-      END DO
-      n_selected_rows = n_keep
-
-   END SUBROUTINE rows_above_screening_threshold
-
-! **************************************************************************************************
 !> \brief Estimated grid rows of all blocks of the orbit of a symmetry-unique block within the
 !>        cutoff of their RI centre, the rows over which add_forces_stress_of_orbit contracts at
 !>        most: the shared rows of every segment, all of them for a segment sphere inside the cutoff
@@ -2679,31 +2680,14 @@ CONTAINS
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param space_group space group of the crystal (crystal_space_group)
 !> \param unique_block_index packed index of the symmetry-unique block (unique_integral_block)
-!> \param pairs pairs (a 0, b S') with their segments, index ((a - 1) n_atom + b - 1) n_shifts_nu +
-!>        index of S'
-!> \param nu_lookup index of every cell of the bounding box of the differences S' in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param nu_lower lowest cell of the box of nu_lookup
-!> \param n_shifts_nu number of differences S' = S - R of two image cells
-!> \param cells_active integer cell vectors of the image cells with nonzero AO values, indexed (3,
-!>        image cell)
-!> \param d_lookup index of every cell of the bounding box of the cells T of d(T) in their list,
-!>        zero if absent (cell_lookup_table)
-!> \param d_lower lowest cell of the box of d_lookup
-!> \param cutoffs d_lP cutoff radius R_cut of every RI atom [bohr] (compute_d_lP_cutoffs)
+!> \param grid image pairs, cell lookup tables and RI cutoffs
 !> \return estimated number of grid rows
 ! **************************************************************************************************
-   FUNCTION estimated_rows_of_orbit(ri_rs_kp, space_group, unique_block_index, pairs, nu_lookup, &
-                                    nu_lower, n_shifts_nu, cells_active, d_lookup, d_lower, &
-                                    cutoffs) RESULT(n_rows)
+   FUNCTION estimated_rows_of_orbit(ri_rs_kp, space_group, unique_block_index, grid) RESULT(n_rows)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(space_group_type), INTENT(IN)                 :: space_group
       INTEGER(KIND=int_8), INTENT(IN)                    :: unique_block_index
-      TYPE(analytic_pair_type), INTENT(IN)               :: pairs(:)
-      INTEGER, INTENT(IN)                                :: nu_lookup(:, :, :), nu_lower(3), &
-                                                            n_shifts_nu, cells_active(:, :), &
-                                                            d_lookup(:, :, :), d_lower(3)
-      REAL(KIND=dp), INTENT(IN)                          :: cutoffs(:)
+      TYPE(derivative_grid_type), INTENT(IN)             :: grid
       INTEGER(KIND=int_8)                                :: n_rows
 
       INTEGER                                            :: c, i_orbit_block, i_pair, i_segment, &
@@ -2715,19 +2699,19 @@ CONTAINS
       rows = 0.0_dp
       CALL distinct_integral_blocks_of_orbit(space_group, unique_block_index, n_orbit_blocks, orbit_block)
       DO i_orbit_block = 1, n_orbit_blocks
-         i_shift_nu = cell_lookup(nu_lookup, nu_lower, orbit_block(3:5, i_orbit_block))
+         i_shift_nu = cell_lookup(grid%nu_lookup, grid%nu_lower, orbit_block(3:5, i_orbit_block))
          IF (i_shift_nu == 0) CYCLE
          i_pair = ((orbit_block(1, i_orbit_block) - 1)*ri_rs_kp%ri_rs%n_atom + &
-                   orbit_block(2, i_orbit_block) - 1)*n_shifts_nu + i_shift_nu
+                   orbit_block(2, i_orbit_block) - 1)*grid%n_shifts_nu + i_shift_nu
          c = orbit_block(6, i_orbit_block)
-         rc = cutoffs(c)
+         rc = grid%cutoffs(c)
          center(:) = image_position(ri_rs_kp, c, orbit_block(7:9, i_orbit_block))
-         ASSOCIATE (pair => pairs(i_pair))
+         ASSOCIATE (pair => grid%pairs(i_pair))
             DO i_segment = 1, pair%n_seg
                distance = NORM2(center - pair%seg_center(:, i_segment))
                r = pair%seg_radius(i_segment)
                IF (distance - r > rc) CYCLE
-               IF (cell_lookup(d_lookup, d_lower, cells_active(:, pair%seg_image(1, i_segment)) + &
+               IF (cell_lookup(grid%d_lookup, grid%d_lower, grid%cells_active(:, pair%seg_image(1, i_segment)) + &
                                orbit_block(7:9, i_orbit_block)) == 0) CYCLE
                IF (distance + r <= rc) THEN
                   fraction = 1.0_dp
@@ -2951,7 +2935,7 @@ CONTAINS
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param active_cells image cells R with nonzero AO values on the grid
 !> \param cells_d cells T of d(T)
-!> \param B_lP_q B(q) of the q points owned in para_env, MOD(q,P)
+!> \param B_lP_q B(q) of the q points owned in para_env, MOD(q,P), released after forming B(T)
 !> \param owned_q indices of the q points of B_lP_q, in their order; N_k + 1 is q = 0 on even k
 !>        meshes
 !> \param weighted_q ascending indices of all q points with w_q > 0 (index_of_minus_q(q) >= q); N_k + 1 is
@@ -2966,7 +2950,7 @@ CONTAINS
                                                  index_of_minus_q, prefactor, dE_dR, virial)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       INTEGER, INTENT(IN)                                :: active_cells(:), cells_d(:, :)
-      COMPLEX(KIND=dp), INTENT(IN)                       :: B_lP_q(:, :, :)
+      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: B_lP_q(:, :, :)
       INTEGER, INTENT(IN)                                :: owned_q(:), weighted_q(:), &
                                                             index_of_minus_q(:)
       REAL(KIND=dp), INTENT(IN)                          :: prefactor
@@ -2985,9 +2969,10 @@ CONTAINS
          entry_cell(:), entry_start(:, :), image_atom(:), image_cell(:), image_first_k(:), &
          image_n_rows(:), kind_of_atom(:), lattice_value_start(:), n_per_cell(:, :), &
          row_start(:, :), rows_of(:), selected_rows(:), value_start(:, :)
-      REAL(KIND=dp) :: ao_GB, available_GB, center(3), cube_center(3), cube_radius, decay, &
-         distance, field_max, lattice_GB, mesh_index(3), points(3, points_per_cube), &
-         points_selected(3, points_per_cube), start_time, term(3), thread_GB, threshold
+      REAL(KIND=dp) :: ao_GB, available_GB, budget_GB, center(3), chunk_GB, cube_center(3), &
+         cube_radius, decay, distance, field_max, lattice_GB, mesh_index(3), &
+         points(3, points_per_cube), points_selected(3, points_per_cube), start_time, term(3), &
+         thread_GB, threshold
       REAL(KIND=dp), ALLOCATABLE :: ao_gradients(:, :), ao_radius(:), ao_values(:), B_lattice(:), &
          B_sub(:, :), buffer(:, :, :), cell_phases(:, :), component_terms(:, :), cutoffs(:), &
          dE_dR_thread(:, :, :), envelopes(:, :), f(:, :), grad_f(:, :), grad_f_rows(:, :), &
@@ -3015,9 +3000,8 @@ CONTAINS
       threshold = 0.5_dp* &
                   settings%accuracy/(REAL(PRODUCT(INT(settings%counts, int_8)), dp)*settings%weight)
 
-      ! Rank groups of rows l: the smallest number of rank groups whose B(T), AO values and arrays
-      ! of the threads fit into the memory share of a rank, next to one chunk of B(q) and its
-      ! reduction. The AO values and gradients of all rows (32 bytes per value) are counted on the
+      ! B(T) and AO values coexist first with the reduction buffers, then with the thread arrays.
+      ! The AO values and gradients of all rows (32 bytes per value) are counted on the
       ! rows of every rank. Every thread holds f_l, ∇_g f_l, U_l of every RI atom, Ũ_l and the
       ! components of K_l at the integration points of one cube for all rows l of its rank group.
       CALL lattice_rows_within_cutoff(ri_rs_kp, cells_d, cutoffs, entry_start, entry_cell)
@@ -3039,10 +3023,12 @@ CONTAINS
                   REAL(ri_rs_kp%ri_rs%n_grid_points, dp)*REAL(2*ri_rs_kp%ri_rs%n_atom + 11, &
                                                               dp)/1.0E9_dp
       CALL mp_mem_avail_per_rank_GB(ri_rs_kp%ri_rs%para_env, available_GB)
+      rows_per_chunk = d_lP_chunk_rows(ri_rs_kp%ri_rs%n_grid_points, complex_bytes*SIZE(weighted_q)*ri_rs_kp%n_RI)
+      chunk_GB = complex_bytes*SIZE(weighted_q)*ri_rs_kp%n_RI*rows_per_chunk/bytes_per_GB
+      budget_GB = MAX(B_lattice_share*available_GB, message_chunk_GB)
       n_rank_groups = MIN(ri_rs_kp%ri_rs%para_env%num_pe, &
-                          MAX(1, CEILING((lattice_GB + ao_GB + thread_GB)/ &
-                                         MAX(B_lattice_share*available_GB - &
-                                             2.0_dp*message_chunk_GB, message_chunk_GB))))
+                          MAX(1, CEILING((lattice_GB + ao_GB)/MAX(budget_GB - 2.0_dp*chunk_GB, message_chunk_GB)), &
+                              CEILING((lattice_GB + ao_GB + thread_GB)/budget_GB)))
       i_rank_group = MODULO(ri_rs_kp%ri_rs%para_env%mepos, n_rank_groups)
       rank_in_rank_group = ri_rs_kp%ri_rs%para_env%mepos/n_rank_groups
       n_ranks_in_rank_group = (ri_rs_kp%ri_rs%para_env%num_pe - 1 - i_rank_group)/n_rank_groups + 1
@@ -3073,16 +3059,14 @@ CONTAINS
       col_offset(ri_rs_kp%ri_rs%n_atom + 1) = ri_rs_kp%n_RI
       CALL allocate_B_lattice_rows(ri_rs_kp, col_offset, entry_start, first_l, last_l, B_lattice, &
                                    lattice_value_start)
-      rows_per_chunk = MAX(1, &
-                           INT(message_chunk_GB* &
-                               1.0E9_dp/(16.0_dp*REAL(SIZE(weighted_q), dp)* &
-                                         REAL(ri_rs_kp%n_RI, dp))))
+      rows_per_chunk = MIN(rows_per_chunk, (ri_rs_kp%ri_rs%n_grid_points + n_rank_groups - 1)/n_rank_groups)
       ALLOCATE (buffer(2*SIZE(weighted_q), ri_rs_kp%n_RI, rows_per_chunk))
       DO j_rank_group = 0, n_rank_groups - 1
          CALL rows_of_rank(ri_rs_kp%ri_rs%n_grid_points, j_rank_group, n_rank_groups, i, j)
          DO chunk_first = i, j, rows_per_chunk
             chunk_last = MIN(chunk_first + rows_per_chunk - 1, j)
-            buffer(:, :, :) = 0.0_dp
+            n_rows = chunk_last - chunk_first + 1
+            buffer(:, :, :n_rows) = 0.0_dp
             DO i_q = 1, SIZE(owned_q)
                m = FINDLOC(weighted_q, owned_q(i_q), DIM=1)
                IF (m == 0) CYCLE
@@ -3091,15 +3075,15 @@ CONTAINS
                   buffer(2*m, :, l - chunk_first + 1) = AIMAG(B_lP_q(l, :, i_q))
                END DO
             END DO
-            CALL ri_rs_kp%ri_rs%para_env%sum(buffer)
+            CALL ri_rs_kp%ri_rs%para_env%sum(buffer(:, :, :n_rows))
             IF (j_rank_group == i_rank_group) THEN
-               CALL B_lattice_rows(ri_rs_kp, buffer, cell_phases, col_offset, entry_start, &
+               CALL B_lattice_rows(ri_rs_kp, buffer(:, :, :n_rows), cell_phases, col_offset, entry_start, &
                                    entry_cell, first_l, chunk_first, chunk_last, &
                                    lattice_value_start, B_lattice)
             END IF
          END DO
       END DO
-      DEALLOCATE (buffer, cell_phases)
+      DEALLOCATE (buffer, cell_phases, B_lP_q)
 
       ! Entries of every RI atom c and cell T: the rows l of this rank group (cell_row) and their
       ! entries (cell_entry)
@@ -3443,5 +3427,71 @@ CONTAINS
       ALLOCATE (matrix(n1, n2))
 
    END SUBROUTINE enlarge_matrix
+
+! **************************************************************************************************
+!> \brief Adjoints of the RI metric M(q) and the Coulomb matrix V(q) of the solved q points from
+!>        Γ_K = dE/dK of K = M^+ V M^+ at fixed Z_lP(q),
+!>
+!>          Γ^V = M^+ Γ_K M^+,   Γ^M = F[V M^+ Γ_K + Γ_K M^+ V] + Γ^V,
+!>
+!>        where F is the derivative of the regularized inverse M^+ (Daleckii-Krein formula of
+!>        regularized_metric_inverse_adjoint). The products are formed in the eigenbasis of M(q),
+!>        where M^+ scales rows and columns with f(λ), and Γ^M, Γ^V are rotated to the RI basis.
+!> \param ri_rs_kp eigenvectors and eigenvalues of M(q), Uᴴ V(q) U and the regularization of M
+!> \param gamma_K Γ_K(q) in the eigenbasis of M(q), indexed (P, Q, solved q owned by this rank)
+!> \param gamma_M Γ^M(q) in the RI basis, same q points in the first entries of the last index;
+!>        on even k meshes the owner of the q point N_k + 1 (q = 0) has one more entry, zero here
+!> \param gamma_V Γ^V(q), same layout
+! **************************************************************************************************
+   SUBROUTINE metric_and_coulomb_adjoints(ri_rs_kp, gamma_K, gamma_M, gamma_V)
+      TYPE(ri_rs_kp_type), INTENT(IN)                    :: ri_rs_kp
+      COMPLEX(KIND=dp), INTENT(IN)                       :: gamma_K(:, :, :)
+      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: gamma_M(:, :, :), gamma_V(:, :, :)
+
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: adjoint_inverse(:, :), &
+                                                            adjoint_metric(:, :), &
+                                                            inverse_gamma_K(:, :)
+      INTEGER                                            :: i, ilocal, j, n_q_local, n_RI
+      REAL(KIND=dp), ALLOCATABLE                         :: f_lambda(:)
+
+      n_RI = ri_rs_kp%n_RI
+      n_q_local = SIZE(ri_rs_kp%coulomb_in_metric_eigenbasis_q, 3)
+      IF (ri_rs_kp%iq_zero == 0) THEN
+         IF (MODULO(ri_rs_kp%nkp + 1, &
+                    ri_rs_kp%ri_rs%para_env%num_pe) == ri_rs_kp%ri_rs%para_env%mepos) THEN
+            n_q_local = n_q_local + 1
+         END IF
+      END IF
+      ALLOCATE (gamma_M(n_RI, n_RI, n_q_local), gamma_V(n_RI, n_RI, n_q_local), SOURCE=z_zero)
+      ALLOCATE (adjoint_inverse(n_RI, n_RI), adjoint_metric(n_RI, n_RI), &
+                inverse_gamma_K(n_RI, n_RI), f_lambda(n_RI))
+      DO ilocal = 1, SIZE(ri_rs_kp%coulomb_in_metric_eigenbasis_q, 3)
+         ASSOCIATE (U => ri_rs_kp%metric_vectors(:, :, ilocal), &
+                    lambda => ri_rs_kp%metric_eigenvalues(:, ilocal), &
+                    G_K => gamma_K(:, :, ilocal))
+            f_lambda(:) = regularized_inverse_eigenvalues(lambda, ri_rs_kp%regularization_RI)
+            ! M^+ Γ_K, then V M^+ Γ_K + Γ_K M^+ V and Γ^V = M^+ Γ_K M^+ in the eigenbasis of M(q)
+            DO j = 1, n_RI
+               inverse_gamma_K(:, j) = f_lambda(:)*0.5_dp*(G_K(:, j) + CONJG(G_K(j, :)))
+            END DO
+            CALL ZGEMM("N", "N", n_RI, n_RI, n_RI, z_one, &
+                       ri_rs_kp%coulomb_in_metric_eigenbasis_q(:, :, ilocal), n_RI, &
+                       inverse_gamma_K, n_RI, z_zero, adjoint_inverse, n_RI)
+            adjoint_inverse(:, :) = adjoint_inverse + CONJG(TRANSPOSE(adjoint_inverse))
+            CALL regularized_metric_inverse_adjoint(lambda, ri_rs_kp%regularization_RI, &
+                                                    adjoint_inverse, adjoint_metric)
+            DO j = 1, n_RI
+               DO i = 1, n_RI
+                  inverse_gamma_K(i, j) = inverse_gamma_K(i, j)*f_lambda(j)
+               END DO
+            END DO
+            CALL similarity_transform(U, .FALSE., inverse_gamma_K, gamma_V(:, :, ilocal))
+            adjoint_metric(:, :) = adjoint_metric + inverse_gamma_K
+            CALL similarity_transform(U, .FALSE., adjoint_metric, gamma_M(:, :, ilocal))
+         END ASSOCIATE
+      END DO
+      DEALLOCATE (adjoint_inverse, adjoint_metric, inverse_gamma_K, f_lambda)
+
+   END SUBROUTINE metric_and_coulomb_adjoints
 
 END MODULE ri_rs_kp_forces_stress

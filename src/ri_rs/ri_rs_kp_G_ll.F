@@ -54,7 +54,7 @@ CONTAINS
 !>        (X_ll_fft_create)
 !> \param env ranks that share the (r_l, r_l') of the batch and the k points
 !> \param orbitals ψ_n(k,r_l) of the k points owned in env, MOD(k-1,P), indexed (l, n, (k-1)/P+1)
-!> \param band_weights w_nk >= 0 of the same k points, indexed (n, (k-1)/P+1); bands with
+!> \param band_weights signed w_nk of the same k points, indexed (n, (k-1)/P+1); bands with
 !>        w_nk = 0 are left out
 !> \param G_ll_k G_ll'(k), indexed ((l,l') of this rank, 1, k in the order of the plan)
 !> \param progress_unit output unit of the progress lines; without the progress arguments no
@@ -82,16 +82,17 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: progress_start
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_G_ll_k_from_MOs'
+      REAL(KIND=dp), PARAMETER                           :: signs(2) = [1.0_dp, -1.0_dp]
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: G_ll(:, :), scaled_orbitals(:, :, :), &
                                                             sent(:)
-      INTEGER :: chunk_first, handle, i_band, i_batch, i_col, i_first, i_job, i_k_local, k_batch, &
-         n_active, n_active_max, n_bands, n_chunk, n_cols, n_grid, n_jobs, n_k, n_ll, n_owned, &
-         n_rank, n_round, n_scheduled, unit_nr
+      INTEGER :: chunk_first, first, handle, i_band, i_batch, i_col, i_first, i_job, i_k_local, &
+         i_sign, k_batch, n_active, n_active_max, n_bands, n_chunk, n_cols, n_grid, n_jobs, n_k, &
+         n_ll, n_owned, n_rank, n_round, n_scheduled, unit_nr
       INTEGER(KIND=int_8)                                :: active_bands, possible_bands
-      INTEGER, ALLOCATABLE                               :: active_columns(:), k_jobs(:), &
+      INTEGER, ALLOCATABLE                               :: active_columns(:, :), k_jobs(:), &
                                                             recv_counts(:), recv_displs(:)
-      REAL(KIND=dp)                                      :: seconds(4), started, total_started
+      REAL(KIND=dp)                                      :: beta, seconds(4), started, total_started
 
       CALL timeset(routineN, handle)
       IF (fft_profile_enabled) total_started = m_walltime()
@@ -110,9 +111,10 @@ CONTAINS
       CPASSERT(SIZE(band_weights, 1) == n_bands)
       n_chunk = 1
 !$    n_chunk = MIN(k_batch, omp_get_max_threads())
-      ! ψ_n(k,r_l) √w_nk of the bands with w_nk > 0
-      n_active_max = MAX(1, MAXVAL(COUNT(band_weights > 0.0_dp, DIM=1)))
-      ALLOCATE (scaled_orbitals(n_grid, n_active_max, n_chunk), active_columns(n_chunk))
+      ! Group ψ_n(k,r_l) √|w_nk| by sign so both contributions can be packed and sent together.
+      n_active_max = MAX(1, MAXVAL(COUNT(band_weights /= 0.0_dp, DIM=1)))
+      ALLOCATE (scaled_orbitals(n_grid, n_active_max, n_chunk), active_columns(0:2, n_chunk))
+      active_columns(0, :) = 0
       ALLOCATE (sent(MAX(1, n_ll*k_batch)), k_jobs(k_batch), &
                 recv_counts(0:n_rank - 1), recv_displs(0:n_rank - 1))
       IF (fft_profile_enabled) seconds(1) = m_walltime() - total_started
@@ -128,7 +130,7 @@ CONTAINS
             !$OMP SHARED(band_weights, k_jobs, n_bands, n_chunk, n_grid, n_owned, n_rank) &
             !$OMP SHARED(active_columns, orbitals, scaled_orbitals, sent, plan) &
             !$OMP PRIVATE(chunk_first, G_ll, i_band, i_batch, i_col, i_job, i_k_local, n_active) &
-            !$OMP PRIVATE(n_cols, n_jobs) &
+            !$OMP PRIVATE(beta, first, i_sign, n_cols, n_jobs) &
             !$OMP REDUCTION(+:active_bands, possible_bands)
             ALLOCATE (G_ll(n_grid, MIN(n_grid, ll_batch_cols)))
             DO chunk_first = 1, n_owned, n_chunk
@@ -137,14 +139,15 @@ CONTAINS
                DO i_job = 1, n_jobs
                   i_k_local = (k_jobs(chunk_first + i_job - 1) - 1)/n_rank + 1
                   n_active = 0
-                  DO i_band = 1, n_bands
-                     IF (band_weights(i_band, i_k_local) > 0.0_dp) THEN
+                  DO i_sign = 1, 2
+                     DO i_band = 1, n_bands
+                        IF (.NOT. (signs(i_sign)*band_weights(i_band, i_k_local) > 0.0_dp)) CYCLE
                         n_active = n_active + 1
                         scaled_orbitals(:, n_active, i_job) = &
-                           orbitals(:, i_band, i_k_local)*SQRT(band_weights(i_band, i_k_local))
-                     END IF
+                           orbitals(:, i_band, i_k_local)*SQRT(ABS(band_weights(i_band, i_k_local)))
+                     END DO
+                     active_columns(i_sign, i_job) = n_active
                   END DO
-                  active_columns(i_job) = n_active
                   IF (fft_profile_enabled) THEN
                      active_bands = active_bands + INT(n_active, int_8)
                      possible_bands = possible_bands + INT(n_bands, int_8)
@@ -158,19 +161,22 @@ CONTAINS
                   DO i_col = plan%first_col, plan%last_col, ll_batch_cols
                      i_batch = chunk_first + i_job - 1
                      n_cols = MIN(ll_batch_cols, plan%last_col - i_col + 1)
-                     n_active = active_columns(i_job)
-                     IF (n_active == 0) THEN
-                        G_ll(:, :) = z_zero
-                     ELSE
-                        CALL zherk('U', 'N', n_cols, n_active, 1.0_dp, &
-                                   scaled_orbitals(i_col, 1, i_job), n_grid, 0.0_dp, &
-                                   G_ll(i_col, 1), n_grid)
+                     beta = 0.0_dp
+                     DO i_sign = 1, 2
+                        first = active_columns(i_sign - 1, i_job) + 1
+                        n_active = active_columns(i_sign, i_job) - first + 1
+                        IF (n_active == 0) CYCLE
+                        CALL zherk('U', 'N', n_cols, n_active, signs(i_sign), &
+                                   scaled_orbitals(i_col, first, i_job), n_grid, beta, G_ll(i_col, 1), n_grid)
                         IF (i_col > 1) THEN
-                           CALL zgemm('N', 'C', i_col - 1, n_cols, n_active, z_one, &
-                                      scaled_orbitals(:, :, i_job), n_grid, &
-                                      scaled_orbitals(i_col, 1, i_job), n_grid, z_zero, G_ll, n_grid)
+                           ! Reuse the host orbitals and pack this panel immediately after the diagonal HERK.
+                           CALL zgemm('N', 'C', i_col - 1, n_cols, n_active, signs(i_sign)*z_one, &
+                                      scaled_orbitals(1, first, i_job), n_grid, &
+                                      scaled_orbitals(i_col, first, i_job), n_grid, beta*z_one, G_ll, n_grid)
                         END IF
-                     END IF
+                        beta = 1.0_dp
+                     END DO
+                     IF (active_columns(2, i_job) == 0) G_ll(:, :) = z_zero
                      CALL pack_ll_columns(plan, i_col, n_cols, G_ll, n_owned, i_batch, sent)
                   END DO
                END DO
@@ -226,7 +232,9 @@ CONTAINS
 !>          G_ll'(-k) = Σ_n w_n(-k) ψ_n(-k,r_l) ψ_n*(-k,r_l') = G_ll'(k)*
 !>
 !>        when w_n(-k) = w_n(k) and degenerate bands have the same weight. The caller states for
-!>        which k points its band weights fulfil this; here ε_n(-k) = ε_n(k) is checked.
+!>        which k points its band weights fulfil this; here ε_n(-k) = ε_n(k) is checked. Without
+!>        the optional arguments, every -k is marked (X_ll'(k) of a real matrix of images, such as
+!>        a density matrix P_μν(R)).
 !> \param plan (r_l, r_l') of the batch with the k points paired with -k (X_ll_fft_create)
 !> \param eigenvalues ε_n(k) of all k points of the mesh, indexed (n, k)
 !> \param weights_follow_eigenvalues of every k point: the band weights w_n(k) are a function of
@@ -235,21 +243,25 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE G_ll_minus_k_from_conjugate_G_ll_k(plan, eigenvalues, weights_follow_eigenvalues)
       TYPE(X_ll_fft_type), INTENT(INOUT)                 :: plan
-      REAL(KIND=dp), INTENT(IN)                          :: eigenvalues(:, :)
-      LOGICAL, INTENT(IN)                                :: weights_follow_eigenvalues(:)
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: eigenvalues(:, :)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: weights_follow_eigenvalues(:)
 
       INTEGER                                            :: i_k, i_minus_k, i_source, &
                                                             i_source_minus_k
 
+      CPASSERT(PRESENT(eigenvalues) .EQV. PRESENT(weights_follow_eigenvalues))
       DO i_source = 1, SIZE(plan%input_to_native)
          i_source_minus_k = plan%inverse%k_partner(i_source)
-         IF (i_source_minus_k <= i_source) CYCLE
          i_k = plan%input_to_native(i_source)
          i_minus_k = plan%input_to_native(i_source_minus_k)
-         IF (.NOT. weights_follow_eigenvalues(i_k)) CYCLE
-         IF (MAXVAL(ABS(eigenvalues(:, i_k) - eigenvalues(:, i_minus_k))) > &
-             1024.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(eigenvalues(:, i_k))), &
-                                           MAXVAL(ABS(eigenvalues(:, i_minus_k))))) CYCLE
+         ! Native mesh indices are distributed cyclically. FFT input order would favour low ranks.
+         IF (i_k >= i_minus_k) CYCLE
+         IF (PRESENT(eigenvalues)) THEN
+            IF (.NOT. (weights_follow_eigenvalues(i_k) .AND. weights_follow_eigenvalues(i_minus_k))) CYCLE
+            IF (MAXVAL(ABS(eigenvalues(:, i_k) - eigenvalues(:, i_minus_k))) > &
+                1024.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(eigenvalues(:, i_k))), &
+                                              MAXVAL(ABS(eigenvalues(:, i_minus_k))))) CYCLE
+         END IF
          plan%G_ll_source_k(i_source_minus_k) = i_source
          plan%n_G_ll_from_conjugate = plan%n_G_ll_from_conjugate + 1
       END DO

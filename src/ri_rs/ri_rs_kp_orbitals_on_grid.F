@@ -24,7 +24,8 @@ MODULE ri_rs_kp_orbitals_on_grid
                                               dp_size,&
                                               int_8
    USE kpoint_lattice_fft,              ONLY: fft_profile_enabled
-   USE kpoint_transform,                ONLY: cell_to_k_transform
+   USE kpoint_transform,                ONLY: cell_to_k_transform,&
+                                              rskp_backend_gemm
    USE mathconstants,                   ONLY: z_zero
    USE message_passing,                 ONLY: mp_para_env_type
    USE particle_types,                  ONLY: particle_type
@@ -41,38 +42,44 @@ MODULE ri_rs_kp_orbitals_on_grid
    ! Memory of the AO images ϕ_μ(r_l - R) transformed at once in ao_bloch_sums_on_grid
    REAL(KIND=dp), PARAMETER :: ao_image_batch_bytes = 64.0_dp*1024.0_dp**2
 
-   PUBLIC :: bloch_orbitals_on_grid, mo_coefficients_of_rank, &
+   PUBLIC :: ao_bloch_sums_on_grid, bloch_orbitals_on_grid, mo_coefficients_of_rank, &
              ao_image_values_on_grid
 
 CONTAINS
 
 ! **************************************************************************************************
 !> \brief Bloch sums ϕ_μ(k, r_l) = Σ_R exp(i k.R) ϕ_μ(r_l - R) for the k-points owned by this rank
-!>        (k-point ikp on rank MODULO(ikp - 1, num_pe)).
+!>        (k-point ikp on rank MODULO(ikp - 1, num_pe)), or at given k points.
 !> \param ri_rs_kp k mesh, RI-RS grid, AO images and para_env
 !> \param phi_lmu_k ϕ_μ(k, r_l), indexed (l, μ, local k)
+!> \param xkp k points of this rank in units of the reciprocal lattice vectors instead of the mesh
 ! **************************************************************************************************
-   SUBROUTINE ao_bloch_sums_on_grid(ri_rs_kp, phi_lmu_k)
+   SUBROUTINE ao_bloch_sums_on_grid(ri_rs_kp, phi_lmu_k, xkp)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: phi_lmu_k(:, :, :)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: xkp(:, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'ao_bloch_sums_on_grid'
 
-      INTEGER                                            :: first, handle, i_R, ikp, image_width, &
-                                                            last, n_k_local
-      INTEGER, ALLOCATABLE                               :: owned_k(:)
-      REAL(dp), ALLOCATABLE                              :: phi_R(:, :, :)
+      INTEGER                                            :: backend, first, handle, i_R, ikp, &
+                                                            image_width, last, n_k_local
+      REAL(dp), ALLOCATABLE                              :: k_points(:, :), phi_R(:, :, :)
 
       CALL timeset(routineN, handle)
 
-      n_k_local = (ri_rs_kp%nkp + ri_rs_kp%ri_rs%para_env%num_pe - 1 - &
-                   ri_rs_kp%ri_rs%para_env%mepos)/ri_rs_kp%ri_rs%para_env%num_pe
+      IF (PRESENT(xkp)) THEN
+         ALLOCATE (k_points, SOURCE=xkp)
+         backend = rskp_backend_gemm
+      ELSE
+         ALLOCATE (k_points, &
+                   SOURCE=ri_rs_kp%kpoints%xkp(:, [(ikp, ikp=ri_rs_kp%ri_rs%para_env%mepos + 1, &
+                                                    ri_rs_kp%nkp, ri_rs_kp%ri_rs%para_env%num_pe)]))
+         backend = ri_rs_kp%kpoints%rskp_transform
+      END IF
+      n_k_local = SIZE(k_points, 2)
       ALLOCATE (phi_lmu_k(ri_rs_kp%ri_rs%n_grid_points, ri_rs_kp%n_ao, n_k_local))
       phi_lmu_k = z_zero
       IF (n_k_local > 0) THEN
-         ALLOCATE (owned_k(n_k_local))
-         owned_k(:) = [(ikp, ikp=ri_rs_kp%ri_rs%para_env%mepos + 1, ri_rs_kp%nkp, &
-                        ri_rs_kp%ri_rs%para_env%num_pe)]
          ! Retain a bounded batch of AO images; each image is sampled once.
          image_width = MAX(1, MIN(SIZE(ri_rs_kp%ao_image_cells, 2), &
                                   INT(ao_image_batch_bytes/(real_bytes* &
@@ -85,9 +92,8 @@ CONTAINS
             END DO
             CALL cell_to_k_transform(phi_R(:, :, 1:last - first + 1), &
                                      ri_rs_kp%ao_image_cells(:, first:last), &
-                                     ri_rs_kp%kpoints%xkp(:, owned_k), &
-                                     ri_rs_kp%kpoints%nkp_grid, phi_lmu_k, &
-                                     ri_rs_kp%kpoints%rskp_transform, accumulate=.TRUE., profile_fft=fft_profile_enabled)
+                                     k_points, ri_rs_kp%kpoints%nkp_grid, phi_lmu_k, backend, &
+                                     accumulate=.TRUE., profile_fft=fft_profile_enabled)
          END DO
       END IF
 
@@ -102,11 +108,14 @@ CONTAINS
 !> \param ri_rs_kp k mesh, RI-RS grid, AO images and para_env
 !> \param mo_coeff C_μn(k) of the k mesh, indexed (k, spin)
 !> \param psi_lm_k ψ_n(k, r_l), indexed (l, n, local k, spin)
+!> \param ao_rows rows of mo_coeff that belong to the AO functions of RI-RS, when mo_coeff is given
+!>        in a larger basis (default: all rows)
 ! **************************************************************************************************
-   SUBROUTINE bloch_orbitals_on_grid(ri_rs_kp, mo_coeff, psi_lm_k)
+   SUBROUTINE bloch_orbitals_on_grid(ri_rs_kp, mo_coeff, psi_lm_k, ao_rows)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(cp_cfm_type), DIMENSION(:, :), INTENT(IN)     :: mo_coeff
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: psi_lm_k(:, :, :, :)
+      INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: ao_rows
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'bloch_orbitals_on_grid'
 
@@ -116,8 +125,8 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       CALL ao_bloch_sums_on_grid(ri_rs_kp, phi_lmu_k)
-      CALL mo_coefficients_of_rank(ri_rs_kp%ri_rs%para_env, mo_coeff, coeff)
-      ALLOCATE (psi_lm_k(ri_rs_kp%ri_rs%n_grid_points, ri_rs_kp%n_ao, SIZE(phi_lmu_k, 3), &
+      CALL mo_coefficients_of_rank(ri_rs_kp%ri_rs%para_env, mo_coeff, coeff, ao_rows)
+      ALLOCATE (psi_lm_k(ri_rs_kp%ri_rs%n_grid_points, SIZE(coeff, 2), SIZE(phi_lmu_k, 3), &
                          SIZE(mo_coeff, 2)), SOURCE=z_zero)
       DO ispin = 1, SIZE(mo_coeff, 2)
          DO ikp_local = 1, SIZE(coeff, 3)
@@ -137,16 +146,19 @@ CONTAINS
 !> \param para_env ranks that own the k points
 !> \param mo_coeff distributed MO coefficients per k point and spin
 !> \param coeff coeff(:, :, k_local, spin) for the owned k points
+!> \param ao_rows only these rows of mo_coeff are kept in coeff (default: all rows)
 ! **************************************************************************************************
-   SUBROUTINE mo_coefficients_of_rank(para_env, mo_coeff, coeff)
+   SUBROUTINE mo_coefficients_of_rank(para_env, mo_coeff, coeff, ao_rows)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(cp_cfm_type), DIMENSION(:, :), INTENT(IN)     :: mo_coeff
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: coeff(:, :, :, :)
+      INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: ao_rows
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'mo_coefficients_of_rank'
       INTEGER(KIND=int_8), PARAMETER :: buffer_elements = 64000000_int_8/INT(2*dp_size, int_8)
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: received(:), sent(:)
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: coeff_of_ao_rows(:, :, :, :), &
+                                                            received(:), sent(:)
       INTEGER :: batch_size, col, first_k, first_owned, first_owned_k, handle, i_col, i_owned, &
          i_rank, i_row, ikp, ipcol, iprow, ispin, last_k, my_rank, n_ao, n_k, n_mo, n_owned, &
          n_owned_batch, ncol_local, ncol_src, nrow_local, nrow_src, num_pe, offset
@@ -245,6 +257,11 @@ CONTAINS
             END DO
          END DO
       END DO
+      IF (PRESENT(ao_rows)) THEN
+         ALLOCATE (coeff_of_ao_rows(SIZE(ao_rows), n_mo, n_owned, SIZE(mo_coeff, 2)))
+         coeff_of_ao_rows(:, :, :, :) = coeff(ao_rows, :, :, :)
+         CALL MOVE_ALLOC(coeff_of_ao_rows, coeff)
+      END IF
 
       CALL timestop(handle)
 
