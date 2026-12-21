@@ -28,7 +28,7 @@ MODULE qs_upf_inverse_gth
                                               upf_projector_type
    USE upf_types,                       ONLY: atom_upfpot_type,&
                                               upf_radial_weights
-#include "./base/base_uses.f90"
+#include "../base/base_uses.f90"
 
    IMPLICIT NONE
    PRIVATE
@@ -341,7 +341,7 @@ CONTAINS
             IF (.NOT. kinds(core_kind)%sgp_potential%upf_data%is_paw) CYCLE
             CPASSERT(cores(core_kind)%initialized)
             IF (.NOT. cores(core_kind)%available) THEN
-               CPABORT('Original PAW core orbitals are unavailable: '//TRIM(cores(core_kind)%reason))
+               CPABORT('Missing PAW core orbitals: '//TRIM(cores(core_kind)%reason))
             END IF
             ncore = cores(core_kind)%orbitals%nproj
             IF (ncore == 0) CYCLE

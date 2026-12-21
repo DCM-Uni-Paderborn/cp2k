@@ -64,6 +64,8 @@
   {matcher = "M031", tol = 1e-7, ref = 300879.542005},
   {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -10.40681739},
 ]
+# H USPP, Br NC and C GTH with analytic Gaussian integrals for the local GTH potential.
+"CHBr_USPP_NC_GTH.inp"             = [{matcher = "M011", tol = 1e-10, ref = -22.713753171943825}]
 # Matched USPP representations with energy, atomic force and analytical stress.
 "H4_USPP_OT.inp"                   = [
   {matcher = "Atomic_force_1_x", tol = 1e-7, ref = 0.151570983},

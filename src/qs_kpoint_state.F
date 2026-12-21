@@ -15,18 +15,23 @@ MODULE qs_kpoint_state
    USE cp_cfm_diag,                     ONLY: cp_cfm_geeig,&
                                               cp_cfm_geeig_canon,&
                                               cp_cfm_heevd
-   USE cp_cfm_types,                    ONLY: &
-        cp_cfm_create, cp_cfm_get_submatrix, cp_cfm_release, cp_cfm_set_all, cp_cfm_set_submatrix, &
-        cp_cfm_to_cfm, cp_cfm_to_fm, cp_cfm_type, cp_fm_to_cfm
+   USE cp_cfm_types,                    ONLY: cp_cfm_create,&
+                                              cp_cfm_get_submatrix,&
+                                              cp_cfm_release,&
+                                              cp_cfm_set_all,&
+                                              cp_cfm_set_submatrix,&
+                                              cp_cfm_to_cfm,&
+                                              cp_cfm_to_fm,&
+                                              cp_cfm_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_p_type
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
-   USE cp_fm_types,                     ONLY: cp_fm_get_info,&
-                                              cp_fm_to_fm,&
+   USE cp_fm_types,                     ONLY: cp_fm_to_fm,&
                                               cp_fm_type,&
                                               cp_fm_vectorsnorm
-   USE dft_plus_u,                      ONLY: plus_u_kp_apply
+   USE dft_plus_u,                      ONLY: plus_u_kp_apply,&
+                                              plus_u_kp_apply_mo
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE input_constants,                 ONLY: smear_fermi_dirac
    USE kinds,                           ONLY: dp
@@ -92,12 +97,12 @@ CONTAINS
       INTEGER                                            :: ikpoint_local, ispin, nactive, nmo, nocc
       LOGICAL                                            :: use_real_wfn
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: density_eigenvalues
-      TYPE(cp_cfm_type)                                  :: matrix_p, matrix_s, projected
+      TYPE(cp_cfm_type)                                  :: projected
       TYPE(cp_cfm_type), POINTER                         :: cmo_coeff
-      TYPE(cp_fm_struct_type), POINTER                   :: active_struct, square_struct
+      TYPE(cp_fm_struct_type), POINTER                   :: active_struct
       TYPE(kpoint_env_type), POINTER                     :: kp
 
-      NULLIFY (active_struct, cmo_coeff, kp, square_struct)
+      NULLIFY (active_struct, cmo_coeff, kp)
 
       CPASSERT(ASSOCIATED(kpoints))
       CPASSERT(ASSOCIATED(kpoints%kp_env))
@@ -109,16 +114,9 @@ CONTAINS
       DO ikpoint_local = 1, SIZE(kpoints%kp_env)
          kp => kpoints%kp_env(ikpoint_local)
          CPASSERT(ASSOCIATED(kp%mos))
-         CPASSERT(ASSOCIATED(kp%ot_hmat))
-         CPASSERT(ASSOCIATED(kp%ot_smat))
-         CPASSERT(SIZE(kp%ot_hmat, 1) >= 2)
-         CPASSERT(SIZE(kp%ot_hmat, 2) >= SIZE(kp%mos))
-         CPASSERT(SIZE(kp%ot_smat) >= 2)
-
-         CALL cp_fm_get_info(kp%ot_hmat(1, 1), matrix_struct=square_struct)
-         CALL cp_cfm_create(matrix_p, square_struct, name="natural-orbital density P(k)")
-         CALL cp_cfm_create(matrix_s, square_struct, name="natural-orbital overlap S(k)")
-         CALL cp_fm_to_cfm(kp%ot_smat(1), kp%ot_smat(2), matrix_s)
+         CPASSERT(ALLOCATED(kp%ot_hmat))
+         CPASSERT(ASSOCIATED(kp%ot_smat%cfm%matrix_struct))
+         CPASSERT(SIZE(kp%ot_hmat) >= SIZE(kp%mos))
 
          DO ispin = 1, SIZE(kp%mos)
             CALL get_mo_set(kp%mos(ispin), homo=nocc, cmo_coeff=cmo_coeff, nmo=nmo)
@@ -131,16 +129,15 @@ CONTAINS
 
             CALL cp_fm_struct_create(active_struct, template_fmstruct=cmo_coeff%matrix_struct, &
                                      ncol_global=nactive)
-            IF (kpoint_density_state_active(kpoints)) THEN
-               CPASSERT(kpoints%native_density_seeded)
-               ! The real-space density can omit images of the complete Bloch kernel.
-               CALL cp_cfm_to_cfm(kpoints%native_density(ikpoint_local, ispin), matrix_p)
-            ELSE
-               CALL cp_fm_to_cfm(kp%ot_hmat(1, ispin), kp%ot_hmat(2, ispin), matrix_p)
-            END IF
             CALL cp_cfm_create(projected, active_struct, name="fixed-density natural orbitals")
             ALLOCATE (density_eigenvalues(nactive))
-            CALL natural_orbitals(matrix_p, matrix_s, projected, density_eigenvalues)
+            IF (kpoint_density_state_active(kpoints)) THEN
+               CPASSERT(kpoints%native_density_seeded)
+               CALL natural_orbitals(kpoints%native_density(ikpoint_local, ispin), kp%ot_smat%cfm, &
+                                     projected, density_eigenvalues)
+            ELSE
+               CALL natural_orbitals(kp%ot_hmat(ispin)%cfm, kp%ot_smat%cfm, projected, density_eigenvalues)
+            END IF
             DEALLOCATE (density_eigenvalues)
 
             CALL cp_cfm_set_all(cmo_coeff, CMPLX(0.0_dp, 0.0_dp, KIND=dp))
@@ -149,8 +146,6 @@ CONTAINS
             CALL cp_fm_struct_release(active_struct)
          END DO
 
-         CALL cp_cfm_release(matrix_s)
-         CALL cp_cfm_release(matrix_p)
       END DO
 
    END SUBROUTINE qs_kpoint_state_prepare_fixed_density
@@ -182,15 +177,16 @@ CONTAINS
          kp => kpoints%kp_env(local)
          ik = kp%nkpoint
          sym => kpoints%kp_sym(ik)%kpoint_sym
-         CALL cp_fm_get_info(kp%ot_hmat(1, 1), matrix_struct=matrix_struct, nrow_global=n)
+         matrix_struct => kp%ot_hmat(1)%cfm%matrix_struct
+         n = matrix_struct%nrow_global
          CALL cp_cfm_create(hamiltonian, matrix_struct)
          CALL cp_cfm_create(metric, matrix_struct)
          CALL cp_cfm_create(work, matrix_struct)
          ALLOCATE (action(n, n), averaged(n, n), original(n, n), transformed(n, n))
-         DO spin = 1, SIZE(kp%ot_hmat, 2)
+         DO spin = 1, SIZE(kp%ot_hmat)
             IF (kp%mos(spin)%nmo == 0) CYCLE
-            CALL cp_fm_to_cfm(kp%ot_hmat(1, spin), kp%ot_hmat(2, spin), hamiltonian)
-            CALL cp_fm_to_cfm(kp%ot_smat(1), kp%ot_smat(2), metric)
+            CALL cp_cfm_to_cfm(kp%ot_hmat(spin)%cfm, hamiltonian)
+            CALL cp_cfm_to_cfm(kp%ot_smat%cfm, metric)
             IF (ALLOCATED(kpoints%hubbard_v)) CALL plus_u_kp_apply(kp, kpoints%hubbard_v(:, spin), cmat=hamiltonian)
             CALL cp_cfm_get_submatrix(hamiltonian, original)
             averaged = z_zero
@@ -437,16 +433,14 @@ CONTAINS
       LOGICAL                                            :: use_real_wfn
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: ritz_values
       REAL(KIND=dp), DIMENSION(:), POINTER               :: eigenvalues_re
-      TYPE(cp_cfm_type)                                  :: coeff, eigenvectors, hblock, hc, &
-                                                            matrix_h, rotated
+      TYPE(cp_cfm_type)                                  :: coeff, eigenvectors, hblock, hc, rotated
       TYPE(cp_cfm_type), POINTER                         :: cmo_coeff
-      TYPE(cp_fm_struct_type), POINTER                   :: active_struct, square_struct
+      TYPE(cp_fm_struct_type), POINTER                   :: active_struct
       TYPE(kpoint_env_type), POINTER                     :: kp
       REAL(KIND=dp), &
          DIMENSION(SIZE(kpoints%kp_env(1)%mos))          :: mu
 
-      NULLIFY (active_struct, cmo_coeff, eigenvalues_re, kp, &
-               square_struct)
+      NULLIFY (active_struct, cmo_coeff, eigenvalues_re, kp)
 
       CPASSERT(ASSOCIATED(kpoints))
       CPASSERT(ASSOCIATED(kpoints%kp_env))
@@ -463,13 +457,10 @@ CONTAINS
       DO ikpoint_local = 1, SIZE(kpoints%kp_env)
          kp => kpoints%kp_env(ikpoint_local)
          CPASSERT(ASSOCIATED(kp%mos))
-         CPASSERT(ASSOCIATED(kp%ot_hmat))
-         CPASSERT(SIZE(kp%ot_hmat, 1) >= 2)
-         CPASSERT(SIZE(kp%ot_hmat, 2) >= SIZE(kp%mos))
+         CPASSERT(ALLOCATED(kp%ot_hmat))
+         CPASSERT(SIZE(kp%ot_hmat) >= SIZE(kp%mos))
 
-         CALL cp_fm_get_info(kp%ot_hmat(1, 1), matrix_struct=square_struct, nrow_global=nao)
-         CALL cp_cfm_create(matrix_h, square_struct, name="fixed-density Ritz Hamiltonian")
-
+         nao = kp%ot_hmat(1)%cfm%matrix_struct%nrow_global
          DO ispin = 1, SIZE(kp%mos)
             CALL get_mo_set(kp%mos(ispin), homo=nocc, cmo_coeff=cmo_coeff, nmo=nmo, &
                             eigenvalues=eigenvalues_re)
@@ -480,8 +471,6 @@ CONTAINS
             CPASSERT(nocc >= 1 .AND. nocc <= nmo)
             CPASSERT(SIZE(eigenvalues_re) >= nmo)
 
-            CALL cp_fm_to_cfm(kp%ot_hmat(1, ispin), kp%ot_hmat(2, ispin), matrix_h)
-            IF (ALLOCATED(kpoints%hubbard_v)) CALL plus_u_kp_apply(kp, kpoints%hubbard_v(:, ispin), cmat=matrix_h)
             DO block = 1, nblocks
                first = 1
                n = nocc
@@ -498,7 +487,8 @@ CONTAINS
                CALL cp_cfm_create(eigenvectors, active_struct, nrow=n, ncol=n, name="fixed-density Ritz eigenvectors")
                CALL cp_cfm_to_cfm(cmo_coeff, coeff, n, source_start=first)
 
-               CALL parallel_gemm('N', 'N', nao, n, nao, z_one, matrix_h, coeff, z_zero, hc)
+               CALL parallel_gemm('N', 'N', nao, n, nao, z_one, kp%ot_hmat(ispin)%cfm, coeff, z_zero, hc)
+               IF (ALLOCATED(kpoints%hubbard_v)) CALL plus_u_kp_apply_mo(kp, kpoints%hubbard_v(:, ispin), coeff, hc)
                CALL parallel_gemm('C', 'N', n, n, nao, z_one, coeff, hc, z_zero, hblock)
                ALLOCATE (ritz_values(n))
                CALL cp_cfm_heevd(hblock, eigenvectors, ritz_values)
@@ -517,7 +507,6 @@ CONTAINS
             mu(ispin) = MAX(mu(ispin), eigenvalues_re(nocc))
          END DO
 
-         CALL cp_cfm_release(matrix_h)
       END DO
       IF (nblocks == 2) THEN
          ! Fixed occupations remain unchanged; use the global HOMO as the zero-temperature label.
