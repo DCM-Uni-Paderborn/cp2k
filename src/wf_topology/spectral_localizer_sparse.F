@@ -93,11 +93,13 @@ CONTAINS
       status = -1
       IF (invalid /= 0) RETURN
       ! Exclude the often much denser localizer-only coordinates from the metric analysis.
-      in_metric = b /= 0.0_dp .OR. identity /= 0.0_dp
-      br = PACK(rows, in_metric)
-      bc = PACK(cols, in_metric)
-      mass = PACK(b, in_metric)
-      unit = PACK(identity, in_metric)
+      ALLOCATE (in_metric(SIZE(b)))
+      in_metric(:) = b /= 0.0_dp .OR. identity /= 0.0_dp
+      ALLOCATE (br(COUNT(in_metric)), bc(COUNT(in_metric)), mass(COUNT(in_metric)), unit(COUNT(in_metric)))
+      br(:) = PACK(rows, in_metric)
+      bc(:) = PACK(cols, in_metric)
+      mass(:) = PACK(b, in_metric)
+      unit(:) = PACK(identity, in_metric)
       DEALLOCATE (in_metric)
       CALL sparse_inertia_start(statistics, order, br, bc, para_env, status, &
                                 positive_definite=.TRUE.)

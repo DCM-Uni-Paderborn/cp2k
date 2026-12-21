@@ -200,7 +200,7 @@ CONTAINS
          send_disp = 0
          status = -6
          DO pass = 1, 2
-            position = send_disp
+            position(:) = send_disp
             DO j = 1, SIZE(a)
                ! The lower right realification block duplicates the real part.
                IF (cols(j) > n .OR. (a(j) == 0.0_dp .AND. b(j) == 0.0_dp)) CYCLE

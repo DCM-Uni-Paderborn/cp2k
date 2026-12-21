@@ -93,7 +93,7 @@ if(CP2K_ENABLE_CONSISTENCY_CHECKS)
     "${CP2K_SRCS_F};${CP2K_OFFLOAD_SRCS_F};${CP2K_PROGS_F}" "*.F"
     "${CP2K_EXCLUDED_SRCS_F}")
   cp2k_compare_src_with_list(
-    "${CP2K_GRID_SRCS_GPU};${CP2K_GRID_SRCS_HIP};${CP2K_DBM_SRCS_GPU};${CP2K_FFT_SRCS_GPU};${CP2K_NNP_SRCS_GPU}"
+    "${CP2K_GRID_SRCS_GPU};${CP2K_GRID_SRCS_HIP};${CP2K_DBM_SRCS_GPU};${CP2K_FFT_SRCS_GPU};${CP2K_NNP_SRCS_GPU};${CP2K_ECP_SRCS_GPU}"
     "*.cu"
     "")
   cp2k_compare_src_with_list("${CP2K_SRCS_CPP}" "*.cpp"
@@ -215,6 +215,26 @@ if(BUILD_SHARED_LIBS)
 else()
   add_library(cp2k STATIC
               "${CP2K_SRCS};${CP2K_SRCS_C};${CP2K_SRCS_GPU};${CP2K_SRCS_CPP}")
+endif()
+
+# Current CUB and rocPRIM require C++17. Keep other kernels unchanged.
+if(CP2K_ENABLE_ECP_GPU)
+  if(CP2K_USE_HIP)
+    set_source_files_properties(${CP2K_ECP_SRCS_GPU} PROPERTIES LANGUAGE HIP)
+  endif()
+  add_library(cp2k_ecp_gpu OBJECT ${CP2K_ECP_SRCS_GPU})
+  target_compile_definitions(cp2k_ecp_gpu PRIVATE ${CP2K_GPU_DFLAGS})
+  set_property(TARGET cp2k_ecp_gpu PROPERTY POSITION_INDEPENDENT_CODE ON)
+  if(CP2K_USE_CUDA)
+    target_link_libraries(cp2k_ecp_gpu PRIVATE cp2k_cuda_libs)
+    target_compile_features(cp2k_ecp_gpu PRIVATE cuda_std_17)
+  else()
+    target_link_libraries(cp2k_ecp_gpu PRIVATE cp2k_hip_libs)
+    if(CMAKE_HIP_STANDARD LESS 17)
+      set_property(TARGET cp2k_ecp_gpu PROPERTY HIP_STANDARD 17)
+    endif()
+  endif()
+  target_sources(cp2k PRIVATE $<TARGET_OBJECTS:cp2k_ecp_gpu>)
 endif()
 
 target_compile_features(cp2k PUBLIC cuda_std_11)
@@ -388,6 +408,7 @@ target_compile_definitions(
     $<$<BOOL:${CP2K_USE_LIBINT2}>:__LIBINT>
     $<$<BOOL:${CP2K_USE_LIBGINT}>:__LIBGINT>
     $<$<BOOL:${CP2K_USE_LIBFCI}>:__LIBFCI>
+    $<$<AND:$<BOOL:${CP2K_USE_LIBFCI}>,$<BOOL:${libfci_ENSEMBLE_FOUND}>>:__LIBFCI_ENSEMBLE>
     $<$<BOOL:${CP2K_USE_LIBTORCH}>:__LIBTORCH>
     $<$<BOOL:${CP2K_USE_LIBTORCH_CUDA}>:__LIBTORCH_CUDA>
     $<$<BOOL:${CP2K_USE_COSMA}>:__COSMA>
@@ -401,7 +422,6 @@ target_compile_definitions(
     $<$<BOOL:${CP2K_USE_SIRIUS_VCSQNM}>:__SIRIUS_VCSQNM>
     $<$<BOOL:${CP2K_USE_MIMIC}>:__MIMIC>
     $<$<STREQUAL:"${CP2K_BLAS_VENDOR}","MKL">:__MKL>
-    $<$<STREQUAL:"${CP2K_BLAS_VENDOR}","Apple">:__ACCELERATE>
     $<$<BOOL:${CP2K_USE_CUSOLVER_MP}>:__CUSOLVERMP>
     $<$<AND:$<BOOL:${CP2K_USE_CUSOLVER_MP}>,$<BOOL:${CP2K_CUSOLVERMP_USE_NCCL}>>:__CUSOLVERMP_NCCL>
     $<$<AND:$<STREQUAL:"${CP2K_BLAS_VENDOR}","OpenBLAS">,$<STREQUAL:"${CP2K_BLAS_INTERFACE}","32bits">>:__OPENBLAS>
@@ -420,6 +440,7 @@ if(CP2K_USE_CUDA
            $<$<NOT:$<BOOL:${CP2K_ENABLE_GRID_GPU}>>:__NO_OFFLOAD_GRID>
            $<$<NOT:$<BOOL:${CP2K_ENABLE_DBM_GPU}>>:__NO_OFFLOAD_DBM>
            $<$<NOT:$<BOOL:${CP2K_ENABLE_FFT_GPU}>>:__NO_OFFLOAD_FFT>
+           $<$<NOT:$<BOOL:${CP2K_ENABLE_ECP_GPU}>>:__NO_OFFLOAD_ECP>
            $<$<NOT:$<BOOL:${CP2K_ENABLE_NNP_GPU}>>:__NO_OFFLOAD_NNP>
            $<$<NOT:$<BOOL:${CP2K_ENABLE_LIBXC_GPU}>>:__NO_OFFLOAD_LIBXC>)
 endif()
@@ -461,6 +482,7 @@ list(
   "xc_semilocal_unittest"
   "skala_periodic_partition_unittest"
   "upf_projector_integrals_unittest"
+  "semilocal_ecp_unittest"
   "upf_local_integrals_unittest"
   "gapw_unittest"
   "kpoint_lattice_fft_unittest"
@@ -478,6 +500,7 @@ list(
   "qs_wf_topology_wyckoff_unittest"
   "qs_wf_topology_unittest"
   "kubo_unittest"
+  "qs_localization_complex_unittest"
   "spectral_localizer_unittest"
   "spectral_localizer_extended_unittest"
   "quadratic_pseudospectrum_unittest"
@@ -524,9 +547,10 @@ add_executable(cp_cfm_diag_unittest fm/cp_cfm_diag_unittest.F)
 add_executable(atom_upf_unittest pseudopotentials/atom_upf_unittest.F)
 add_executable(xc_semilocal_unittest xc/xc_semilocal_unittest.F)
 add_executable(skala_periodic_partition_unittest
-               xc/skala_periodic_partition_unittest.F)
+               xc/skala/skala_periodic_partition_unittest.F)
 add_executable(upf_projector_integrals_unittest
                pseudopotentials/upf_projector_integrals_unittest.F)
+add_executable(semilocal_ecp_unittest pseudopotentials/semilocal_ecp_unittest.F)
 add_executable(upf_local_integrals_unittest
                pseudopotentials/upf_local_integrals_unittest.F)
 add_executable(gapw_unittest gapw_unittest.F)
@@ -563,6 +587,8 @@ add_executable(
   spectral_localizer_extended_unittest
   wf_topology/localizer_extended_test_cases.F
   wf_topology/spectral_localizer_extended_unittest.F)
+add_executable(qs_localization_complex_unittest
+               qs_localization_complex_unittest.F)
 add_executable(quadratic_pseudospectrum_unittest
                wf_topology/quadratic_pseudospectrum_unittest.F)
 add_executable(pw_unittest pw/pw_unittest.F)

@@ -100,10 +100,10 @@ CONTAINS
                adjacency(row, col) = 1
             END DO
             CALL para_env%sum(adjacency)
-            index = [(i, i=1, nb)]
+            index(:) = [(i, i=1, nb)]
             DO mode = 1, 2
-               graph = MERGE(1, 0, adjacency /= 0 .OR. TRANSPOSE(adjacency) /= 0)
-               degree = SUM(graph, DIM=1)
+               graph(:, :) = MERGE(1, 0, adjacency /= 0 .OR. TRANSPOSE(adjacency) /= 0)
+               degree(:) = SUM(graph, DIM=1)
                live = .TRUE.
                cost = 0.0_dp
                DO k = 1, nb
@@ -144,7 +144,8 @@ CONTAINS
                   DO j = 1, width
                      plan%permutation((p - 1)*bs + j) = (k - 1)*bs + j
                   END DO
-                  plan%front(k)%rows = PACK(INDEX(k:), graph(SEQUENCE(k:), p) /= 0 .OR. INDEX(k:) == k)
+                  ALLOCATE (plan%front(k)%rows(COUNT(graph(SEQUENCE(k:), p) /= 0 .OR. INDEX(k:) == k)))
+                  plan%front(k)%rows(:) = PACK(INDEX(k:), graph(SEQUENCE(k:), p) /= 0 .OR. INDEX(k:) == k)
                END DO
             END DO
             DEALLOCATE (adjacency, graph, degree, SEQUENCE, live, index)
@@ -587,7 +588,7 @@ CONTAINS
          CALL dbcsr_finalize(matrix)
       END IF
       predicted = symbolic
-      slots = [((j - 1)*bs + 1, j=1, nb)]
+      slots(:) = [((j - 1)*bs + 1, j=1, nb)]
       diagonal = 0.0_dp
       k = 1
       DO WHILE (k <= nb)
@@ -602,7 +603,7 @@ CONTAINS
             ! Keep the accepted factors but discover subsequent fill numerically.
             IF (predicted .AND. last > k) THEN
                predicted = .FALSE.
-               slots = [((j - 1)*bs + 1, j=1, nb)]
+               slots(:) = [((j - 1)*bs + 1, j=1, nb)]
             END IF
             IF (predicted) THEN
                owner = MOD(k - 1, np)
@@ -741,9 +742,9 @@ CONTAINS
                      panel%width = width
                      panel%pivot(1) = first
                      ALLOCATE (panel%ipiv(width), panel%diagonal(width, width), panel%rows(m), panel%values(width, m))
-                     panel%ipiv = ipiv(:width)
-                     panel%diagonal = diagonal(:width, :width)
-                     panel%values = multipliers(:width, :m)
+                     panel%ipiv(:) = ipiv(:width)
+                     panel%diagonal(:, :) = diagonal(:width, :width)
+                     panel%values(:, :) = multipliers(:width, :m)
                   END ASSOCIATE
                END IF
             END IF

@@ -8,7 +8,7 @@
 ! **************************************************************************************************
 !> \brief Z-vector equation with k-points (GPW or GAPW, LDA and GGA functionals): forces and stress
 !>        of an energy that is not variational in the SCF orbitals. Designed for general use
-!>        (currently used by DFT%SOC with METHOD PERTURBATIVE and by RI_RS_RPA).
+!>        (currently used by DFT%SOC without SELF_CONSISTENT and by RI_RS_RPA).
 !>
 !>        A converged SCF gives the orbitals ψ_p(k,r) = Σ_μ C_μp(k) φ_μ(k,r) and orbital energies
 !>        ε_p(k). An energy ΔE (e.g. the spin-orbit coupling energy) is computed from C_μp(k) and
@@ -85,6 +85,8 @@ MODULE kpoint_z_vector_solver
                                               copy_fm_to_dbcsr,&
                                               dbcsr_allocate_matrix_set,&
                                               dbcsr_deallocate_matrix_set
+   USE cp_fm_basic_linalg,              ONLY: cp_fm_scale_and_add,&
+                                              cp_fm_transpose
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
@@ -103,6 +105,7 @@ MODULE kpoint_z_vector_solver
                                               hartree_local_release,&
                                               hartree_local_type
    USE input_constants,                 ONLY: do_method_gapw,&
+                                              do_method_gapw_xc,&
                                               plus_u_mulliken,&
                                               smear_fermi_dirac
    USE input_section_types,             ONLY: section_vals_get_subs_vals,&
@@ -181,7 +184,8 @@ MODULE kpoint_z_vector_solver
              bloch_matrices_from_orbital_basis, density_matrix_rs_from_bloch_matrices, &
              ao_matrix_rs_in_orbital_basis, orbital_basis_matrices_create, &
              orbital_basis_matrices_release, ao_matrix_on_all_ranks_create, &
-             keep_electron_number_fixed, scf_electronic_temperature
+             keep_electron_number_fixed, scf_electronic_temperature, &
+             build_one_centre_projections_with_derivatives, create_local_rho_set_of_density_matrix
 
    INTEGER, PARAMETER :: max_z_iterations = 100
    REAL(KIND=dp), PARAMETER :: eps_z_residual = 1.0E-10_dp
@@ -317,10 +321,9 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_from_relaxed_density_matrix_kp'
 
-      INTEGER                                            :: handle, i_img, ispin, nimages, nkind, &
-                                                            nspins
+      INTEGER                                            :: handle, i_img, ispin, nimages, nspins
       LOGICAL                                            :: plus_u_with_projectors, use_virial
-      REAL(KIND=dp)                                      :: exc
+      REAL(KIND=dp)                                      :: edisp, exc
       REAL(KIND=dp), ALLOCATABLE                         :: occupations_p(:, :), &
                                                             potential_response(:, :), &
                                                             virial_kernel(:, :)
@@ -332,14 +335,11 @@ CONTAINS
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(local_rho_type), POINTER                      :: local_rho_set_p, local_rho_set_scf
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         POINTER                                         :: sab_orb, sap_oce
-      TYPE(oce_matrix_type), POINTER                     :: oce
-      TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
+         POINTER                                         :: sab_orb
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(pw_pool_type), POINTER                        :: pool
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: v_xc, v_xc_tau
       TYPE(pw_r3d_rs_type), POINTER                      :: v_hartree, vee
-      TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho
       TYPE(section_vals_type), POINTER                   :: input, xc_section
@@ -421,14 +421,8 @@ CONTAINS
       !    nuclear charges) and of n_P(r); the one-centre expansion coefficients get their
       !    derivatives, which a caller inside qs_energies (DFT%SOC) does not have yet
       SELECT CASE (dft_control%qs_control%method_id)
-      CASE (do_method_gapw)
-         CALL get_qs_env(qs_env, oce=oce, sap_oce=sap_oce, qs_kind_set=qs_kind_set, &
-                         particle_set=particle_set, nkind=nkind)
-         CALL create_oce_set(oce)
-         CALL allocate_oce_set(oce, nkind)
-         CALL build_oce_matrices(oce%intac, .TRUE., 1, qs_kind_set, particle_set, sap_oce, &
-                                 dft_control%qs_control%gapw_control%eps_fit)
-         CALL set_qs_env(qs_env, oce=oce)
+      CASE (do_method_gapw, do_method_gapw_xc)
+         CALL build_one_centre_projections_with_derivatives(qs_env)
          CALL create_local_rho_set_of_density_matrix(qs_env, rho_ao_kp, .TRUE., local_rho_set_scf)
          CALL create_local_rho_set_of_density_matrix(qs_env, matrix_p, .FALSE., local_rho_set_p)
       END SELECT
@@ -438,10 +432,22 @@ CONTAINS
       !
       !      Σ_R Σ_μν P_μν(R) ∫ ∂[φ_μ^0(r) φ_ν^R(r)]/∂R_A (v_H[n](r) + v_xc[n](r)) dr
       !
+      !    v_xc includes the potential of a non-local van der Waals functional
+      !
       xc_section => section_vals_get_subs_vals(input, "DFT%XC")
+      IF (dft_control%qs_control%gapw_xc) CALL get_qs_env(qs_env, rho_xc=rho)
       CALL qs_vxc_create(ks_env=ks_env, rho_struct=rho, xc_section=xc_section, vxc_rho=v_xc, &
-                         vxc_tau=v_xc_tau, exc=exc)
+                         vxc_tau=v_xc_tau, exc=exc, edisp=edisp, dispersion_env=qs_env%dispersion_env)
       CPASSERT(.NOT. ASSOCIATED(v_xc_tau))
+      CALL pw_env_get(pw_env, auxbas_pw_pool=pool)
+      IF (.NOT. ASSOCIATED(v_xc)) THEN
+         ! no xc functional (Hartree-Fock): v_xc = 0
+         ALLOCATE (v_xc(nspins))
+         DO ispin = 1, nspins
+            CALL pool%create_pw(v_xc(ispin))
+            CALL pw_zero(v_xc(ispin))
+         END DO
+      END IF
       IF (use_virial) THEN
          ! qs_vxc_create adds the plane-wave xc stress of E_xc[n] to pv_xc: not part of ΔE
          virial%pv_xc = 0.0_dp
@@ -449,23 +455,28 @@ CONTAINS
                                                               local_rho_set_p)
       END IF
       CALL get_ks_env(ks_env, v_hartree_rspace=v_hartree)
-      CALL pw_env_get(pw_env, auxbas_pw_pool=pool)
       scratch_spin => scratch(1, :)
       DO ispin = 1, nspins
          CALL pw_scale(v_xc(ispin), v_xc(ispin)%pw_grid%dvol)
-         CALL pw_axpy(v_hartree, v_xc(ispin))
+         matrix_p_spin => matrix_p(ispin, :)
+         IF (dft_control%qs_control%gapw_xc) THEN
+            CALL integrate_v_rspace(v_rspace=v_hartree, hmat_kp=scratch_spin, &
+                                    pmat_kp=matrix_p_spin, qs_env=qs_env, &
+                                    calculate_forces=.TRUE., gapw=.FALSE.)
+         ELSE
+            CALL pw_axpy(v_hartree, v_xc(ispin))
+         END IF
          IF (dft_control%apply_external_potential) THEN
             CALL qmmm_modify_hartree_pot(v_hartree=v_xc(ispin), v_qmmm=vee, scale=-1.0_dp)
          END IF
-         matrix_p_spin => matrix_p(ispin, :)
          CALL integrate_v_rspace(v_rspace=v_xc(ispin), hmat_kp=scratch_spin, &
                                  pmat_kp=matrix_p_spin, qs_env=qs_env, &
-                                 calculate_forces=.TRUE., gapw=dft_control%qs_control%gapw)
+                                 calculate_forces=.TRUE., gapw=ASSOCIATED(local_rho_set_scf))
          CALL pool%give_back_pw(v_xc(ispin))
       END DO
       DEALLOCATE (v_xc)
       SELECT CASE (dft_control%qs_control%method_id)
-      CASE (do_method_gapw)
+      CASE (do_method_gapw, do_method_gapw_xc)
          CALL add_one_centre_forces_of_relaxed_density_matrix(qs_env, matrix_p, v_hartree, &
                                                               local_rho_set_scf, local_rho_set_p)
       END SELECT
@@ -621,6 +632,7 @@ CONTAINS
       INTEGER                                            :: handle, ikp_local, ispin, n_ao
       REAL(KIND=dp), ALLOCATABLE                         :: potential_response(:, :)
       TYPE(cp_cfm_type)                                  :: hubbard_times_coeff
+      TYPE(cp_fm_type)                                   :: transposed
       TYPE(cp_fm_type), ALLOCATABLE                      :: density_matrix_k(:, :, :)
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: density_matrix_rs, potential_rs
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -633,6 +645,21 @@ CONTAINS
 
       ! 1. D_μν(k) = s Σ_pq C_μp(k) Y_pq(k) C*_νq(k),  D_μν(R) = Σ_k w_k Re[ e^{-ik·R} D_μν(k) ]
       CALL bloch_matrices_from_orbital_basis(kpoints, matrix_mo, density_matrix_k)
+      !    D(k) ← [D(k) + D(k)ᴴ]/2: D(R) holds only a Hermitian D(k), and the rounding errors in
+      !    D(k) - D(k)ᴴ would otherwise grow from one Z-vector iteration to the next; all D(k) of
+      !    the k-point group have the matrix structure of the ao_ao_fm_pool of the group
+      CALL cp_fm_create(transposed, density_matrix_k(1, 1, 1)%matrix_struct)
+      DO ispin = 1, dft_control%nspins
+         DO ikp_local = 1, SIZE(matrix_mo, 1)
+            CALL cp_fm_transpose(density_matrix_k(ikp_local, 1, ispin), transposed)
+            CALL cp_fm_scale_and_add(0.5_dp, density_matrix_k(ikp_local, 1, ispin), 0.5_dp, &
+                                     transposed)
+            CALL cp_fm_transpose(density_matrix_k(ikp_local, 2, ispin), transposed)
+            CALL cp_fm_scale_and_add(0.5_dp, density_matrix_k(ikp_local, 2, ispin), -0.5_dp, &
+                                     transposed)
+         END DO
+      END DO
+      CALL cp_fm_release(transposed)
       CALL density_matrix_rs_from_bloch_matrices(qs_env, kpoints, density_matrix_k, &
                                                  density_matrix_rs)
 
@@ -717,8 +744,8 @@ CONTAINS
                                matrix_mo(ikp_local, ispin), z_zero, work)
             CALL parallel_gemm('N', 'C', n_ao, n_ao, n_ao, spin_degeneracy, work, &
                                kp%mos(ispin)%cmo_coeff, z_zero, matrix_k_complex)
-            CALL cp_fm_create(matrix_k(ikp_local, 1, ispin), kp%pmat(1, ispin)%matrix_struct)
-            CALL cp_fm_create(matrix_k(ikp_local, 2, ispin), kp%pmat(1, ispin)%matrix_struct)
+            CALL cp_fm_create(matrix_k(ikp_local, 1, ispin), kp%density_struct)
+            CALL cp_fm_create(matrix_k(ikp_local, 2, ispin), kp%density_struct)
             CALL cp_cfm_to_fm(matrix_k_complex, matrix_k(ikp_local, 1, ispin), &
                               matrix_k(ikp_local, 2, ispin))
             CALL cp_cfm_release(work)
@@ -1238,7 +1265,7 @@ CONTAINS
       DO ispin = 1, dft_control%nspins
          DO ikp_local = 1, kp_range(2) - kp_range(1) + 1
             kp => kpoints%kp_env(ikp_local)
-            CALL cp_cfm_create(matrices(ikp_local, ispin), kp%pmat(1, ispin)%matrix_struct, &
+            CALL cp_cfm_create(matrices(ikp_local, ispin), kp%density_struct, &
                                set_zero=.TRUE.)
          END DO
       END DO
@@ -1342,10 +1369,14 @@ CONTAINS
          CALL calculate_rho_elec(matrix_p_kp=matrix_p_spin, rho=rho_p_r, &
                                  rho_gspace=rho_p_spin_g, ks_env=ks_env, &
                                  soft_valid=dft_control%qs_control%gapw)
-         e_xc = e_xc + pw_integral_ab(rho_p_r, v_xc(ispin))
          CALL pw_axpy(rho_p_spin_g, rho_p_g)
+         IF (dft_control%qs_control%gapw_xc) THEN
+            CALL calculate_rho_elec(matrix_p_kp=matrix_p_spin, rho=rho_p_r, &
+                                    rho_gspace=rho_p_spin_g, ks_env=ks_env, soft_valid=.TRUE.)
+         END IF
+         e_xc = e_xc + pw_integral_ab(rho_p_r, v_xc(ispin))
       END DO
-      IF (ASSOCIATED(local_rho_set_p)) CALL pw_axpy(local_rho_set_p%rho0_mpole%rho0_s_gs, rho_p_g)
+      IF (dft_control%qs_control%gapw) CALL pw_axpy(local_rho_set_p%rho0_mpole%rho0_s_gs, rho_p_g)
 
       ! ehartree = 1/2 ∫ n_P v_H[n + n_core],
       ! h_stress = δ_αβ ehartree - 1/(4π) ∫ ∂_α v_H[n + n_core] ∂_β v_H[n_P]
@@ -1408,16 +1439,18 @@ CONTAINS
       exc1 = 0.0_dp
       CALL calculate_vxc_atom(qs_env, .FALSE., exc1, &
                               rho_atom_set_external=local_rho_set_scf%rho_atom_set)
-      CALL hartree_local_create(hartree_local)
-      CALL init_coulomb_local(hartree_local, natom)
-      CALL Vh_1c_gg_integrals(qs_env, energy_hartree_1c, hartree_local%ecoul_1c, &
-                              local_rho_set_p, para_env, tddft=.TRUE., &
-                              local_rho_set_2nd=local_rho_set_scf, core_2nd=.FALSE.)
-      CALL hartree_local_release(hartree_local)
+      IF (dft_control%qs_control%gapw) THEN
+         CALL hartree_local_create(hartree_local)
+         CALL init_coulomb_local(hartree_local, natom)
+         CALL Vh_1c_gg_integrals(qs_env, energy_hartree_1c, hartree_local%ecoul_1c, &
+                                 local_rho_set_p, para_env, tddft=.TRUE., &
+                                 local_rho_set_2nd=local_rho_set_scf, core_2nd=.FALSE.)
+         CALL hartree_local_release(hartree_local)
 
-      ! displaced compensation charges of n_P in v_H[n]
-      CALL integrate_vhg0_rspace(qs_env, v_hartree, para_env, calculate_forces=.TRUE., &
-                                 local_rho_set=local_rho_set_p, local_rho_set_2nd=local_rho_set_scf)
+         ! displaced compensation charges of n_P in v_H[n]
+         CALL integrate_vhg0_rspace(qs_env, v_hartree, para_env, calculate_forces=.TRUE., &
+                                    local_rho_set=local_rho_set_p, local_rho_set_2nd=local_rho_set_scf)
+      END IF
 
       ! displaced one-centre projections of n_P; update_ks_atom also adds the one-centre matrix
       ! elements to one_centre_matrix(spin, cell R), which are not used
@@ -1438,6 +1471,33 @@ CONTAINS
       CALL local_rho_set_release(local_rho_set_scf)
 
    END SUBROUTINE add_one_centre_forces_of_relaxed_density_matrix
+
+! **************************************************************************************************
+!> \brief Rebuilds the GAPW projections ⟨p_A|ϕ_μ⟩ of the atomic orbitals ϕ_μ on the one-centre
+!>        projectors p_A of the atoms A, with their derivatives with respect to the atomic
+!>        positions, which a caller inside qs_energies (DFT%SOC, RI_RS_RPA) does not have yet.
+!> \param qs_env Quickstep environment; its one-centre projections are replaced
+! **************************************************************************************************
+   SUBROUTINE build_one_centre_projections_with_derivatives(qs_env)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+
+      INTEGER                                            :: nkind
+      TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: sap_oce
+      TYPE(oce_matrix_type), POINTER                     :: oce
+      TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
+      TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
+
+      CALL get_qs_env(qs_env, oce=oce, sap_oce=sap_oce, qs_kind_set=qs_kind_set, &
+                      particle_set=particle_set, nkind=nkind, dft_control=dft_control)
+      CALL create_oce_set(oce)
+      CALL allocate_oce_set(oce, nkind)
+      CALL build_oce_matrices(oce%intac, .TRUE., 1, qs_kind_set, particle_set, sap_oce, &
+                              dft_control%qs_control%gapw_control%eps_fit)
+      CALL set_qs_env(qs_env, oce=oce)
+
+   END SUBROUTINE build_one_centre_projections_with_derivatives
 
 ! **************************************************************************************************
 !> \brief Creates local_rho_set with the GAPW one-centre densities n_A¹, ñ_A¹ and the compensation
@@ -1471,15 +1531,18 @@ CONTAINS
       CALL local_rho_set_create(local_rho_set)
       CALL allocate_rho_atom_internals(local_rho_set%rho_atom_set, atomic_kind_set, qs_kind_set, &
                                        dft_control, para_env)
-      IF (include_nuclear_charges) THEN
-         CALL init_rho0(local_rho_set, qs_env, dft_control%qs_control%gapw_control)
-      ELSE
-         CALL init_rho0(local_rho_set, qs_env, dft_control%qs_control%gapw_control, zcore=0.0_dp)
+      IF (dft_control%qs_control%gapw) THEN
+         IF (include_nuclear_charges) THEN
+            CALL init_rho0(local_rho_set, qs_env, dft_control%qs_control%gapw_control)
+         ELSE
+            CALL init_rho0(local_rho_set, qs_env, dft_control%qs_control%gapw_control, zcore=0.0_dp)
+         END IF
+         CALL rho0_s_grid_create(pw_env, local_rho_set%rho0_mpole)
       END IF
-      CALL rho0_s_grid_create(pw_env, local_rho_set%rho0_mpole)
+
       CALL calculate_rho_atom_coeff(qs_env, density_matrix, local_rho_set%rho_atom_set, &
                                     qs_kind_set, oce, sab_orb, para_env)
-      CALL prepare_gapw_den(qs_env, local_rho_set, do_rho0=.TRUE.)
+      CALL prepare_gapw_den(qs_env, local_rho_set, do_rho0=dft_control%qs_control%gapw)
 
    END SUBROUTINE create_local_rho_set_of_density_matrix
 

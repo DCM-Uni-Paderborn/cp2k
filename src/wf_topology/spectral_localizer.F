@@ -603,7 +603,7 @@ CONTAINS
          ALLOCATE (rotation(n, n), tmp(n, n), kernel(n, n))
       END IF
       ALLOCATE (columns(2*n, 2*n), overlap(n, n), tau(n), work(64*n), rwork(5*n), values(n))
-      overlap = s
+      overlap(:, :) = s
       ! Vendor BLAS and LAPACK can raise floating-point flags for internal intermediates.
 #if defined(__HAS_IEEE_EXCEPTIONS)
       CALL ieee_get_status(saved)
@@ -627,7 +627,7 @@ CONTAINS
          CALL zpotrf('U', n, overlap, n, info)
          IF (info /= 0) RETURN
          ! S = U^H U. Whiten both physical blocks before measuring Euclidean angles.
-         columns = localizer
+         columns(:, :) = localizer
          DO i = 1, n + 1, n
             CALL ztrsm('L', 'U', 'C', 'N', n, 2*n, one, overlap, n, columns(i, 1), 2*n)
             CALL ztrsm('R', 'U', 'N', 'N', 2*n, n, one, overlap, n, columns(1, i), 2*n)
@@ -658,8 +658,8 @@ CONTAINS
                CALL zlacpy('U', n, n, columns(1, i), 2*n, kernel, n)
                CALL zgesvd('A', 'A', n, n, kernel, n, values, rotation, n, tmp, n, work, SIZE(work), rwork, info)
                IF (info /= 0) RETURN
-               kernel = MATMUL(rotation, tmp)
-               rotation = kernel
+               kernel(:, :) = MATMUL(rotation, tmp)
+               rotation(:, :) = kernel
             END IF
             CALL zungqr(2*n, n, n, columns(1, i), 2*n, tau, work, SIZE(work), info)
             IF (info /= 0) RETURN
@@ -682,7 +682,7 @@ CONTAINS
                CALL restore_kernel(SIZE(fields, 3))
                status = -4
             ELSE
-               overlap = tmp
+               overlap(:, :) = tmp
             END IF
          ELSE
             CALL zgemm('C', 'N', n, n, 2*n, one, columns, 2*n, columns(1, n + 1), 2*n, zero, overlap, n)
@@ -702,7 +702,7 @@ CONTAINS
       SUBROUTINE metric_kernel()
          INTEGER                                            :: occupied
 
-         tmp = columns(:n, :n)
+         tmp(:, :) = columns(:n, :n)
          CALL zheev('V', 'U', n, tmp, n, values, work, SIZE(work), rwork, info)
          IF (info /= 0) RETURN
          IF (.NOT. ALL(ieee_is_finite(values)) .OR. &
@@ -724,11 +724,11 @@ CONTAINS
          IF (components) THEN
             ! T = [P,X-iY]/2. Its square is (G22-G11)/2 + i G12, with Hermitian Gij.
             CALL zgemm('N', 'N', n, n, n, one, tmp, n, tmp, n, zero, rotation, n)
-            kernel = 0.5_dp*(rotation + CONJG(TRANSPOSE(rotation)))
+            kernel(:, :) = 0.5_dp*(rotation + CONJG(TRANSPOSE(rotation)))
             CALL restore_kernel(3)
             fields(:, :, 3) = 0.5_dp*fields(:, :, 2) - fields(:, :, 3)
             fields(:, :, 4) = fields(:, :, 2) - fields(:, :, 3)
-            kernel = (0.0_dp, -0.5_dp)*(rotation - CONJG(TRANSPOSE(rotation)))
+            kernel(:, :) = (0.0_dp, -0.5_dp)*(rotation - CONJG(TRANSPOSE(rotation)))
             CALL restore_kernel(5)
          END IF
       END SUBROUTINE metric_kernel

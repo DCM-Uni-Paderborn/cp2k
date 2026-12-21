@@ -224,10 +224,11 @@ multiplications.
 Users do not need to construct the RI basis or the grid points themselves. CP2K builds both
 automatically for the material:
 
-- **Automatic RI basis** ([AUTO_RI](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.AUTO_RI)):
-  CP2K starts from a large RI basis and compresses it for every atom to the
-  [RI_AO_RATIO](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.AUTO_RI.RI_AO_RATIO)-fold number
-  of the atom's basis functions. We recommend `RI_AO_RATIO 3` (this is also the default).
+- **Automatic RI basis**
+  ([RI_RS/AUTO_RI](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS.AUTO_RI)): CP2K starts
+  from a large RI basis and compresses it for every atom to the
+  [RI_AO_RATIO](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS.AUTO_RI.RI_AO_RATIO)-fold
+  number of the atom's basis functions. We recommend `RI_AO_RATIO 3` (this is also the default).
 - **Automatic RI-RS grid**
   ([RI_RS/GRID_OPTIMIZATION](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS.GRID_OPTIMIZATION)):
   CP2K optimizes the positions of the grid points around every atom such that the RI-RS formula
@@ -333,10 +334,10 @@ input for ev*GW*<sub>0</sub>@PBE with spin-orbit coupling reads:
 &PROPERTIES
   &BANDSTRUCTURE
     &GW
-      &AUTO_RI
-        RI_AO_RATIO 3
-      &END AUTO_RI
       &RI_RS
+        &AUTO_RI
+          RI_AO_RATIO 3
+        &END AUTO_RI
         &GRID_OPTIMIZATION
           RS_AO_RATIO 7
         &END GRID_OPTIMIZATION
@@ -358,8 +359,8 @@ input for ev*GW*<sub>0</sub>@PBE with spin-orbit coupling reads:
 
 All other parameters have well-tested default values. The sections and keywords from above are:
 
-- [&AUTO_RI](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.AUTO_RI): Automatic RI basis, see
-  Sec. 4.1. No `RI_AUX` basis set needs to be specified in `&KIND`.
+- [RI_RS/AUTO_RI](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS.AUTO_RI): Automatic RI
+  basis, see Sec. 4.1. No `RI_AUX` basis set needs to be specified in `&KIND`.
 - [&RI_RS](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS) with
   [&GRID_OPTIMIZATION](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS.GRID_OPTIMIZATION):
   Activates RI-RS with the automatic grid, see Sec. 4.1.

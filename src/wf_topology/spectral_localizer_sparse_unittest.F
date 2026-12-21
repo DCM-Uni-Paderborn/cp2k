@@ -349,7 +349,7 @@ CONTAINS
          END DO
          CALL localizer_factorize(n, rows, cols, values, para_env, factors, negative, status, .TRUE.)
          IF (status /= 0 .OR. negative /= 1) ERROR STOP 'Block inertia mismatch'
-         rhs = MATMUL(matrix, exact)
+         rhs(:, :) = MATMUL(matrix, exact)
          CALL localizer_factor_solve(factors, rhs, para_env, status)
          IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Block solve mismatch'
          CALL localizer_factor_release(factors)
@@ -362,7 +362,7 @@ CONTAINS
       CALL sparse_metric_start(state, n, rows, cols, values, MERGE(1.0_dp, 0.0_dp, rows == cols), &
                                1.e-10_dp, para_env, ratio, status)
       IF (status /= 0 .OR. ABS(ratio - 0.125_dp) > 1.e-12_dp) ERROR STOP 'Block metric bound mismatch'
-      rhs = MATMUL(matrix, exact)
+      rhs(:, :) = MATMUL(matrix, exact)
       CALL sparse_metric_solve(state, rhs, para_env, status)
       IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Block metric solve mismatch'
       CALL sparse_inertia_finish(state)
@@ -399,7 +399,7 @@ CONTAINS
          END DO
          CALL sparse_inertia_count(state, values(:k), para_env, negative, status)
          IF (status /= 0 .OR. negative /= trial) ERROR STOP 'Sparse pattern inertia mismatch'
-         rhs = MATMUL(matrix, exact)
+         rhs(:, :) = MATMUL(matrix, exact)
          CALL sparse_metric_solve(state, rhs, para_env, status)
          IF (status /= 0 .OR. MAXVAL(ABS(rhs - exact)) > 1.e-12_dp) ERROR STOP 'Permuted solve mismatch'
       END DO

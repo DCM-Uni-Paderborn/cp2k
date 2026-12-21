@@ -917,8 +917,8 @@ CONTAINS
       END IF
       DO f = 1, nf
          IF (para_env%is_source()) THEN
-            ao = fields(:nao, :nao, f)
-            IF (soc) ao = ao + fields(nao + 1:, nao + 1:, f)
+            ao(:, :) = fields(:nao, :nao, f)
+            IF (soc) ao(:, :) = ao + fields(nao + 1:, nao + 1:, f)
          END IF
          CALL para_env%bcast(ao, para_env%source)
          label = order(f)
@@ -1104,7 +1104,7 @@ CONTAINS
                DO ry = lo(2), hi(2)
                   DO rx = lo(1), hi(1)
                      r = [rx, ry, rz]
-                     disp = points - SPREAD(centers(:, a) + MATMUL(cell%hmat, REAL(r, dp)), 2, np)
+                     disp(:, :) = points - SPREAD(centers(:, a) + MATMUL(cell%hmat, REAL(r, dp)), 2, np)
                      IF (MINVAL(SUM(disp**2, DIM=1)) > radius**2) CYCLE
                      CALL gaussian_basis_fields_evaluate(gto, disp, vals, cutoff_squared=radius**2)
                      rep = MODULO(r, replicas)
@@ -1115,12 +1115,13 @@ CONTAINS
             END DO
             DEALLOCATE (vals)
          END DO
-         active = PACK([(j, j=1, SIZE(ao, 1))], ANY(phi /= 0.0_dp, DIM=1))
-         nc = SIZE(active)
+         nc = COUNT(ANY(phi /= 0.0_dp, DIM=1))
+         ALLOCATE (active(nc))
+         active(:) = PACK([(j, j=1, SIZE(ao, 1))], ANY(phi /= 0.0_dp, DIM=1))
          density = 0.0_dp
          IF (nc == 0) RETURN
          ALLOCATE (sub(nc, nc), product_ao(np, nc))
-         sub = ao(active, active)
+         sub(:, :) = ao(active, active)
          DO j = 1, nc
             IF (j /= active(j)) phi(:, j) = phi(:, active(j))
          END DO

@@ -632,6 +632,11 @@ class   = 'GenericMatcher'
 pattern = 'STRESS| 1/3 Trace'
 column  = 4
 
+[Stress_component_sum]
+class   = 'GenericMatcher'
+pattern = 'STRESS| Sum of components'
+column  = 5
+
 [M032]
 class   = 'GenericMatcher'
 pattern = 'MD| Potential energy'
@@ -939,6 +944,21 @@ pattern = 'SOC\|\s+\d+\s+occupied\s+([-+0-9.]+)'
 column  = 1
 regex   = true
 
+# Energies [eV] of bands 10 and 14 at the first k-point (DFT%PRINT%MO)
+[MO_energy_eV_band_10_first_kpoint]
+class   = 'GenericMatcher'
+pattern = '^\s*MO\|\s+10\s+\S+\s+([-+0-9.]+)'
+column  = 1
+regex   = true
+first   = true
+
+[MO_energy_eV_band_14_first_kpoint]
+class   = 'GenericMatcher'
+pattern = '^\s*MO\|\s+14\s+\S+\s+([-+0-9.]+)'
+column  = 1
+regex   = true
+first   = true
+
 # DFT%PRINT%MO_CUBES with DFT%SOC: integrals of the spin magnetisation densities m_x, m_y of the last cube written
 [SOC_spinor_cube_m_x_integral]
 class   = 'GenericMatcher'
@@ -1127,6 +1147,12 @@ class   = 'GenericMatcher'
 pattern = 'GW+SOC bandgap (eV)'
 column  = 4
 
+# sum_i i*s_i of the spreads of the complex localized orbitals, changes with their order
+[Spread_checksum_Berry]
+class   = 'GenericMatcher'
+pattern = 'Ordered spread checksum (Berry) :'
+column  = 6
+
 [Spread_Berry]
 class   = 'GenericMatcher'
 pattern = 'Total Spread (Berry) :'
@@ -1179,6 +1205,12 @@ column  = 6
 [E_G0W0_SOC_gap]
 class   = 'GenericMatcher'
 pattern = 'G0W0+SOC direct band gap'
+column  = 6
+
+# evGW0 + perturbative SOC bandgap of solid
+[E_evGW0_SOC_gap]
+class   = 'GenericMatcher'
+pattern = 'evGW0+SOC direct band gap'
 column  = 6
 
 # Lowest BSE excitation energy in Tamm-Dancoff approximation (TDA)
@@ -1512,6 +1544,11 @@ column  = 9
 class   = 'GenericMatcher'
 pattern = 'Number of automatic RI functions'
 column  = 11
+
+[Auto_RI_Pool_Size]
+class   = 'GenericMatcher'
+pattern = 'AUTO_RI| Functions in the reference RI pool:'
+column  = 8
 
 [RIRS_Grid]
 class   = 'GenericMatcher'
@@ -1868,6 +1905,13 @@ column  = 7
 class   = 'GenericMatcher'
 pattern = 'KUBO_TRANSPORT| Property symmetry representatives:'
 column  = 5
+
+# Band structure (&BAND_STRUCTURE without FILE_NAME): energy of band 5 at the last k point
+[BS_band_5_energy]
+class   = 'GenericMatcher'
+pattern = '^\s+5\s+([-+]?\d+\.\d+)\s+\d+\.\d+$'
+column  = 2
+regex   = true
 
 # Band structure unfolding (&UNFOLDING): energy of the first band in the .bs
 # file (the row carries extra occupation/weight columns, hence no end anchor)

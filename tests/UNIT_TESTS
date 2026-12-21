@@ -35,6 +35,7 @@ upf_inverse_unittest
 xc_semilocal_unittest
 skala_periodic_partition_unittest
 upf_projector_integrals_unittest
+semilocal_ecp_unittest
 upf_local_integrals_unittest
 gapw_unittest
 qs_fod_unittest
@@ -43,6 +44,7 @@ gx_ac_unittest                                           greenx
 fft_unittest
 fft_api_unittest
 
+qs_localization_complex_unittest
 spectral_localizer_unittest
 spectral_localizer_extended_unittest
 quadratic_pseudospectrum_unittest
