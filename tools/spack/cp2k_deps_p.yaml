@@ -142,6 +142,10 @@ spack:
         - "~cuda ~gdrcopy"
 #       - "fabrics=ucx"
 
+    libfci:
+      require:
+        - "+ensemble"
+
     libint:
       require:
         - "+fortran"
@@ -187,6 +191,10 @@ spack:
         - "~valgrind"
         - "~xnnpack"
 
+    python:
+      require:
+        - "+ssl"
+
     sirius:
       require:
         - "~apps"
@@ -226,14 +234,14 @@ spack:
 
   repos:
     builtin:
-      commit: 46c83e0d172ca64717d7317f338fa27603cd433c # 2026-12-11
+      commit: c46b8dc0163a4e6ca104734a3100221adf8822fe # 2026-12-20
 
   specs:
     # Build tools
     - "cmake@3.27:"
     - "gcc@10:"
     - "gmake@4.2:"
-    - "mpich@5.0.2"
+    - "mpich@5.0.3"
     - "ninja@1.13"
 #   - "openmpi@5.0.11"
     - "python@3.11:"
@@ -243,27 +251,27 @@ spack:
 #   - "cusolvermp@0.7.2.888"
     - "dbcsr@git.8e8c7d469419a587bd4e597c4118557632991d8e=develop"
     - "deepmdkit@3.2.0"
-#   - "dftd4@4.2.0"
+#   - "dftd4@4.3.1"
     - "dla-future@0.10.0"
     - "dla-future-fortran@0.5.0"
     - "elpa@2026.02.002"
     - "fftw@3.3.11"
     - "gauxc@dev20260923"
     - "greenx@2.2"
-    - "hdf5@2.2.0"
+    - "hdf5@2.3.0"
     - "libfabric@2.7.0"
-    - "libfci@0.1.1"
+    - "libfci@0.2.0"
     - "libgint@release_v1"
     - "libint@2.14.1-cp2k-lmax-5"
     - "libsmeagol@1.2"
     - "libvdwxc@0.5.0"
     - "libvori@220621"
     - "libwignernj@0.8.0"
-    - "libxc@7.1.2"
+    - "libxc@7.2.1"
     - "libxs@git.de26d29eda689ace57df39c83a9fa9f81ddd5494=main"
     - "libxsmm@git.3fcab121372a87be7f23f2455429fb661603285d=main"
 #   - "libxstream@git.7247629116ab64859cf748b9b23bca46d423dfb0=main"
-    - "mimic-mcl@3.0.0"
+    - "mimic-mcl@3.0.1"
     - "netlib-scalapack@2.2.3"
     - "openblas@0.3.34"
     - "openpmd-api@0.17.1"
