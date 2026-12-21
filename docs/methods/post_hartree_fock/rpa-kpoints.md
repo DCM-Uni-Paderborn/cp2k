@@ -106,10 +106,10 @@ The calculation is activated via the
     &WF_CORRELATION
       &RI_RS_RPA
         NUM_TIME_FREQ_POINTS 10
-        &AUTO_RI
-          RI_AO_RATIO 4
-        &END AUTO_RI
         &RI_RS
+          &AUTO_RI
+            RI_AO_RATIO 4
+          &END AUTO_RI
           &GRID_OPTIMIZATION
             RS_AO_RATIO 18
           &END GRID_OPTIMIZATION
@@ -141,8 +141,8 @@ The keywords and convergence parameters are:
   the same grids. For separate calculations that are compared with each other, e.g. the points of an
   equation of state, copy `E_GAP` and `E_RANGE` of one calculation into the inputs of all of them;
   they then use identical grids. Not used with Fermi-Dirac smearing.
-- [AUTO_RI](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.AUTO_RI) with
-  [RI_AO_RATIO](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.AUTO_RI.RI_AO_RATIO):
+- [RI_RS/AUTO_RI](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.RI_RS.AUTO_RI) with
+  [RI_AO_RATIO](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.RI_RS.AUTO_RI.RI_AO_RATIO):
   Automatic RI basis. `RI_AO_RATIO` is the number of RI basis functions per Gaussian basis function
   (default: 3). Use 3 to 4; the benchmark below was computed with 4. Values above 5 do not improve
   the result and can lead to numerical problems, because the RI basis functions become linearly
