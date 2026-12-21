@@ -43,6 +43,7 @@ MODULE preconditioner_makes
                                               cp_dbcsr_sm_fm_multiply,&
                                               cp_fm_to_dbcsr_row_template
    USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale,&
+                                              cp_fm_contract_AB_diag,&
                                               cp_fm_norm,&
                                               cp_fm_triangular_invert,&
                                               cp_fm_triangular_multiply,&
@@ -50,8 +51,11 @@ MODULE preconditioner_makes
    USE cp_fm_cholesky,                  ONLY: cp_fm_cholesky_decompose,&
                                               cp_fm_cholesky_reduce,&
                                               cp_fm_cholesky_restore
-   USE cp_fm_diag,                      ONLY: choose_eigv_solver,&
-                                              direct_generalized_diagonalization
+   USE cp_fm_diag,                      ONLY: FM_DIAG_REDUCED,&
+                                              choose_eigv_solver,&
+                                              cp_fm_geeig,&
+                                              direct_generalized_diagonalization,&
+                                              generalized_backend
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
@@ -708,7 +712,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'make_full_single'
 
-      INTEGER                                            :: handle, i, n
+      INTEGER                                            :: backend, handle, i, n
       REAL(KIND=dp), DIMENSION(:), POINTER               :: evals
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_tmp
       TYPE(cp_fm_type)                                   :: fm_h, fm_s
@@ -736,41 +740,41 @@ CONTAINS
 
       CALL copy_dbcsr_to_fm(matrix_h, fm_h)
       CALL copy_dbcsr_to_fm(matrix_s, fm_s)
-      CALL cp_fm_cholesky_decompose(fm_s)
-
-      SELECT CASE (preconditioner_env%cholesky_use)
-      CASE (cholesky_inverse)
-! if cho inverse
-         CALL cp_fm_triangular_invert(fm_s)
-         CALL cp_fm_uplo_to_full(fm_h, fm)
-
-         CALL cp_fm_triangular_multiply(fm_s, fm_h, side="R", transpose_tr=.FALSE., &
-                                        invert_tr=.FALSE., uplo_tr="U", n_rows=n, n_cols=n, alpha=1.0_dp)
-         CALL cp_fm_triangular_multiply(fm_s, fm_h, side="L", transpose_tr=.TRUE., &
-                                        invert_tr=.FALSE., uplo_tr="U", n_rows=n, n_cols=n, alpha=1.0_dp)
-      CASE (cholesky_reduce)
-         CALL cp_fm_cholesky_reduce(fm_h, fm_s)
-      CASE DEFAULT
-         CPABORT("cholesky type not implemented")
-      END SELECT
-
-      CALL choose_eigv_solver(fm_h, fm, evals)
-
-      SELECT CASE (preconditioner_env%cholesky_use)
-      CASE (cholesky_inverse)
-         CALL cp_fm_triangular_multiply(fm_s, fm, side="L", transpose_tr=.FALSE., &
-                                        invert_tr=.FALSE., uplo_tr="U", n_rows=n, n_cols=n, alpha=1.0_dp)
-         DO i = 1, n
-            evals(i) = 1.0_dp/MAX(evals(i) - energy_homo, energy_gap)
-         END DO
+      backend = generalized_backend(fm_h%matrix_struct, fm_s%matrix_struct, fm%matrix_struct)
+      IF (backend /= FM_DIAG_REDUCED) THEN
+         CALL cp_fm_geeig(fm_h, fm_s, fm, evals, selected_backend=backend)
          CALL cp_fm_to_fm(fm, fm_h)
-      CASE (cholesky_reduce)
-         CALL cp_fm_cholesky_restore(fm, n, fm_s, fm_h, "SOLVE")
-         DO i = 1, n
-            evals(i) = 1.0_dp/MAX(evals(i) - energy_homo, energy_gap)
-         END DO
-         CALL cp_fm_to_fm(fm_h, fm)
-      END SELECT
+      ELSE
+         CALL cp_fm_cholesky_decompose(fm_s)
+
+         SELECT CASE (preconditioner_env%cholesky_use)
+         CASE (cholesky_inverse)
+            CALL cp_fm_triangular_invert(fm_s)
+            CALL cp_fm_uplo_to_full(fm_h, fm)
+
+            CALL cp_fm_triangular_multiply(fm_s, fm_h, side="R", transpose_tr=.FALSE., &
+                                           invert_tr=.FALSE., uplo_tr="U", n_rows=n, n_cols=n, alpha=1.0_dp)
+            CALL cp_fm_triangular_multiply(fm_s, fm_h, side="L", transpose_tr=.TRUE., &
+                                           invert_tr=.FALSE., uplo_tr="U", n_rows=n, n_cols=n, alpha=1.0_dp)
+         CASE (cholesky_reduce)
+            CALL cp_fm_cholesky_reduce(fm_h, fm_s)
+         CASE DEFAULT
+            CPABORT("cholesky type not implemented")
+         END SELECT
+
+         CALL choose_eigv_solver(fm_h, fm, evals)
+         IF (preconditioner_env%cholesky_use == cholesky_inverse) THEN
+            CALL cp_fm_triangular_multiply(fm_s, fm, side="L", transpose_tr=.FALSE., &
+                                           invert_tr=.FALSE., uplo_tr="U", n_rows=n, n_cols=n, alpha=1.0_dp)
+            CALL cp_fm_to_fm(fm, fm_h)
+         ELSE
+            CALL cp_fm_cholesky_restore(fm, n, fm_s, fm_h, "SOLVE")
+            CALL cp_fm_to_fm(fm_h, fm)
+         END IF
+      END IF
+      DO i = 1, n
+         evals(i) = 1.0_dp/MAX(evals(i) - energy_homo, energy_gap)
+      END DO
 
       CALL cp_fm_column_scale(fm, evals)
       CALL parallel_gemm('N', 'T', n, n, n, 1.0_dp, fm, fm_h, 0.0_dp, fm_s)
@@ -877,8 +881,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'make_full_all'
       REAL(KIND=dp), PARAMETER                           :: fudge_factor = 0.25_dp
 
-      INTEGER                                            :: handle, j, k, n, ncol_local, nrow_local
-      INTEGER, DIMENSION(:), POINTER                     :: col_indices
+      INTEGER                                            :: handle, k, n
       REAL(KIND=dp)                                      :: error_estimate, reference_level
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: diag
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_tmp
@@ -922,21 +925,16 @@ CONTAINS
       END IF
       CALL cp_fm_create(matrix_hc0, matrix_c0%matrix_struct, name="hc0")
       CALL cp_dbcsr_sm_fm_multiply(matrix_h, matrix_c0, matrix_hc0, k)
+      ALLOCATE (diag(k))
       IF (PRESENT(c0_evals)) THEN
          preconditioner_env%occ_evals(:) = c0_evals(1:k)
       ELSE
          ! Keep each energy label attached to its physical orbital, including empty ones.
-         CALL cp_fm_get_info(matrix_c0, nrow_local=nrow_local, ncol_local=ncol_local, col_indices=col_indices)
-         preconditioner_env%occ_evals(:) = 0.0_dp
-         DO j = 1, ncol_local
-            preconditioner_env%occ_evals(col_indices(j)) = DOT_PRODUCT(matrix_c0%local_data(:nrow_local, j), &
-                                                                       matrix_hc0%local_data(:nrow_local, j))
-         END DO
-         CALL preconditioner_env%para_env%sum(preconditioner_env%occ_evals)
+         CALL cp_fm_contract_AB_diag(matrix_c0, matrix_hc0, diag)
+         preconditioner_env%occ_evals(:) = diag
       END IF
 
       ! Only the diagonal of (U^-T H C)^T (U^-T H C) is needed, with S = U^T U.
-      ALLOCATE (diag(k))
       IF (PRESENT(matrix_s)) THEN
          CALL cp_fm_create(matrix_shc0, matrix_c0%matrix_struct, name="shc0")
          SELECT CASE (preconditioner_env%cholesky_use)

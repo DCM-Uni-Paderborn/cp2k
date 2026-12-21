@@ -1356,7 +1356,7 @@ CONTAINS
                       "exchange kernel (KERNEL%SCREENING NONE, the default of the header RPA): every RK4 stage "// &
                       "then builds the full grid density for its diagonal alone, which an exchange kernel would "// &
                       "provide from its own build. This costs run time, not accuracy, and EPS_FILTER_RHO has no "// &
-                      "effect. Without PROPERTIES%BANDSTRUCTURE%GW%AUTO_RI, KERNEL_RI AO avoids the grid")
+                      "effect. Without PROPERTIES%BANDSTRUCTURE%GW%RI_RS%AUTO_RI, KERNEL_RI AO avoids the grid")
       END IF
 
       ! v_dbcsr serves the AO-RI Hartree and the AO-RI SEX (the W of KERNEL%SCREENING)
