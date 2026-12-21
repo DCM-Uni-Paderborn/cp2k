@@ -1879,9 +1879,8 @@ CONTAINS
 
          old_nmo = old_mos(ispin)%nmo
          IF (ALLOCATED(kpoints%native_density)) THEN
-            ! The master MOs supply dimensions, not a physical Bloch normalization.
-            ! Native image-space metric matrices are placeholders. The complete
-            ! generalized solve below normalizes each k-point in its own metric.
+            ! The shared matrix only sets the dimensions. The generalized solve
+            ! normalizes the Bloch orbitals in the metric at each k point.
             CALL cp_fm_set_all(mo_coeff, 0.0_dp, 1.0_dp)
          ELSE
             CALL cp_fm_init_random(mo_coeff, mos(ispin)%nmo)
@@ -1954,13 +1953,17 @@ CONTAINS
       CALL kpoint_initialize_mos(kpoints, mos)
       CALL kpoint_initialize_mo_set(kpoints)
 
-      diag_step = .FALSE.
-      CALL do_general_diag_kp(matrix_ks, matrix_s, kpoints, scf_env, scf_control, .FALSE., diag_step)
-      IF (dft_control%restricted) CALL qs_kpoint_copy_spin_mos(kpoints, nspins)
-      CALL qs_kpoint_state_commit( &
-         qs_env, update_occupations=.TRUE., &
-         separate_spin_occupations=dft_control%restricted, &
-         fixed_occupations=.NOT. (dft_control%smear .OR. scf_control%smear%do_smear))
+      ! During initialization the caller repeats the diagonalization until the
+      ! highest band is empty. Do not commit a partially filled band space here.
+      IF (.NOT. ALLOCATED(kpoints%native_density) .OR. kpoints%native_density_seeded) THEN
+         diag_step = .FALSE.
+         CALL do_general_diag_kp(matrix_ks, matrix_s, kpoints, scf_env, scf_control, .FALSE., diag_step)
+         IF (dft_control%restricted) CALL qs_kpoint_copy_spin_mos(kpoints, nspins)
+         CALL qs_kpoint_state_commit( &
+            qs_env, update_occupations=.TRUE., &
+            separate_spin_occupations=dft_control%restricted, &
+            fixed_occupations=.NOT. (dft_control%smear .OR. scf_control%smear%do_smear))
+      END IF
 
       IF (ASSOCIATED(kpoints%scf_diis_buffer)) CALL qs_diis_b_clear_kp(kpoints%scf_diis_buffer)
       IF (ASSOCIATED(scf_env%qs_ot_env)) THEN
@@ -2053,7 +2056,7 @@ CONTAINS
                END IF
             CASE (ot_method_nr)
                IF (scf_env%mixing_method /= no_mixing_nr) THEN
-                  CPABORT("Inverse Bloch OT requires unmixed orbital densities")
+                  CPABORT("Augmented Bloch OT requires unmixed orbital densities")
                END IF
             CASE DEFAULT
                CPABORT("Inverse Bloch SCF requires STANDARD diagonalization or OT")
