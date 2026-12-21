@@ -12,6 +12,7 @@
 ! **************************************************************************************************
 MODULE auto_ri_basis_optimization
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
+                                              get_atomic_kind,&
                                               get_atomic_kind_set
    USE auto_basis,                      ONLY: create_ri_aux_basis_set
    USE auto_ri_integrals,               ONLY: add_RI_metric_regularization,&
@@ -149,22 +150,28 @@ CONTAINS
 !> \param ri_metric RI metric
 !> \param para_env ranks
 !> \param unit_nr output unit
+!> \param ao_basis_set basis sets whose products the RI basis fits, instead of ao_basis_type of the
+!>        kinds (the valence basis of all-electron GW)
 ! **************************************************************************************************
    SUBROUTINE create_auto_ri_reference_pool(qs_env, ao_basis_type, auto_ri, ri_metric, para_env, &
-                                            unit_nr)
+                                            unit_nr, ao_basis_set)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       CHARACTER(LEN=*), INTENT(IN)                       :: ao_basis_type
       TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
       TYPE(coulomb_operator_type), INTENT(IN)            :: ri_metric
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, INTENT(IN)                                :: unit_nr
+      TYPE(gto_basis_set_p_type), DIMENSION(:), &
+         INTENT(IN), OPTIONAL                            :: ao_basis_set
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'create_auto_ri_reference_pool'
 
-      INTEGER                                            :: handle, ikind, n_AO, n_pool, &
+      CHARACTER(LEN=2)                                   :: element_symbol
+      CHARACTER(LEN=256)                                 :: message
+      INTEGER                                            :: handle, ikind, maxl, n_AO, n_pool, &
                                                             n_RI_requested, nkind, nsgf, &
                                                             pool_level, sort_basis
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: natom_of_kind
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: lmax_pool_of_kind, natom_of_kind
       LOGICAL                                            :: kind_pool_unusable, largest_pool, &
                                                             pool_unusable
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: ri_aux_given
@@ -184,14 +191,40 @@ CONTAINS
       ALLOCATE (pool_basis(nkind), ri_aux_given(nkind))
       n_AO = 0
       DO ikind = 1, nkind
-         CALL get_qs_kind(qs_kind_set(ikind), nsgf=nsgf, basis_type=ao_basis_type)
-         n_AO = n_AO + natom_of_kind(ikind)*nsgf
+         CALL get_qs_kind(qs_kind_set(ikind), basis_set=orb_basis, basis_type=ao_basis_type)
+         IF (PRESENT(ao_basis_set)) orb_basis => ao_basis_set(ikind)%gto_basis_set
+         n_AO = n_AO + natom_of_kind(ikind)*orb_basis%nsgf
          NULLIFY (pool_basis(ikind)%gto_basis_set)
          CALL get_qs_kind(qs_kind_set(ikind), basis_set=pool_basis(ikind)%gto_basis_set, &
                           basis_type="RI_AUX")
          ri_aux_given(ikind) = ASSOCIATED(pool_basis(ikind)%gto_basis_set)
       END DO
       n_RI_requested = NINT(auto_ri%ri_ao_ratio*REAL(n_AO, dp))
+      ! largest l of the reference RI pool of every element: AUTO_RI%LMAX, or by default the largest
+      ! l of the AO basis plus 2, at most the largest l of libint in this build
+      IF (auto_ri%lmax > libint_max_am) THEN
+         CALL cp_abort(__LOCATION__, "AUTO_RI%LMAX is larger than the largest l of libint in this "// &
+                       "build; choose a smaller value.")
+      END IF
+      ALLOCATE (lmax_pool_of_kind(nkind))
+      DO ikind = 1, nkind
+         IF (auto_ri%lmax >= 0) THEN
+            lmax_pool_of_kind(ikind) = auto_ri%lmax
+            CYCLE
+         END IF
+         CALL get_qs_kind(qs_kind_set(ikind), basis_set=orb_basis, basis_type=ao_basis_type)
+         IF (PRESENT(ao_basis_set)) orb_basis => ao_basis_set(ikind)%gto_basis_set
+         CALL get_gto_basis_set(orb_basis, maxl=maxl)
+         lmax_pool_of_kind(ikind) = MIN(maxl + 2, libint_max_am)
+         IF (maxl + 2 > libint_max_am .AND. .NOT. ri_aux_given(ikind)) THEN
+            CALL get_atomic_kind(atomic_kind_set(ikind), element_symbol=element_symbol)
+            WRITE (message, '(A,I0,A,I0,A,I0,A)') "AUTO_RI: the RI functions of "//TRIM(element_symbol)// &
+               " would go up to l = ", maxl + 2, ", but libint of this build has only l up to ", &
+               libint_max_am, ": l is limited to ", libint_max_am, ". Builds with a larger libint l "// &
+               "can differ; set LMAX to avoid this."
+            CALL cp_warn(__LOCATION__, TRIM(message))
+         END IF
+      END DO
 
       pool_level = dft_control%auto_basis_ri_aux
       largest_pool = .FALSE.
@@ -201,11 +234,13 @@ CONTAINS
          DO ikind = 1, nkind
             IF (.NOT. ri_aux_given(ikind)) THEN
                NULLIFY (pool_basis(ikind)%gto_basis_set)
+               CALL get_qs_kind(qs_kind_set(ikind), basis_set=orb_basis, basis_type=ao_basis_type)
+               IF (PRESENT(ao_basis_set)) orb_basis => ao_basis_set(ikind)%gto_basis_set
                CALL create_uncontracted_RI_pool(pool_basis(ikind)%gto_basis_set, qs_kind_set(ikind), &
-                                                ao_basis_type, pool_level, sort_basis)
+                                                orb_basis, pool_level, lmax_pool_of_kind(ikind), &
+                                                sort_basis)
                pool_basis(ikind)%gto_basis_set%norm_type = 2
                CALL init_orb_basis_set(pool_basis(ikind)%gto_basis_set)
-               CALL get_qs_kind(qs_kind_set(ikind), basis_set=orb_basis, basis_type=ao_basis_type)
                kind_pool_unusable = reference_RI_metric_is_indefinite( &
                                     auto_ri, ri_metric, para_env, orb_basis, pool_basis(ikind)%gto_basis_set)
                pool_unusable = pool_unusable .OR. kind_pool_unusable
@@ -244,6 +279,12 @@ CONTAINS
       IF (unit_nr > 0) THEN
          WRITE (unit_nr, '(T2,A,T71,I10)') &
             'AUTO_RI| Requested number of RI functions:', n_RI_requested
+         DO ikind = 1, nkind
+            IF (ri_aux_given(ikind)) CYCLE
+            CALL get_atomic_kind(atomic_kind_set(ikind), element_symbol=element_symbol)
+            WRITE (unit_nr, '(T2,A,T71,I10)') 'AUTO_RI| Largest angular momentum of the reference '// &
+               'RI pool of '//TRIM(element_symbol)//':', lmax_pool_of_kind(ikind)
+         END DO
          WRITE (unit_nr, '(T2,A,T71,I10)') &
             'AUTO_RI| Functions in the reference RI pool:', n_pool
       END IF
@@ -252,7 +293,7 @@ CONTAINS
                       "AUTO_RI: the largest usable reference RI pool has fewer functions "// &
                       "than RI_AO_RATIO requests; all functions of the pool are used.")
       END IF
-      DEALLOCATE (natom_of_kind, pool_basis, ri_aux_given)
+      DEALLOCATE (lmax_pool_of_kind, natom_of_kind, pool_basis, ri_aux_given)
 
       CALL timestop(handle)
 
@@ -261,20 +302,21 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Reference RI pool of one atomic kind: the automatic RI_AUX basis of level MIN(pool_level, 3)
 !>        with every exponent as its own function (no contraction, no summed diffuse function) and
-!>        angular momenta up to the libint limit. A level above 3 shrinks the ratio of neighbouring
-!>        exponents of every set from b to b^(3/pool_level) over the same exponent range.
+!>        angular momenta up to lmax_ref_pool. A level above 3 shrinks the ratio of
+!>        neighbouring exponents of every set from b to b^(3/pool_level) over the same exponent range.
 !> \param pool_basis ...
 !> \param qs_kind ...
-!> \param ao_basis_type basis whose products the RI basis fits: "ORB", or "AUX_FIT" for ADMM
+!> \param orb_basis basis whose products the RI basis fits
 !> \param pool_level ...
+!> \param lmax_ref_pool largest angular momentum of the pool functions
 !> \param sort_basis ...
 ! **************************************************************************************************
-   SUBROUTINE create_uncontracted_RI_pool(pool_basis, qs_kind, ao_basis_type, pool_level, &
-                                          sort_basis)
+   SUBROUTINE create_uncontracted_RI_pool(pool_basis, qs_kind, orb_basis, pool_level, &
+                                          lmax_ref_pool, sort_basis)
       TYPE(gto_basis_set_type), POINTER                  :: pool_basis
       TYPE(qs_kind_type), INTENT(IN)                     :: qs_kind
-      CHARACTER(LEN=*), INTENT(IN)                       :: ao_basis_type
-      INTEGER, INTENT(IN)                                :: pool_level, sort_basis
+      TYPE(gto_basis_set_type), POINTER                  :: orb_basis
+      INTEGER, INTENT(IN)                                :: pool_level, lmax_ref_pool, sort_basis
 
       CHARACTER(LEN=default_string_length)               :: bsname
       INTEGER                                            :: ipgf, iset, k, maxl, nset, nset_pool
@@ -285,23 +327,21 @@ CONTAINS
       REAL(KIND=dp)                                      :: zmax, zmin
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: zet_pool
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: zet
-      TYPE(gto_basis_set_type), POINTER                  :: orb_basis, ri_aux_basis
+      TYPE(gto_basis_set_type), POINTER                  :: ri_aux_basis
 
       ! the largest l of the automatic RI_AUX basis at level 3 is MAX(2*maxl, maxl + 4) (auto_basis.F)
-      CALL get_qs_kind(qs_kind, basis_set=orb_basis, basis_type=ao_basis_type)
       CALL get_gto_basis_set(orb_basis, maxl=maxl)
       CALL init_orbital_pointers(MAX(libint_max_am, 2*maxl, maxl + 4))
 
       NULLIFY (ri_aux_basis)
-      CALL create_ri_aux_basis_set(ri_aux_basis, qs_kind, MIN(pool_level, 3), &
-                                   basis_type=ao_basis_type)
+      CALL create_ri_aux_basis_set(ri_aux_basis, qs_kind, MIN(pool_level, 3), orb_basis=orb_basis)
       CALL get_gto_basis_set(ri_aux_basis, name=bsname, nset=nset, lmin=lmin, lmax=lmax, npgf=npgf, &
                              zet=zet)
 
       ALLOCATE (npgf_dense(nset))
       npgf_dense(:) = 0
       DO iset = 1, nset
-         IF (lmin(iset) > libint_max_am) CYCLE
+         IF (lmin(iset) > lmax_ref_pool) CYCLE
          npgf_dense(iset) = npgf(iset)
          IF (pool_level > 3 .AND. npgf(iset) > 1) THEN
             npgf_dense(iset) = CEILING(REAL((npgf(iset) - 1)*pool_level, dp)/3.0_dp) + 1
@@ -311,7 +351,7 @@ CONTAINS
       ! one set per exponent with one function per l
       nset_pool = SUM(npgf_dense)
       ALLOCATE (zet_pool(1, nset_pool), lmin_pool(nset_pool), lmax_pool(nset_pool), &
-                npgf_pool(nset_pool), nl_pool(0:libint_max_am, nset_pool))
+                npgf_pool(nset_pool), nl_pool(0:lmax_ref_pool, nset_pool))
       npgf_pool(:) = 1
       nl_pool(:, :) = 0
       k = 0
@@ -327,7 +367,7 @@ CONTAINS
                zet_pool(1, k) = zet(ipgf, iset)
             END IF
             lmin_pool(k) = lmin(iset)
-            lmax_pool(k) = MIN(lmax(iset), libint_max_am)
+            lmax_pool(k) = MIN(lmax(iset), lmax_ref_pool)
             nl_pool(lmin_pool(k):lmax_pool(k), k) = 1
          END DO
       END DO
@@ -358,10 +398,13 @@ CONTAINS
 !> \param kpoints SCF k mesh without symmetry reduction and its weights (periodic cell)
 !> \param kT k_B T of the Fermi-Dirac occupations f_n(k); 0: occupations 1 or 0
 !> \param chemical_potential μ of every spin for Fermi-Dirac occupations
+!> \param ao_rows rows of mo_coeff_kp that belong to the AO functions of ri_rs, when the orbitals
+!>        are
+!>        given in a larger basis (default: all rows)
 ! **************************************************************************************************
    SUBROUTINE generate_auto_ri_basis(qs_env, auto_ri, ri_rs, do_periodic, n_occ, n_mo, mo_coeff_Gamma, &
                                      eigenval_Gamma, mo_coeff_kp, eigenval_kp, kpoints, &
-                                     kT, chemical_potential)
+                                     kT, chemical_potential, ao_rows)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(auto_ri_type), INTENT(INOUT)                  :: auto_ri
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
@@ -379,6 +422,7 @@ CONTAINS
       TYPE(kpoint_type), POINTER                         :: kpoints
       REAL(KIND=dp), INTENT(IN)                          :: kT
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: chemical_potential
+      INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: ao_rows
 
       INTEGER                                            :: nkp
 
@@ -389,8 +433,9 @@ CONTAINS
          nkp = kpoints%nkp
          CALL generate_auto_ri_basis_periodic(auto_ri, ri_rs, mo_coeff_kp(:nkp, :), &
                                               eigenval_kp(:n_mo, :nkp, :), kpoints%wkp(:nkp), n_occ, &
-                                              kT, chemical_potential)
+                                              kT, chemical_potential, ao_rows)
       ELSE
+         CPASSERT(.NOT. PRESENT(ao_rows))
          CPASSERT(PRESENT(mo_coeff_Gamma))
          CPASSERT(PRESENT(eigenval_Gamma))
          CALL generate_auto_ri_basis_molecular(qs_env, auto_ri, ri_rs, mo_coeff_Gamma, &
@@ -456,9 +501,12 @@ CONTAINS
 !> \param n_occ number of occupied states of every spin
 !> \param kT k_B T of the Fermi-Dirac occupations f_n(k); 0: occupations 1 or 0
 !> \param chemical_potential μ of every spin for Fermi-Dirac occupations
+!> \param ao_rows rows of mo_coeff_kp that belong to the AO functions of ri_rs, when the orbitals
+!>        are
+!>        given in a larger basis (default: all rows)
 ! **************************************************************************************************
    SUBROUTINE generate_auto_ri_basis_periodic(auto_ri, ri_rs, mo_coeff_kp, eigenval, wkp, n_occ, &
-                                              kT, chemical_potential)
+                                              kT, chemical_potential, ao_rows)
       TYPE(auto_ri_type), INTENT(INOUT)                  :: auto_ri
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
       TYPE(cp_cfm_type), DIMENSION(:, :), INTENT(IN)     :: mo_coeff_kp
@@ -467,6 +515,7 @@ CONTAINS
       INTEGER, DIMENSION(:), INTENT(IN)                  :: n_occ
       REAL(KIND=dp), INTENT(IN)                          :: kT
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: chemical_potential
+      INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: ao_rows
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'generate_auto_ri_basis_periodic'
 
@@ -486,7 +535,7 @@ CONTAINS
          CALL auto_ri_basis_of_first_geometry(auto_ri, ri_rs)
       ELSE
          CPASSERT(SIZE(mo_coeff_kp, 1) == SIZE(eigenval, 2))
-         CALL mo_coefficients_of_rank(ri_rs%para_env, mo_coeff_kp, coefficients)
+         CALL mo_coefficients_of_rank(ri_rs%para_env, mo_coeff_kp, coefficients, ao_rows)
          ! Sum the AA density matrices of every atom over k onto the rank that owns the atom first, so
          ! that the owners then form their targets and solve Eq. (6) at the same time
          max_nAO_kind = MAXVAL(ri_rs%sizes_AO)

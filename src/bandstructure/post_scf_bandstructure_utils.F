@@ -23,15 +23,19 @@ MODULE post_scf_bandstructure_utils
    USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
                                               cp_blacs_env_release,&
                                               cp_blacs_env_type
-   USE cp_cfm_basic_linalg,             ONLY: cp_cfm_scale
+   USE cp_cfm_basic_linalg,             ONLY: cp_cfm_scale_and_add
    USE cp_cfm_cholesky,                 ONLY: cp_cfm_cholesky_decompose
    USE cp_cfm_diag,                     ONLY: cp_cfm_diag_workspace_type,&
                                               cp_cfm_geeig,&
                                               cp_cfm_geeig_canon_local,&
                                               cp_cfm_heevd
-   USE cp_cfm_types,                    ONLY: &
-        cp_cfm_copy_general, cp_cfm_create, cp_cfm_get_info, cp_cfm_release, cp_cfm_set_all, &
-        cp_cfm_to_cfm, cp_cfm_to_fm, cp_cfm_type, cp_fm_to_cfm
+   USE cp_cfm_types,                    ONLY: cp_cfm_copy_general,&
+                                              cp_cfm_create,&
+                                              cp_cfm_get_info,&
+                                              cp_cfm_release,&
+                                              cp_cfm_set_all,&
+                                              cp_cfm_to_cfm,&
+                                              cp_cfm_type
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_create,&
                                               dbcsr_p_type,&
@@ -51,12 +55,9 @@ MODULE post_scf_bandstructure_utils
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
    USE cp_fm_types,                     ONLY: cp_fm_create,&
-                                              cp_fm_get_diag,&
-                                              cp_fm_get_info,&
                                               cp_fm_release,&
                                               cp_fm_set_all,&
                                               cp_fm_to_fm,&
-                                              cp_fm_to_fm_submat,&
                                               cp_fm_type
    USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit,&
                                               cp_to_string
@@ -77,8 +78,10 @@ MODULE post_scf_bandstructure_utils
    USE kpoint_k_r_trafo_simple,         ONLY: fm_gamma_to_kp
    USE kpoint_methods,                  ONLY: kpoint_env_initialize,&
                                               kpoint_init_cell_index,&
-                                              kpoint_initialize_mos,&
-                                              rsmat_to_kp
+                                              kpoint_initialize_mos
+   USE kpoint_transform,                ONLY: rskp_backend_gemm,&
+                                              rskp_transform_evaluate,&
+                                              rskp_transform_prepare
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_create,&
                                               kpoint_env_type,&
@@ -99,6 +102,7 @@ MODULE post_scf_bandstructure_utils
                                               evolt
    USE post_scf_bandstructure_types,    ONLY: band_edges_type,&
                                               post_scf_bandstructure_type,&
+                                              soc_window_type,&
                                               stabilize_exp
    USE pw_env_types,                    ONLY: pw_env_get,&
                                               pw_env_type
@@ -130,7 +134,6 @@ MODULE post_scf_bandstructure_utils
    USE soc_pseudopotential_methods,     ONLY: V_SOC_xyz_from_pseudopotential,&
                                               remove_soc_from_high_empty_levels
    USE soc_pseudopotential_utils,       ONLY: add_cfm_submat,&
-                                              add_dbcsr_submat,&
                                               cfm_add_on_diag,&
                                               create_cfm_double,&
                                               get_cfm_submat
@@ -347,7 +350,7 @@ CONTAINS
       CALL section_vals_val_get(ldos_sec, "BIN_MESH", i_vals=bs_env%bin_mesh)
 
       ! SOC_DIAG_OCC/VIRT input checks, done here (on all ranks, before the SCF) instead of
-      ! failing hours later inside SOC_ev_truncate_mos
+      ! failing hours later during SOC diagonalization
       IF (bs_env%do_soc .AND. (bs_env%soc_diag_occ > 0.0_dp .OR. bs_env%soc_diag_virt > 0.0_dp)) THEN
          IF (bs_env%do_dos_pdos .OR. bs_env%do_ldos) THEN
             CPABORT("SOC_DIAG_OCC/VIRT: DOS/LDOS unsupported")
@@ -1408,8 +1411,9 @@ CONTAINS
       INTEGER                                            :: handle, homo, homo_1, homo_2, ikp, &
                                                             ikp_for_file, ispin, n_ao, n_E, nkind, &
                                                             nkp
-      LOGICAL                                            :: is_bandstruc_kpoint, print_DOS_kpoints, &
-                                                            print_ikp
+      INTEGER, ALLOCATABLE                               :: kind_of_row(:)
+      LOGICAL                                            :: have_kp_mos, is_bandstruc_kpoint, &
+                                                            print_DOS_kpoints, print_ikp
       REAL(KIND=dp) :: broadening, E_CBM_at_ikp, E_max, E_max_GW, E_min, E_min_GW, E_total_window, &
          E_VBM_at_ikp, energy_step_DOS, energy_window_DOS, n_el_spinor, t1
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:) :: DOS_G0W0_SOC, DOS_GW, DOS_GW_SOC, DOS_scf, &
@@ -1420,9 +1424,10 @@ CONTAINS
          eigenval_spinor_all_gw, eigenval_spinor_all_scf, LDOS_GW_2d, LDOS_scf_2d, LDOS_scf_2d_SOC
       TYPE(band_edges_type) :: band_edges_G0W0, band_edges_G0W0_SOC, band_edges_GW, &
          band_edges_GW_SOC, band_edges_scf, band_edges_scf_guess, band_edges_scf_SOC
-      TYPE(cp_cfm_type)                                  :: cfm_ks_ikp, cfm_s_ikp, cfm_s_ikp_copy, &
-                                                            cfm_spinor_wf_ikp, cfm_work_ikp
-      TYPE(cp_cfm_type), DIMENSION(2)                    :: cfm_mos_ikp
+      TYPE(cp_cfm_type)                                  :: cfm_ks_ikp, cfm_spinor_wf_ikp, soc_mo
+      TYPE(cp_cfm_type), POINTER                         :: cfm_mos_ikp(:), cfm_s_ikp
+      TYPE(cp_cfm_type), TARGET                          :: mos_from_Gamma(2), s_from_Gamma
+      TYPE(soc_window_type)                              :: first_window, gw_window, scf_window
 
       CALL timeset(routineN, handle)
 
@@ -1437,10 +1442,9 @@ CONTAINS
       energy_step_DOS = bs_env%energy_step_DOS
       broadening = bs_env%broadening_DOS
 
-      ! if we have done GW or a full kpoint SCF, we already have the band edges
-      IF (bs_env%do_gw .OR. &
-          bs_env%gw_implementation == tensor_kp .OR. &
-          bs_env%gw_implementation == ri_rs_kp) THEN
+      ! A full k-point SCF already provides the orbitals and band edges.
+      have_kp_mos = bs_env%gw_implementation == tensor_kp .OR. bs_env%gw_implementation == ri_rs_kp
+      IF (bs_env%do_gw .OR. have_kp_mos) THEN
          band_edges_scf = bs_env%band_edges_scf
          band_edges_scf_guess = band_edges_scf
       ELSE
@@ -1487,11 +1491,6 @@ CONTAINS
 
       n_E = INT(E_total_window/energy_step_DOS)
 
-      CALL get_qs_env(qs_env, nkind=nkind)
-
-      ALLOCATE (proj_mo_on_kind(n_ao, nkind))
-      proj_mo_on_kind(:, :) = 0.0_dp
-
       ALLOCATE (eigenval(n_ao))
       ALLOCATE (eigenval_spinor(2*n_ao))
       ALLOCATE (eigenval_spinor_GW(2*n_ao))
@@ -1513,6 +1512,24 @@ CONTAINS
       END IF
 
       IF (bs_env%do_dos_pdos) THEN
+         ! The local AO rows have the same distribution for all k-points and spins.
+         BLOCK
+            INTEGER :: i, nrow_local
+            INTEGER, ALLOCATABLE :: atom_from_bf(:), kind_of(:)
+            INTEGER, POINTER :: row_indices(:)
+            TYPE(atomic_kind_type), POINTER :: atomic_kind_set(:)
+
+            CALL get_qs_env(qs_env, atomic_kind_set=atomic_kind_set, nkind=nkind)
+            CALL get_atomic_kind_set(atomic_kind_set, kind_of=kind_of)
+            ALLOCATE (atom_from_bf(n_ao))
+            CALL get_atom_index_from_basis_function_index(qs_env, atom_from_bf, n_ao, "ORB")
+            CALL cp_cfm_get_info(bs_env%cfm_work_mo, nrow_local=nrow_local, row_indices=row_indices)
+            ALLOCATE (kind_of_row(nrow_local))
+            DO i = 1, nrow_local
+               kind_of_row(i) = kind_of(atom_from_bf(row_indices(i)))
+            END DO
+         END BLOCK
+         ALLOCATE (proj_mo_on_kind(n_ao, nkind))
 
          ALLOCATE (DOS_scf(n_E))
          DOS_scf(:) = 0.0_dp
@@ -1551,14 +1568,11 @@ CONTAINS
          END IF
       END IF
 
-      CALL cp_cfm_create(cfm_mos_ikp(1), bs_env%fm_ks_Gamma(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_mos_ikp(2), bs_env%fm_ks_Gamma(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_work_ikp, bs_env%fm_ks_Gamma(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_s_ikp_copy, bs_env%fm_ks_Gamma(1)%matrix_struct)
-
       IF (bs_env%do_soc) THEN
 
-         CALL cp_cfm_create(cfm_spinor_wf_ikp, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
+         IF (bs_env%do_ldos .OR. bs_env%do_spin_texture) THEN
+            CALL create_cfm_double(cfm_spinor_wf_ikp, fm_orig=bs_env%fm_ks_Gamma(1))
+         END IF
 
          SELECT CASE (bs_env%n_spin)
          CASE (1)
@@ -1571,8 +1585,6 @@ CONTAINS
          ! they must start from sentinels. Seeding them from bs_env%band_edges_scf was
          ! wrong: for DFT-only large-cell runs that field is never set and keeps its
          ! default -1 Ha, so MIN(CBM, ...) stayed at -27.211 eV for the whole run.
-         ! SOC_ev_truncate_mos no longer reads these values to place its window (it uses
-         ! the k-local non-SOC HOMO/LUMO), so no seed is needed.
          band_edges_scf_SOC%VBM = -1000.0_dp
          band_edges_scf_SOC%CBM = 1000.0_dp
          band_edges_scf_SOC%DBG = 1000.0_dp
@@ -1636,10 +1648,10 @@ CONTAINS
          CPASSERT(bs_env%int_ldos_xyz == int_ldos_z)
       END IF
 
-      IF (bs_env%gw_implementation == tensor_kp .OR. &
-          bs_env%gw_implementation == ri_rs_kp) THEN
-         CALL cp_cfm_create(cfm_ks_ikp, bs_env%cfm_ks_kp(1, 1)%matrix_struct)
-         CALL cp_cfm_create(cfm_s_ikp, bs_env%cfm_ks_kp(1, 1)%matrix_struct)
+      IF (.NOT. have_kp_mos) THEN
+         DO ispin = 1, bs_env%n_spin
+            CALL cp_cfm_create(mos_from_Gamma(ispin), bs_env%fm_s_Gamma%matrix_struct)
+         END DO
       END IF
 
       DO ikp = 1, bs_env%nkp_bs_and_DOS
@@ -1649,49 +1661,35 @@ CONTAINS
          E_VBM_at_ikp = -1000.0_dp
          E_CBM_at_ikp = 1000.0_dp
 
+         IF (have_kp_mos) THEN
+            cfm_mos_ikp => bs_env%cfm_mo_coeff_kp(ikp, :)
+            cfm_s_ikp => bs_env%cfm_s_kp(ikp)
+         ELSE
+            CALL cfm_ikp_from_fm_Gamma(s_from_Gamma, bs_env%fm_s_Gamma, &
+                                       ikp, qs_env, bs_env%kpoints_DOS, "ORB")
+            cfm_mos_ikp => mos_from_Gamma(:bs_env%n_spin)
+            cfm_s_ikp => s_from_Gamma
+         END IF
+
          DO ispin = 1, bs_env%n_spin
-
-            SELECT CASE (bs_env%gw_implementation)
-            CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
-                  ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
-
-               ! 1. get H^KS_µν(k_i) from H^KS_µν(k=0)
+            IF (have_kp_mos) THEN
+               eigenval(:) = bs_env%eigenval_scf(:, ikp, ispin)
+            ELSE
+               ! The generalized eigensolver overwrites its copy of the spin-independent overlap.
                CALL cfm_ikp_from_fm_Gamma(cfm_ks_ikp, bs_env%fm_ks_Gamma(ispin), &
                                           ikp, qs_env, bs_env%kpoints_DOS, "ORB")
-
-               ! 2. get S_µν(k_i) from S_µν(k=0)
-               CALL cfm_ikp_from_fm_Gamma(cfm_s_ikp, bs_env%fm_s_Gamma, &
-                                          ikp, qs_env, bs_env%kpoints_DOS, "ORB")
-               CALL cp_cfm_to_cfm(cfm_s_ikp, cfm_s_ikp_copy)
-
-               ! 3. Diagonalize (Roothaan-Hall): H_KS(k_i)*C(k_i) = S(k_i)*C(k_i)*ϵ(k_i)
-               CALL cp_cfm_geeig(cfm_ks_ikp, cfm_s_ikp_copy, cfm_mos_ikp(ispin), &
-                                 eigenval, cfm_work_ikp)
-
+               CALL cp_cfm_to_cfm(cfm_s_ikp, bs_env%cfm_work_mo_2)
+               CALL cp_cfm_geeig(cfm_ks_ikp, bs_env%cfm_work_mo_2, cfm_mos_ikp(ispin), &
+                                 eigenval, bs_env%cfm_work_mo)
                bs_env%eigenval_scf(:, ikp, ispin) = eigenval(:)
-
-            CASE (tensor_kp, ri_rs_kp)
-
-               ! 1. get H^KS_µν(k_i)
-               CALL cp_cfm_to_cfm(bs_env%cfm_ks_kp(ikp, ispin), cfm_ks_ikp)
-
-               ! 2. get S_µν(k_i)
-               CALL cp_cfm_to_cfm(bs_env%cfm_s_kp(ikp), cfm_s_ikp)
-
-               ! 3. get C_µn(k_i) and ϵ_n(k_i)
-               CALL cp_cfm_to_cfm(bs_env%cfm_mo_coeff_kp(ikp, ispin), cfm_mos_ikp(ispin))
-               eigenval(:) = bs_env%eigenval_scf(:, ikp, ispin)
-
-            END SELECT
+            END IF
 
             IF (bs_env%do_gw) CALL write_DFT_eigenvalues(eigenval, ikp, ispin, bs_env)
 
-            ! 4. Projection p_nk^A of MO ψ_nk(r) on atom type A (inspired by Mulliken charge)
-            !    p_nk^A = sum_µ^A,ν C*_µ^A,n(k) S_µ^A,ν(k) C_ν,n(k)
-            CALL compute_proj_mo_on_kind(proj_mo_on_kind, qs_env, cfm_mos_ikp(ispin), cfm_s_ikp)
-
-            ! 5. DOS and PDOS
-            IF (bs_env%do_dos_pdos) THEN
+            ! The extra band-path points have zero DOS weight.
+            IF (bs_env%do_dos_pdos .AND. ikp <= bs_env%nkp_only_DOS) THEN
+               CALL compute_proj_mo_on_kind(proj_mo_on_kind, kind_of_row, cfm_mos_ikp(ispin), &
+                                            cfm_s_ikp, bs_env%cfm_work_mo)
                CALL add_to_DOS_PDOS(DOS_scf, PDOS_scf, eigenval, ikp, bs_env, n_E, E_min, &
                                     proj_mo_on_kind)
 
@@ -1742,9 +1740,9 @@ CONTAINS
             END IF
 
             ! compute DFT+SOC eigenvalues; based on these, compute band edges, DOS and LDOS
-            CALL SOC_ev(bs_env, qs_env, ikp, bs_env%eigenval_scf, &
-                        E_min, cfm_mos_ikp, DOS_scf_SOC, PDOS_scf_SOC, &
-                        band_edges_scf_SOC, eigenval_spinor, cfm_spinor_wf_ikp)
+            CALL project_soc(qs_env, bs_env, ikp, cfm_mos_ikp, soc_mo, scf_window, first_window, gw_window)
+            CALL SOC_ev(bs_env, ikp, bs_env%eigenval_scf, scf_window, soc_mo, E_min, DOS_scf_SOC, PDOS_scf_SOC, &
+                        band_edges_scf_SOC, eigenval_spinor, cfm_mos_ikp, cfm_spinor_wf_ikp)
             eigenval_spinor_all_scf(:, ikp, 1) = eigenval_spinor
             IF (.NOT. bs_env%do_gw .AND. print_ikp) THEN
                CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env)
@@ -1753,7 +1751,7 @@ CONTAINS
                                           file_name='bandstructure_DFT_plus_SOC')
             END IF
 
-            ! spin texture of the DFT+SOC states (before cfm_spinor_wf_ikp is overwritten by GW+SOC)
+            ! Spin texture of the DFT+SOC states
             IF (bs_env%do_spin_texture .AND. print_ikp) THEN
                CALL compute_and_write_spin_texture(qs_env, bs_env, cfm_spinor_wf_ikp, cfm_s_ikp, &
                                                    eigenval_spinor, ikp_for_file, ikp)
@@ -1761,15 +1759,14 @@ CONTAINS
 
             IF (bs_env%do_ldos) THEN
                CALL add_to_LDOS_2d(LDOS_scf_2d_SOC, qs_env, ikp, bs_env, cfm_spinor_wf_ikp, &
-                                   eigenval_spinor, band_edges_scf_guess, .TRUE., cfm_work_ikp)
+                                   eigenval_spinor, band_edges_scf_guess, .TRUE., bs_env%cfm_work_mo)
             END IF
 
             IF (bs_env%do_gw) THEN
 
                IF (bs_env%gw_flavour == evGW0) THEN
-                  CALL SOC_ev(bs_env, qs_env, ikp, bs_env%eigenval_G0W0, &
-                              E_min, cfm_mos_ikp, DOS_G0W0_SOC, PDOS_G0W0_SOC, &
-                              band_edges_G0W0_SOC, eigenval_spinor_G0W0, cfm_spinor_wf_ikp)
+                  CALL SOC_ev(bs_env, ikp, bs_env%eigenval_G0W0, first_window, soc_mo, E_min, DOS_G0W0_SOC, PDOS_G0W0_SOC, &
+                              band_edges_G0W0_SOC, eigenval_spinor_G0W0, cfm_mos_ikp)
                   eigenval_spinor_all_G0W0(:, ikp, 1) = eigenval_spinor_G0W0
                   IF (print_ikp) THEN
                      CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env, &
@@ -1778,10 +1775,9 @@ CONTAINS
                   END IF
                END IF
 
-               ! Compute final GW+SOC eigenvalues, band edges, DOS and LDOS.
-               CALL SOC_ev(bs_env, qs_env, ikp, bs_env%eigenval_GW, &
-                           E_min, cfm_mos_ikp, DOS_GW_SOC, PDOS_GW_SOC, &
-                           band_edges_GW_SOC, eigenval_spinor_GW, cfm_spinor_wf_ikp)
+               ! Compute final GW+SOC eigenvalues, band edges and DOS.
+               CALL SOC_ev(bs_env, ikp, bs_env%eigenval_GW, gw_window, soc_mo, E_min, DOS_GW_SOC, PDOS_GW_SOC, &
+                           band_edges_GW_SOC, eigenval_spinor_GW, cfm_mos_ikp)
                eigenval_spinor_all_gw(:, ikp, 1) = eigenval_spinor_GW
                IF (print_ikp) THEN
                   ! Write SCF+SOC and final GW+SOC eigenvalues.
@@ -1790,6 +1786,7 @@ CONTAINS
                END IF
 
             END IF ! do_gw
+            CALL cp_cfm_release(soc_mo)
 
          END IF ! do_soc
 
@@ -1891,13 +1888,11 @@ CONTAINS
          END IF
       END IF
 
-      CALL cp_cfm_release(cfm_s_ikp)
+      CALL cp_cfm_release(s_from_Gamma)
       CALL cp_cfm_release(cfm_ks_ikp)
-      CALL cp_cfm_release(cfm_mos_ikp(1))
-      CALL cp_cfm_release(cfm_mos_ikp(2))
-      CALL cp_cfm_release(cfm_work_ikp)
-      CALL cp_cfm_release(cfm_s_ikp_copy)
-
+      DO ispin = 1, bs_env%n_spin
+         CALL cp_cfm_release(mos_from_Gamma(ispin))
+      END DO
       CALL cp_cfm_release(cfm_spinor_wf_ikp)
 
       CALL timestop(handle)
@@ -2131,417 +2126,231 @@ CONTAINS
    END SUBROUTINE get_print_format
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param bs_env ...
-!> \param qs_env ...
-!> \param ikp ...
-!> \param eigenval_no_SOC non-SOC band energies (n_ao, n_kpoints, n_spin)
-!> \param E_min ...
-!> \param cfm_mos_ikp ...
-!> \param DOS ...
-!> \param PDOS ...
-!> \param band_edges ...
-!> \param eigenval_spinor ...
-!> \param cfm_spinor_wf_ikp ...
+!> \brief Select the scalar orbitals retained for one second-variational SOC spectrum.
+!> \param bs_env SOC settings and occupied orbital counts
+!> \param ikp band or DOS k-point
+!> \param energies scalar eigenvalues at this k-point, by band and spin
+!> \return equally wide spin blocks anchored at their respective occupied edges
 ! **************************************************************************************************
-   SUBROUTINE SOC_ev(bs_env, qs_env, ikp, eigenval_no_SOC, E_min, cfm_mos_ikp, &
-                     DOS, PDOS, band_edges, eigenval_spinor, cfm_spinor_wf_ikp)
-
+   FUNCTION soc_window(bs_env, ikp, energies) RESULT(window)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      INTEGER, INTENT(IN)                                :: ikp
+      REAL(dp), INTENT(IN)                               :: energies(:, :)
+      TYPE(soc_window_type)                              :: window
+
+      INTEGER                                            :: homo(2), no, nv, s
+      REAL(dp)                                           :: e_homo, e_lumo, lower, upper
+
+      window%n_mo = bs_env%n_ao
+      IF (bs_env%soc_diag_occ <= 0.0_dp .AND. bs_env%soc_diag_virt <= 0.0_dp) RETURN
+
+      s = bs_env%n_spin
+      homo = [bs_env%n_occ(1), bs_env%n_occ(s)]
+      CPASSERT(ALL(homo >= 1 .AND. homo < bs_env%n_ao))
+      e_homo = MAX(energies(homo(1), 1), energies(homo(2), s))
+      e_lumo = MIN(energies(homo(1) + 1, 1), energies(homo(2) + 1, s))
+      lower = -HUGE(1.0_dp)
+      upper = HUGE(1.0_dp)
+      IF (bs_env%soc_diag_occ > 0.0_dp) lower = e_homo - bs_env%soc_diag_occ
+      IF (bs_env%soc_diag_virt > 0.0_dp) upper = e_lumo + bs_env%soc_diag_virt
+      no = MAX(1, COUNT(energies(:homo(1), 1) >= lower), COUNT(energies(:homo(2), s) >= lower))
+      nv = MAX(1, COUNT(energies(homo(1) + 1:, 1) <= upper), COUNT(energies(homo(2) + 1:, s) <= upper))
+      CPASSERT(ALL(no <= homo .AND. nv <= bs_env%n_ao - homo))
+      window%first = homo - no + 1
+      window%n_mo = no + nv
+      IF (bs_env%unit_nr > 0) THEN
+         WRITE (bs_env%unit_nr, '(T2,A,I6,A,I6,A,I6,A,F10.3,A,F10.3,A)') &
+            'SOC_DIAG window, k-point', ikp, ':', no, ' occ +', nv, &
+            ' virt states per spin  (E_HOMO(k), E_LUMO(k) =', e_homo*evolt, ',', e_lumo*evolt, ' eV)'
+      END IF
+   END FUNCTION soc_window
+
+! **************************************************************************************************
+!> \brief Project the SOC operator once onto the union of the requested MO windows at k.
+!> \param qs_env Quickstep environment for the Γ to k transformation
+!> \param bs_env scalar spectra and Cartesian SOC components
+!> \param ikp band or DOS k-point
+!> \param mos scalar MO coefficients at k
+!> \param soc_mo projected SOC operator before energy-dependent damping
+!> \param scf_window DFT window
+!> \param first_window first-cycle G₀W₀ window in evGW₀
+!> \param gw_window final GW window
+! **************************************************************************************************
+   SUBROUTINE project_soc(qs_env, bs_env, ikp, mos, soc_mo, scf_window, first_window, gw_window)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      INTEGER                                            :: ikp
-      REAL(KIND=dp), DIMENSION(:, :, :)                  :: eigenval_no_SOC
-      REAL(KIND=dp)                                      :: E_min
-      TYPE(cp_cfm_type), DIMENSION(2)                    :: cfm_mos_ikp
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: DOS
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: PDOS
-      TYPE(band_edges_type)                              :: band_edges
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_spinor
-      TYPE(cp_cfm_type)                                  :: cfm_spinor_wf_ikp
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      INTEGER, INTENT(IN)                                :: ikp
+      TYPE(cp_cfm_type), INTENT(IN)                      :: mos(:)
+      TYPE(cp_cfm_type), INTENT(OUT)                     :: soc_mo
+      TYPE(soc_window_type), INTENT(OUT)                 :: scf_window, first_window, gw_window
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'project_soc'
+
+      INTEGER                                            :: axis, first(2), handle, i, j, m, n
+      TYPE(cp_cfm_type)                                  :: work
+      TYPE(cp_cfm_type), POINTER                         :: block, xy, z
+
+      CALL timeset(routineN, handle)
+
+      scf_window = soc_window(bs_env, ikp, bs_env%eigenval_scf(:, ikp, :))
+      first_window = scf_window
+      gw_window = scf_window
+      IF (bs_env%do_gw) THEN
+         IF (bs_env%gw_flavour == evGW0) first_window = soc_window(bs_env, ikp, bs_env%eigenval_G0W0(:, ikp, :))
+         gw_window = soc_window(bs_env, ikp, bs_env%eigenval_GW(:, ikp, :))
+      END IF
+
+      ! Each spin has its own HOMO, but the offset into the union is the same for both.
+      first = MIN(scf_window%first, first_window%first, gw_window%first)
+      scf_window%offset = scf_window%first(1) - first(1)
+      first_window%offset = first_window%first(1) - first(1)
+      gw_window%offset = gw_window%first(1) - first(1)
+      m = MAX(scf_window%offset + scf_window%n_mo, first_window%offset + first_window%n_mo, &
+              gw_window%offset + gw_window%n_mo)
+      n = bs_env%n_ao
+
+      ! The real-space coefficients omit i. In the spin convention used here the
+      ! upper blocks are i*Z, i*(X + i*Y), and -i*Z. Reuse Y's storage for Z.
+      xy => bs_env%cfm_work_mo
+      z => bs_env%cfm_work_mo_2
+      block => xy
+      DO axis = 1, 3
+         IF (axis == 2) block => z
+         IF (ALLOCATED(bs_env%soc_transform)) THEN
+            CALL rskp_transform_evaluate(bs_env%soc_transform, axis, ikp, bs_env%kpoints_DOS%xkp, cfm=block)
+         ELSE
+            CALL cfm_ikp_from_fm_Gamma(block, bs_env%fm_soc_Gamma(axis), ikp, qs_env, bs_env%kpoints_DOS, "ORB")
+         END IF
+         IF (axis == 2) CALL cp_cfm_scale_and_add(z_one, xy, gaussi, z)
+      END DO
+
+      ! Project only the upper spin blocks. Fold the omitted phase into the first GEMM.
+      CALL cp_cfm_create(work, mos(1)%matrix_struct, nrow=m, ncol=n)
+      CALL cp_cfm_create(soc_mo, mos(1)%matrix_struct, nrow=2*m, ncol=2*m, set_zero=.TRUE.)
+      DO j = 1, 2
+         DO i = 1, MIN(j, bs_env%n_spin)
+            IF (i == j) THEN
+               block => z
+            ELSE
+               block => xy
+            END IF
+            CALL parallel_gemm('C', 'N', m, n, n, MERGE(gaussi, -gaussi, i == 1), mos(i), block, z_zero, work, &
+                               a_first_col=first(i))
+            CALL parallel_gemm('N', 'N', m, m, n, z_one, work, mos(MIN(j, bs_env%n_spin)), z_zero, soc_mo, &
+                               b_first_col=first(j), c_first_row=1 + (i - 1)*m, c_first_col=1 + (j - 1)*m)
+         END DO
+      END DO
+      CALL cp_cfm_release(work)
+      IF (bs_env%n_spin == 1) THEN
+         ! Identical scalar orbitals preserve V_dd = -V_uu.
+         CALL cp_cfm_to_cfm(soc_mo, soc_mo, m, m, 1, 1, m + 1, m + 1, alpha=-z_one)
+      END IF
+      CALL timestop(handle)
+   END SUBROUTINE project_soc
+
+! **************************************************************************************************
+!> \brief Diagonalize one spectrum in its own window of the shared SOC projection.
+!> \param bs_env band-structure settings
+!> \param ikp band or DOS k-point
+!> \param eigenval_no_SOC scalar band energies
+!> \param window spin-resolved ranges and offset in the shared projection
+!> \param soc_mo unmodified SOC projection at k
+!> \param E_min lower limit of the DOS grid
+!> \param DOS density of states
+!> \param PDOS projected density of states
+!> \param band_edges running extrema and direct gap
+!> \param eigenval_spinor full sorted spinor spectrum
+!> \param mos scalar orbitals for the back transformation
+!> \param spinor_wf DFT spinors for LDOS and spin texture
+! **************************************************************************************************
+   SUBROUTINE SOC_ev(bs_env, ikp, eigenval_no_SOC, window, soc_mo, E_min, DOS, PDOS, &
+                     band_edges, eigenval_spinor, mos, spinor_wf)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      INTEGER, INTENT(IN)                                :: ikp
+      REAL(dp), INTENT(IN)                               :: eigenval_no_SOC(:, :, :)
+      TYPE(soc_window_type), INTENT(IN)                  :: window
+      TYPE(cp_cfm_type), INTENT(IN)                      :: soc_mo
+      REAL(dp), INTENT(IN)                               :: E_min
+      REAL(dp), ALLOCATABLE, INTENT(INOUT)               :: DOS(:), PDOS(:, :)
+      TYPE(band_edges_type), INTENT(INOUT)               :: band_edges
+      REAL(dp), INTENT(OUT)                              :: eigenval_spinor(:)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: mos(:)
+      TYPE(cp_cfm_type), INTENT(INOUT), OPTIONAL         :: spinor_wf
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'SOC_ev'
 
-      INTEGER                                            :: handle
-      LOGICAL                                            :: do_truncate
+      INTEGER                                            :: first, handle, homo, i, j, m, n, s, width
+      INTEGER, ALLOCATABLE                               :: state_index(:)
+      REAL(dp), ALLOCATABLE                              :: energies(:)
+      TYPE(cp_cfm_type)                                  :: h, vec
 
       CALL timeset(routineN, handle)
-
-      !for the window truncation part
-      do_truncate = (bs_env%soc_diag_occ > 0.0_dp .OR. bs_env%soc_diag_virt > 0.0_dp)
-
-      IF (do_truncate) THEN
-         CALL SOC_ev_truncate_mos(bs_env, qs_env, ikp, eigenval_no_SOC, cfm_mos_ikp, &
-                                  band_edges, eigenval_spinor, cfm_spinor_wf_ikp)
+      n = bs_env%n_ao
+      m = window%n_mo
+      width = soc_mo%matrix_struct%nrow_global/2
+      ! The eigensolver overwrites H. Keep the shared SOC projection intact.
+      IF (m == width) THEN
+         CALL cp_cfm_create(h, soc_mo%matrix_struct)
+         CALL cp_cfm_to_cfm(soc_mo, h)
       ELSE
-         CALL SOC_ev_all_mos(bs_env, qs_env, ikp, eigenval_no_SOC, E_min, cfm_mos_ikp, &
-                             DOS, PDOS, band_edges, eigenval_spinor, cfm_spinor_wf_ikp)
-      END IF
-
-      CALL timestop(handle)
-
-   END SUBROUTINE SOC_ev
-
-! **************************************************************************************************
-!> \brief SOC second-variational diagonalization over the full 2*n_ao spinor space (no truncation
-!>        window) -- the SOC_DIAG_OCC/VIRT-truncated path lives in SOC_ev_truncate_mos.
-!> \param bs_env ...
-!> \param qs_env ...
-!> \param ikp ...
-!> \param eigenval_no_SOC non-SOC band energies (n_ao, n_kpoints, n_spin)
-!> \param E_min ...
-!> \param cfm_mos_ikp ...
-!> \param DOS ...
-!> \param PDOS ...
-!> \param band_edges ...
-!> \param eigenval_spinor ...
-!> \param cfm_spinor_wf_ikp ...
-! **************************************************************************************************
-   SUBROUTINE SOC_ev_all_mos(bs_env, qs_env, ikp, eigenval_no_SOC, E_min, cfm_mos_ikp, &
-                             DOS, PDOS, band_edges, eigenval_spinor, cfm_spinor_wf_ikp)
-
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      INTEGER                                            :: ikp
-      REAL(KIND=dp), DIMENSION(:, :, :)                  :: eigenval_no_SOC
-      REAL(KIND=dp)                                      :: E_min
-      TYPE(cp_cfm_type), DIMENSION(2)                    :: cfm_mos_ikp
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: DOS
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: PDOS
-      TYPE(band_edges_type)                              :: band_edges
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_spinor
-      TYPE(cp_cfm_type)                                  :: cfm_spinor_wf_ikp
-
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'SOC_ev_all_mos'
-
-      INTEGER                                            :: handle, homo_spinor, i_state, n_ao, n_E, &
-                                                            nkind
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_spinor_no_SOC
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: proj_mo_on_kind_spinor
-      TYPE(cp_cfm_type)                                  :: cfm_eigenvec_ikp_spinor, &
-                                                            cfm_ks_ikp_spinor, cfm_mos_ikp_spinor, &
-                                                            cfm_SOC_ikp_spinor, cfm_work_ikp_spinor
-
-      CALL timeset(routineN, handle)
-
-      n_ao = bs_env%n_ao
-      homo_spinor = bs_env%n_occ(1) + bs_env%n_occ(bs_env%n_spin)
-      CALL get_qs_env(qs_env, nkind=nkind)
-
-      CALL cp_cfm_create(cfm_ks_ikp_spinor, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_SOC_ikp_spinor, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_mos_ikp_spinor, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_work_ikp_spinor, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_eigenvec_ikp_spinor, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-
-      ALLOCATE (eigenval_spinor_no_SOC(2*n_ao))
-      ALLOCATE (proj_mo_on_kind_spinor(2*n_ao, nkind))
-      ! PDOS not yet implemented -> projection is just zero -> PDOS is zero
-      proj_mo_on_kind_spinor(:, :) = 0.0_dp
-
-      ! 1. get V^SOC_µν,σσ'(k_i)
-      SELECT CASE (bs_env%gw_implementation)
-      CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
-            ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
-
-         ! 1. get V^SOC_µν,σσ'(k_i) from V^SOC_µν,σσ'(k=0)
-         CALL cfm_ikp_from_cfm_spinor_Gamma(cfm_SOC_ikp_spinor, &
-                                            bs_env%cfm_SOC_spinor_ao(1), &
-                                            bs_env%fm_s_Gamma%matrix_struct, &
-                                            ikp, qs_env, bs_env%kpoints_DOS, "ORB")
-
-      CASE (tensor_kp, ri_rs_kp)
-
-         ! 1. V^SOC_µν,σσ'(k_i) already there
-         CALL cp_cfm_to_cfm(bs_env%cfm_SOC_spinor_ao(ikp), cfm_SOC_ikp_spinor)
-
-      END SELECT
-
-      ! 2. V^SOC_nn',σσ'(k_i) = sum_µν C^*_µn,σ(k_i) V^SOC_µν,σσ'(k_i) C_νn'(k_i),
-      !    C_µn,σ(k_i): MO coefficiencts from diagonalizing KS-matrix h^KS_nn',σσ'(k_i)
-
-      ! 2.1 build matrix C_µn,σ(k_i)
-      CALL cp_cfm_set_all(cfm_mos_ikp_spinor, z_zero)
-      CALL add_cfm_submat(cfm_mos_ikp_spinor, cfm_mos_ikp(1), 1, 1)
-      CALL add_cfm_submat(cfm_mos_ikp_spinor, cfm_mos_ikp(bs_env%n_spin), n_ao + 1, n_ao + 1)
-
-      ! 2.2 work_nν,σσ' = sum_µ C^*_µn,σ(k_i) V^SOC_µν,σσ'(k_i)
-      CALL parallel_gemm('C', 'N', 2*n_ao, 2*n_ao, 2*n_ao, z_one, &
-                         cfm_mos_ikp_spinor, cfm_SOC_ikp_spinor, &
-                         z_zero, cfm_work_ikp_spinor)
-
-      ! 2.3 V^SOC_nn',σσ'(k_i) = sum_ν work_nν,σσ' C_νn'(k_i)
-      CALL parallel_gemm('N', 'N', 2*n_ao, 2*n_ao, 2*n_ao, z_one, &
-                         cfm_work_ikp_spinor, cfm_mos_ikp_spinor, &
-                         z_zero, cfm_ks_ikp_spinor)
-
-      ! 3. remove SOC from empty levels high above the Fermi level (otherwise, numerical
-      !    problems arise because energetically very high unbound states couple to the
-      !    states around the Fermi level)
-      eigenval_spinor_no_SOC(1:n_ao) = eigenval_no_SOC(1:n_ao, ikp, 1)
-      eigenval_spinor_no_SOC(n_ao + 1:) = eigenval_no_SOC(1:n_ao, ikp, bs_env%n_spin)
-      IF (bs_env%soc_window_occ > 0.0_dp .OR. bs_env%soc_window_virt > 0.0_dp) THEN
-         CALL remove_soc_from_high_empty_levels(cfm_ks_ikp_spinor, &
-                                                bs_env%soc_window_virt, &
-                                                bs_env%soc_window_smearing, &
-                                                eigenval_spinor_no_SOC, &
-                                                bs_env%e_mid_gap_alpha_beta)
-
-      END IF
-
-      ! 4. h^G0W0+SOC_nn',σσ'(k_i) = ε_nσ^G0W0(k_i) δ_nn' δ_σσ' + V^SOC_nn',σσ'(k_i)
-      CALL cfm_add_on_diag(cfm_ks_ikp_spinor, eigenval_spinor_no_SOC)
-
-      ! 5. diagonalize h^G0W0+SOC_nn',σσ'(k_i) to get eigenvalues
-      CALL cp_cfm_heevd(cfm_ks_ikp_spinor, cfm_eigenvec_ikp_spinor, eigenval_spinor)
-
-      ! 6. DOS from spinors, no PDOS
-      IF (bs_env%do_dos_pdos) THEN
-         n_E = SIZE(DOS)
-         CALL add_to_DOS_PDOS(DOS, PDOS, eigenval_spinor, &
-                              ikp, bs_env, n_E, E_min, proj_mo_on_kind_spinor)
-      END IF
-
-      ! 7. valence band max. (VBM), conduction band min. (CBM) and direct bandgap (DBG)
-      band_edges%VBM = MAX(band_edges%VBM, eigenval_spinor(homo_spinor))
-      band_edges%CBM = MIN(band_edges%CBM, eigenval_spinor(homo_spinor + 1))
-      band_edges%DBG = MIN(band_edges%DBG, eigenval_spinor(homo_spinor + 1) &
-                           - eigenval_spinor(homo_spinor))
-
-      ! Only LDOS and the spin texture consume the AO spinor wavefunctions.
-      CALL cp_cfm_set_all(cfm_spinor_wf_ikp, z_zero)
-      IF (bs_env%do_ldos .OR. bs_env%do_spin_texture) THEN
-         CALL parallel_gemm('N', 'N', 2*n_ao, 2*n_ao, 2*n_ao, z_one, &
-                            cfm_mos_ikp_spinor, cfm_eigenvec_ikp_spinor, &
-                            z_zero, cfm_spinor_wf_ikp)
-      END IF
-      IF (bs_env%do_spin_texture) THEN
-         IF (ALLOCATED(bs_env%soc_wf_state_index)) DEALLOCATE (bs_env%soc_wf_state_index)
-         ALLOCATE (bs_env%soc_wf_state_index(2*n_ao))
-         DO i_state = 1, 2*n_ao
-            bs_env%soc_wf_state_index(i_state) = i_state
+         CALL cp_cfm_create(h, soc_mo%matrix_struct, nrow=2*m, ncol=2*m, set_zero=.TRUE.)
+         DO j = 0, 1
+            DO i = 0, j
+               CALL cp_cfm_to_cfm(soc_mo, h, m, m, 1 + window%offset + i*width, &
+                                  1 + window%offset + j*width, 1 + i*m, 1 + j*m)
+            END DO
          END DO
       END IF
 
-      CALL cp_cfm_release(cfm_ks_ikp_spinor)
-      CALL cp_cfm_release(cfm_SOC_ikp_spinor)
-      CALL cp_cfm_release(cfm_work_ikp_spinor)
-      CALL cp_cfm_release(cfm_eigenvec_ikp_spinor)
-      CALL cp_cfm_release(cfm_mos_ikp_spinor)
-
-      CALL timestop(handle)
-
-   END SUBROUTINE SOC_ev_all_mos
-
-! **************************************************************************************************
-!> \brief SOC second-variational diagonalization truncated to an energy window of SOC_DIAG_OCC
-!>        occupied and SOC_DIAG_VIRT virtual states around the Fermi level -- the untruncated, full
-!>        2*n_ao spinor-space path lives in SOC_ev_all_mos.
-!> \param bs_env ...
-!> \param qs_env ...
-!> \param ikp ...
-!> \param eigenval_no_SOC non-SOC band energies (n_ao, n_kpoints, n_spin)
-!> \param cfm_mos_ikp ...
-!> \param band_edges ...
-!> \param eigenval_spinor ...
-!> \param cfm_spinor_wf_ikp ...
-! **************************************************************************************************
-   SUBROUTINE SOC_ev_truncate_mos(bs_env, qs_env, ikp, eigenval_no_SOC, cfm_mos_ikp, &
-                                  band_edges, eigenval_spinor, cfm_spinor_wf_ikp)
-
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      INTEGER                                            :: ikp
-      REAL(KIND=dp), DIMENSION(:, :, :)                  :: eigenval_no_SOC
-      TYPE(cp_cfm_type), DIMENSION(2)                    :: cfm_mos_ikp
-      TYPE(band_edges_type)                              :: band_edges
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_spinor
-      TYPE(cp_cfm_type)                                  :: cfm_spinor_wf_ikp
-
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'SOC_ev_truncate_mos'
-
-      INTEGER :: handle, homo_used, mo_index_start_1, mo_index_start_2, n_ao, n_window, &
-         n_window2tot, nocc, nocc_sp1, nocc_sp2, nvirt, nvirt_sp1, nvirt_sp2
-      REAL(KIND=dp)                                      :: e_homo_k, e_lumo_k, e_occ_min, e_virt_max
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eig_win_sorted
-      TYPE(cp_cfm_type)                                  :: cfm_eigenvec_ikp_spinor, &
-                                                            cfm_ks_ikp_spinor, cfm_mos_ikp_spinor, &
-                                                            cfm_SOC_ikp_spinor, cfm_work_ikp_spinor
-      TYPE(cp_fm_struct_type), POINTER                   :: fst_mos, fst_wa, fst_ww
-      TYPE(cp_fm_type)                                   :: fm_src_im, fm_src_re, fm_tgt_im, &
-                                                            fm_tgt_re
-
-      CALL timeset(routineN, handle)
-
-      n_ao = bs_env%n_ao
-
-      ! Energy window per k-point: keep the non-SOC states in [E_HOMO(k) - SOC_DIAG_OCC, E_HOMO(k)]
-      ! and [E_LUMO(k), E_LUMO(k) + SOC_DIAG_VIRT], where E_HOMO(k)/E_LUMO(k) are the k-local
-      ! non-SOC edges at the smearing-independent electron count n_occ. Eigenvalues are
-      ! ascending, so the counts give contiguous index ranges; both spins share one window size
-      ! (the larger of the two counts). An unset (<= 0) SOC_DIAG_OCC or SOC_DIAG_VIRT keeps all
-      ! occupied or all virtual states, respectively.
-      CPASSERT(bs_env%n_occ(1) >= 1 .AND. bs_env%n_occ(1) < n_ao)
-      CPASSERT(bs_env%n_occ(2) >= 1 .AND. bs_env%n_occ(2) < n_ao)
-      e_homo_k = MAX(eigenval_no_SOC(bs_env%n_occ(1), ikp, 1), &
-                     eigenval_no_SOC(bs_env%n_occ(bs_env%n_spin), ikp, bs_env%n_spin))
-      e_lumo_k = MIN(eigenval_no_SOC(bs_env%n_occ(1) + 1, ikp, 1), &
-                     eigenval_no_SOC(bs_env%n_occ(bs_env%n_spin) + 1, ikp, bs_env%n_spin))
-      e_occ_min = -HUGE(1.0_dp)
-      IF (bs_env%soc_diag_occ > 0.0_dp) e_occ_min = e_homo_k - bs_env%soc_diag_occ
-      e_virt_max = HUGE(1.0_dp)
-      IF (bs_env%soc_diag_virt > 0.0_dp) e_virt_max = e_lumo_k + bs_env%soc_diag_virt
-      nocc_sp1 = COUNT(eigenval_no_SOC(1:bs_env%n_occ(1), ikp, 1) >= e_occ_min)
-      nocc_sp2 = COUNT(eigenval_no_SOC(1:bs_env%n_occ(bs_env%n_spin), ikp, bs_env%n_spin) >= &
-                       e_occ_min)
-      nvirt_sp1 = COUNT(eigenval_no_SOC(bs_env%n_occ(1) + 1:n_ao, ikp, 1) <= e_virt_max)
-      nvirt_sp2 = COUNT(eigenval_no_SOC(bs_env%n_occ(bs_env%n_spin) + 1:n_ao, ikp, bs_env%n_spin) <= &
-                        e_virt_max)
-      ! safety net only: with the k-local reference both counts are >= 1 by construction
-      nocc = MAX(nocc_sp1, nocc_sp2, 1)
-      nvirt = MAX(nvirt_sp1, nvirt_sp2, 1)
-
-      IF (bs_env%unit_nr > 0) THEN
-         WRITE (bs_env%unit_nr, '(T2,A,I6,A,I6,A,I6,A,F10.3,A,F10.3,A)') &
-            'SOC_DIAG window, k-point', ikp, ':', nocc, ' occ +', nvirt, &
-            ' virt states per spin  (E_HOMO(k), E_LUMO(k) =', e_homo_k*evolt, ',', &
-            e_lumo_k*evolt, ' eV)'
+      ALLOCATE (energies(2*m))
+      DO i = 1, 2
+         first = window%first(i)
+         energies(1 + (i - 1)*m:i*m) = eigenval_no_SOC(first:first + m - 1, ikp, MIN(i, bs_env%n_spin))
+      END DO
+      ! SOC_DIAG takes precedence over SOC_WINDOW even when its window spans all states.
+      IF (bs_env%soc_diag_occ <= 0.0_dp .AND. bs_env%soc_diag_virt <= 0.0_dp .AND. &
+          (bs_env%soc_window_occ > 0.0_dp .OR. bs_env%soc_window_virt > 0.0_dp)) THEN
+         CALL remove_soc_from_high_empty_levels(h, bs_env%soc_window_virt, bs_env%soc_window_smearing, &
+                                                energies, bs_env%e_mid_gap_alpha_beta)
       END IF
-      CPASSERT(nocc <= bs_env%n_occ(1))
-      CPASSERT(nocc <= bs_env%n_occ(bs_env%n_spin))
-      CPASSERT(nvirt <= n_ao - bs_env%n_occ(1))
-      CPASSERT(nvirt <= n_ao - bs_env%n_occ(bs_env%n_spin))
-      CPASSERT(.NOT. bs_env%do_dos_pdos)
+      CALL cfm_add_on_diag(h, energies)
+      CALL cp_cfm_create(vec, h%matrix_struct)
+      CALL cp_cfm_heevd(h, vec, energies)
+      CALL cp_cfm_release(h)
 
-      mo_index_start_1 = bs_env%n_occ(1) - nocc + 1
-      mo_index_start_2 = bs_env%n_occ(bs_env%n_spin) - nocc + 1
-      n_window = nocc + nvirt
-      n_window2tot = 2*n_window
-
-      NULLIFY (fst_ww, fst_wa, fst_mos)
-      CALL cp_fm_struct_create(fst_ww, nrow_global=n_window2tot, ncol_global=n_window2tot, &
-                               template_fmstruct=bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_fm_struct_create(fst_wa, nrow_global=n_window2tot, ncol_global=2*n_ao, &
-                               template_fmstruct=bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_fm_struct_create(fst_mos, nrow_global=2*n_ao, ncol_global=n_window2tot, &
-                               template_fmstruct=bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_ks_ikp_spinor, fst_ww)
-      CALL cp_cfm_create(cfm_eigenvec_ikp_spinor, fst_ww)
-      CALL cp_cfm_create(cfm_work_ikp_spinor, fst_wa)
-      CALL cp_cfm_create(cfm_SOC_ikp_spinor, bs_env%cfm_SOC_spinor_ao(1)%matrix_struct)
-      CALL cp_cfm_create(cfm_mos_ikp_spinor, fst_mos)
-
-      ! 1. get V^SOC_µν,σσ'(k_i)
-      SELECT CASE (bs_env%gw_implementation)
-      CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
-            ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
-
-         ! 1. get V^SOC_µν,σσ'(k_i) from V^SOC_µν,σσ'(k=0)
-         CALL cfm_ikp_from_cfm_spinor_Gamma(cfm_SOC_ikp_spinor, &
-                                            bs_env%cfm_SOC_spinor_ao(1), &
-                                            bs_env%fm_s_Gamma%matrix_struct, &
-                                            ikp, qs_env, bs_env%kpoints_DOS, "ORB")
-
-      CASE (tensor_kp, ri_rs_kp)
-
-         ! 1. V^SOC_µν,σσ'(k_i) already there
-         CALL cp_cfm_to_cfm(bs_env%cfm_SOC_spinor_ao(ikp), cfm_SOC_ikp_spinor)
-
-      END SELECT
-
-      ! 2. V^SOC_nn',σσ'(k_i) = sum_µν C^*_µn,σ(k_i) V^SOC_µν,σσ'(k_i) C_νn'(k_i),
-      !    C_µn,σ(k_i): MO coefficiencts from diagonalizing KS-matrix h^KS_nn',σσ'(k_i)
-
-      ! 2.1 build matrix C_µn,σ(k_i)
-      CALL cp_cfm_set_all(cfm_mos_ikp_spinor, z_zero)
-      ! get_cfm_submat/add_cfm_submat only copy SQUARE blocks, so the rectangular
-      ! (n_ao x n_window) column windows are copied with cp_fm_to_fm_submat (separate
-      ! nrow/ncol) on the real and imaginary parts separately, then recombined.
-      CALL cp_fm_create(fm_src_re, cfm_mos_ikp(1)%matrix_struct)
-      CALL cp_fm_create(fm_src_im, cfm_mos_ikp(1)%matrix_struct)
-      CALL cp_fm_create(fm_tgt_re, fst_mos)
-      CALL cp_fm_create(fm_tgt_im, fst_mos)
-      CALL cp_fm_set_all(fm_tgt_re, 0.0_dp)
-      CALL cp_fm_set_all(fm_tgt_im, 0.0_dp)
-      ! spin 1: MO columns mo_index_start_1..mo_index_start_1+n_window-1 -> rows 1..n_ao, cols 1..n_window
-      CALL cp_cfm_to_fm(cfm_mos_ikp(1), fm_src_re, fm_src_im)
-      CALL cp_fm_to_fm_submat(msource=fm_src_re, mtarget=fm_tgt_re, nrow=n_ao, ncol=n_window, &
-                              s_firstrow=1, s_firstcol=mo_index_start_1, t_firstrow=1, t_firstcol=1)
-      CALL cp_fm_to_fm_submat(msource=fm_src_im, mtarget=fm_tgt_im, nrow=n_ao, ncol=n_window, &
-                              s_firstrow=1, s_firstcol=mo_index_start_1, t_firstrow=1, t_firstcol=1)
-
-      ! spin 2: MO columns mo_index_start_2..mo_index_start_2+n_window-1 -> rows n_ao+1..2*n_ao, cols n_window+1..2*n_window
-      CALL cp_cfm_to_fm(cfm_mos_ikp(bs_env%n_spin), fm_src_re, fm_src_im)
-      CALL cp_fm_to_fm_submat(msource=fm_src_re, mtarget=fm_tgt_re, nrow=n_ao, ncol=n_window, &
-                              s_firstrow=1, s_firstcol=mo_index_start_2, t_firstrow=n_ao + 1, t_firstcol=n_window + 1)
-      CALL cp_fm_to_fm_submat(msource=fm_src_im, mtarget=fm_tgt_im, nrow=n_ao, ncol=n_window, &
-                              s_firstrow=1, s_firstcol=mo_index_start_2, t_firstrow=n_ao + 1, t_firstcol=n_window + 1)
-
-      CALL cp_fm_to_cfm(fm_tgt_re, fm_tgt_im, cfm_mos_ikp_spinor)
-
-      CALL cp_fm_release(fm_src_re)
-      CALL cp_fm_release(fm_src_im)
-      CALL cp_fm_release(fm_tgt_re)
-      CALL cp_fm_release(fm_tgt_im)
-
-      ! 2.2 work_nν,σσ' = sum_µ C^*_µn,σ(k_i) V^SOC_µν,σσ'(k_i)
-      CALL parallel_gemm('C', 'N', n_window2tot, 2*n_ao, 2*n_ao, z_one, &
-                         cfm_mos_ikp_spinor, cfm_SOC_ikp_spinor, &
-                         z_zero, cfm_work_ikp_spinor)
-      ! 2.3 V^SOC_nn',σσ'(k_i) = sum_ν work_nν,σσ' C_νn'(k_i)
-      CALL parallel_gemm('N', 'N', n_window2tot, n_window2tot, 2*n_ao, z_one, &
-                         cfm_work_ikp_spinor, cfm_mos_ikp_spinor, &
-                         z_zero, cfm_ks_ikp_spinor)
-
-      ! 3. SOC_WINDOW_OCC/VIRT is not applied here: the SOC_DIAG window already restricts SOC
-
-      ! 4. h^G0W0+SOC_nn',σσ'(k_i) = ε_nσ^G0W0(k_i) δ_nn' δ_σσ' + V^SOC_nn',σσ'(k_i)
-      CALL cfm_add_on_diag(cfm_ks_ikp_spinor, &
-                           [eigenval_no_SOC(mo_index_start_1:mo_index_start_1 + n_window - 1, ikp, 1), &
-                            eigenval_no_SOC(mo_index_start_2:mo_index_start_2 + n_window - 1, ikp, bs_env%n_spin)])
-
-      ! 5. diagonalize h^G0W0+SOC_nn',σσ'(k_i) to get eigenvalues
-      ALLOCATE (eig_win_sorted(n_window2tot))
-
-      CALL cp_cfm_heevd(cfm_ks_ikp_spinor, cfm_eigenvec_ikp_spinor, eig_win_sorted)
-
-      ! 6. merge window eigenvalues with the unchanged non-SOC eigenvalues outside the window
-      IF (ALLOCATED(bs_env%soc_wf_state_index)) DEALLOCATE (bs_env%soc_wf_state_index)
-      ALLOCATE (bs_env%soc_wf_state_index(n_window2tot))
-      CALL fill_truncated_eigenval_spinor(eigenval_no_SOC, eig_win_sorted, ikp, bs_env%n_spin, &
-                                          n_ao, mo_index_start_1, mo_index_start_2, n_window, &
-                                          n_window2tot, eigenval_spinor, bs_env%soc_wf_state_index)
-
-      ! 7. valence band max. (VBM), conduction band min. (CBM) and direct bandgap (DBG),
-      !    taken from the merged spectrum at the smearing-independent spinor electron count
-      !    (not a window-local index): SOC can move states across the occupied/virtual boundary.
-      homo_used = bs_env%n_occ(1) + bs_env%n_occ(bs_env%n_spin)
-      band_edges%VBM = MAX(band_edges%VBM, eigenval_spinor(homo_used))
-      band_edges%CBM = MIN(band_edges%CBM, eigenval_spinor(homo_used + 1))
-      band_edges%DBG = MIN(band_edges%DBG, eigenval_spinor(homo_used + 1) - eigenval_spinor(homo_used))
-
-      ! 8. spinor wavefunctions of the window states (columns 1..n_window2tot, ordered as
-      !    eig_win_sorted); only needed for the spin texture. LDOS is unsupported here.
-      CALL cp_cfm_set_all(cfm_spinor_wf_ikp, z_zero)
-      CPASSERT(.NOT. bs_env%do_ldos)
-      IF (bs_env%do_spin_texture) THEN
-         CALL parallel_gemm('N', 'N', 2*n_ao, n_window2tot, n_window2tot, z_one, &
-                            cfm_mos_ikp_spinor, cfm_eigenvec_ikp_spinor, &
-                            z_zero, cfm_spinor_wf_ikp)
+      IF (m < n) THEN
+         ALLOCATE (state_index(2*m))
+         CALL fill_truncated_eigenval_spinor(eigenval_no_SOC, energies, ikp, bs_env%n_spin, n, &
+                                             window%first(1), window%first(2), m, 2*m, &
+                                             eigenval_spinor, state_index)
+      ELSE
+         eigenval_spinor(:) = energies
+      END IF
+      IF (PRESENT(spinor_wf) .AND. bs_env%do_spin_texture) THEN
+         IF (m == n) ALLOCATE (state_index(2*n), SOURCE=[(i, i=1, 2*n)])
+         CALL MOVE_ALLOC(state_index, bs_env%soc_wf_state_index)
       END IF
 
-      CALL cp_cfm_release(cfm_ks_ikp_spinor)
-      CALL cp_cfm_release(cfm_SOC_ikp_spinor)
-      CALL cp_cfm_release(cfm_work_ikp_spinor)
-      CALL cp_cfm_release(cfm_eigenvec_ikp_spinor)
-      CALL cp_cfm_release(cfm_mos_ikp_spinor)
+      IF (bs_env%do_dos_pdos .AND. ikp <= bs_env%nkp_only_DOS) THEN
+         CALL add_to_DOS_PDOS(DOS, PDOS, eigenval_spinor, ikp, bs_env, SIZE(DOS), E_min)
+      END IF
+      homo = bs_env%n_occ(1) + bs_env%n_occ(bs_env%n_spin)
+      band_edges%VBM = MAX(band_edges%VBM, eigenval_spinor(homo))
+      band_edges%CBM = MIN(band_edges%CBM, eigenval_spinor(homo + 1))
+      band_edges%DBG = MIN(band_edges%DBG, eigenval_spinor(homo + 1) - eigenval_spinor(homo))
 
-      CALL cp_fm_struct_release(fst_ww)
-      CALL cp_fm_struct_release(fst_wa)
-      CALL cp_fm_struct_release(fst_mos)
-
+      IF (PRESENT(spinor_wf) .AND. (bs_env%do_ldos .OR. bs_env%do_spin_texture)) THEN
+         IF (m < n) CALL cp_cfm_set_all(spinor_wf, z_zero)
+         DO i = 1, 2
+            s = MIN(i, bs_env%n_spin)
+            CALL parallel_gemm('N', 'N', n, 2*m, m, z_one, mos(s), vec, z_zero, spinor_wf, &
+                               a_first_col=window%first(i), b_first_row=1 + (i - 1)*m, c_first_row=1 + (i - 1)*n)
+         END DO
+      END IF
+      CALL cp_cfm_release(vec)
       CALL timestop(handle)
+   END SUBROUTINE SOC_ev
 
-   END SUBROUTINE SOC_ev_truncate_mos
 ! **************************************************************************************************
 !> \brief ...
 !> \param eigenval_no_SOC non-SOC band energies (n_ao, n_kpoints, n_spin)
@@ -2560,7 +2369,7 @@ CONTAINS
                                              mo_index_start_1, mo_index_start_2, n_window, &
                                              n_window2tot, eigenval_spinor, win_state_index)
       REAL(KIND=dp), DIMENSION(:, :, :)                  :: eigenval_no_SOC
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eig_win_sorted
+      REAL(KIND=dp), INTENT(IN)                          :: eig_win_sorted(:)
       INTEGER                                            :: ikp, n_spin, n_ao, mo_index_start_1, &
                                                             mo_index_start_2, n_window, &
                                                             n_window2tot
@@ -2662,7 +2471,7 @@ CONTAINS
          END IF
       END DO
 
-      DEALLOCATE (below_merged, above_merged, eig_win_sorted)
+      DEALLOCATE (below_merged, above_merged)
 
       CALL timestop(handle)
 
@@ -2677,7 +2486,7 @@ CONTAINS
 !> \param bs_env ...
 !> \param n_E ...
 !> \param E_min ...
-!> \param proj_mo_on_kind ...
+!> \param proj_mo_on_kind orbital weights by atom kind, omitted for spinor DOS
 ! **************************************************************************************************
    SUBROUTINE add_to_DOS_PDOS(DOS, PDOS, eigenval, ikp, bs_env, n_E, E_min, proj_mo_on_kind)
 
@@ -2688,12 +2497,13 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       INTEGER                                            :: n_E
       REAL(KIND=dp)                                      :: E_min
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: proj_mo_on_kind
+      REAL(dp), INTENT(IN), OPTIONAL                     :: proj_mo_on_kind(:, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'add_to_DOS_PDOS'
 
       INTEGER                                            :: handle, i_E, i_kind, i_mo, n_mo, nkind
-      REAL(KIND=dp)                                      :: broadening, energy, energy_step_DOS, wkp
+      REAL(KIND=dp)                                      :: broadening, energy, energy_step_DOS, &
+                                                            peak, wkp
 
       CALL timeset(routineN, handle)
 
@@ -2701,22 +2511,20 @@ CONTAINS
       broadening = bs_env%broadening_DOS
 
       n_mo = SIZE(eigenval)
-      nkind = SIZE(proj_mo_on_kind, 2)
+      nkind = 0
+      IF (PRESENT(proj_mo_on_kind)) nkind = SIZE(proj_mo_on_kind, 2)
 
       ! normalize to closed-shell / open-shell
       wkp = bs_env%kpoints_DOS%wkp(ikp)*bs_env%spin_degeneracy
       DO i_E = 1, n_E
          energy = E_min + i_E*energy_step_DOS
          DO i_mo = 1, n_mo
-            ! DOS
-            DOS(i_E) = DOS(i_E) + wkp*Gaussian(energy - eigenval(i_mo), broadening)
-
-            ! PDOS
+            peak = Gaussian(energy - eigenval(i_mo), broadening)
+            IF (peak <= 0.0_dp) CYCLE
+            DOS(i_E) = DOS(i_E) + wkp*peak
             DO i_kind = 1, nkind
                IF (proj_mo_on_kind(i_mo, i_kind) > 0.0_dp) THEN
-                  PDOS(i_E, i_kind) = PDOS(i_E, i_kind) + &
-                                      proj_mo_on_kind(i_mo, i_kind)*wkp* &
-                                      Gaussian(energy - eigenval(i_mo), broadening)
+                  PDOS(i_E, i_kind) = PDOS(i_E, i_kind) + proj_mo_on_kind(i_mo, i_kind)*wkp*peak
                END IF
             END DO
          END DO
@@ -3258,166 +3066,46 @@ CONTAINS
    END FUNCTION Gaussian
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param proj_mo_on_kind ...
-!> \param qs_env ...
-!> \param cfm_mos ...
-!> \param cfm_s ...
+!> \brief Mulliken populations by atom kind from the rows of C and S C.
+!> \param proj_mo_on_kind real populations indexed by MO and atom kind
+!> \param kind_of_row atom kind for each locally owned AO row
+!> \param cfm_mos MO coefficients C
+!> \param cfm_s overlap matrix S
+!> \param cfm_work workspace for S C with the same layout as C
 ! **************************************************************************************************
-   SUBROUTINE compute_proj_mo_on_kind(proj_mo_on_kind, qs_env, cfm_mos, cfm_s)
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: proj_mo_on_kind
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(cp_cfm_type)                                  :: cfm_mos, cfm_s
+   SUBROUTINE compute_proj_mo_on_kind(proj_mo_on_kind, kind_of_row, cfm_mos, cfm_s, cfm_work)
+      REAL(dp), CONTIGUOUS, INTENT(OUT)                  :: proj_mo_on_kind(:, :)
+      INTEGER, INTENT(IN)                                :: kind_of_row(:)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: cfm_mos, cfm_s
+      TYPE(cp_cfm_type), INTENT(INOUT)                   :: cfm_work
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_proj_mo_on_kind'
 
-      INTEGER                                            :: handle, i_atom, i_global, i_kind, i_row, &
-                                                            j_col, n_ao, n_mo, ncol_local, nkind, &
-                                                            nrow_local
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_from_bf, kind_of
-      INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
-      TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
-      TYPE(cp_cfm_type)                                  :: cfm_proj, cfm_s_i_kind, cfm_work
-      TYPE(cp_fm_type)                                   :: fm_proj_im, fm_proj_re
+      INTEGER                                            :: handle, i, ikind, imo, j, n_ao, n_mo, &
+                                                            ncol_local
+      INTEGER, POINTER                                   :: col_indices(:)
 
       CALL timeset(routineN, handle)
 
-      CALL get_qs_env(qs_env, atomic_kind_set=atomic_kind_set, nkind=nkind)
-      CALL get_atomic_kind_set(atomic_kind_set, kind_of=kind_of)
+      CALL cp_cfm_get_info(cfm_mos, nrow_global=n_ao, ncol_global=n_mo, &
+                           ncol_local=ncol_local, col_indices=col_indices)
+      CALL parallel_gemm('N', 'N', n_ao, n_mo, n_ao, z_one, cfm_s, cfm_mos, z_zero, cfm_work)
 
-      CALL cp_cfm_get_info(matrix=cfm_mos, &
-                           nrow_global=n_mo, &
-                           nrow_local=nrow_local, &
-                           ncol_local=ncol_local, &
-                           row_indices=row_indices, &
-                           col_indices=col_indices)
-
-      n_ao = qs_env%bs_env%n_ao
-
-      ALLOCATE (atom_from_bf(n_ao))
-      CALL get_atom_index_from_basis_function_index(qs_env, atom_from_bf, n_ao, "ORB")
-
-      proj_mo_on_kind(:, :) = 0.0_dp
-
-      CALL cp_cfm_create(cfm_s_i_kind, cfm_s%matrix_struct)
-      CALL cp_cfm_create(cfm_work, cfm_s%matrix_struct)
-      CALL cp_cfm_create(cfm_proj, cfm_s%matrix_struct)
-      CALL cp_fm_create(fm_proj_re, cfm_s%matrix_struct)
-      CALL cp_fm_create(fm_proj_im, cfm_s%matrix_struct)
-
-      DO i_kind = 1, nkind
-
-         CALL cp_cfm_to_cfm(cfm_s, cfm_s_i_kind)
-
-         ! set entries in overlap matrix to zero which do not belong to atoms of i_kind
-         DO j_col = 1, ncol_local
-            DO i_row = 1, nrow_local
-
-               i_global = row_indices(i_row)
-
-               IF (i_global <= n_ao) THEN
-                  i_atom = atom_from_bf(i_global)
-               ELSE IF (i_global <= 2*n_ao) THEN
-                  i_atom = atom_from_bf(i_global - n_ao)
-               ELSE
-                  CPABORT("Wrong indices.")
-               END IF
-
-               IF (i_kind /= kind_of(i_atom)) THEN
-                  cfm_s_i_kind%local_data(i_row, j_col) = z_zero
-               END IF
-
-            END DO
+      ! A kind projector selects rows of S C. All kinds share the same product.
+      proj_mo_on_kind = 0.0_dp
+      DO j = 1, ncol_local
+         imo = col_indices(j)
+         DO i = 1, SIZE(kind_of_row)
+            ikind = kind_of_row(i)
+            proj_mo_on_kind(imo, ikind) = proj_mo_on_kind(imo, ikind) + &
+                                          REAL(CONJG(cfm_mos%local_data(i, j))*cfm_work%local_data(i, j), dp)
          END DO
-
-         CALL parallel_gemm('N', 'N', n_mo, n_mo, n_mo, z_one, &
-                            cfm_s_i_kind, cfm_mos, z_zero, cfm_work)
-         CALL parallel_gemm('C', 'N', n_mo, n_mo, n_mo, z_one, &
-                            cfm_mos, cfm_work, z_zero, cfm_proj)
-
-         CALL cp_cfm_to_fm(cfm_proj, fm_proj_re, fm_proj_im)
-
-         CALL cp_fm_get_diag(fm_proj_im, proj_mo_on_kind(:, i_kind))
-         CALL cp_fm_get_diag(fm_proj_re, proj_mo_on_kind(:, i_kind))
-
-      END DO ! i_kind
-
-      CALL cp_cfm_release(cfm_s_i_kind)
-      CALL cp_cfm_release(cfm_work)
-      CALL cp_cfm_release(cfm_proj)
-      CALL cp_fm_release(fm_proj_re)
-      CALL cp_fm_release(fm_proj_im)
+      END DO
+      CALL cfm_mos%matrix_struct%para_env%sum(proj_mo_on_kind)
 
       CALL timestop(handle)
 
    END SUBROUTINE compute_proj_mo_on_kind
-
-! **************************************************************************************************
-!> \brief ...
-!> \param cfm_spinor_ikp ...
-!> \param cfm_spinor_Gamma ...
-!> \param fm_struct_non_spinor ...
-!> \param ikp ...
-!> \param qs_env ...
-!> \param kpoints ...
-!> \param basis_type ...
-! **************************************************************************************************
-   SUBROUTINE cfm_ikp_from_cfm_spinor_Gamma(cfm_spinor_ikp, cfm_spinor_Gamma, fm_struct_non_spinor, &
-                                            ikp, qs_env, kpoints, basis_type)
-      TYPE(cp_cfm_type)                                  :: cfm_spinor_ikp, cfm_spinor_Gamma
-      TYPE(cp_fm_struct_type), POINTER                   :: fm_struct_non_spinor
-      INTEGER                                            :: ikp
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(kpoint_type), POINTER                         :: kpoints
-      CHARACTER(LEN=*)                                   :: basis_type
-
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'cfm_ikp_from_cfm_spinor_Gamma'
-
-      INTEGER                                            :: handle, i_block, i_offset, j_block, &
-                                                            j_offset, n_ao
-      TYPE(cp_cfm_type)                                  :: cfm_non_spinor_Gamma, cfm_non_spinor_ikp
-      TYPE(cp_fm_type)                                   :: fm_non_spinor_Gamma_im, &
-                                                            fm_non_spinor_Gamma_re
-
-      CALL timeset(routineN, handle)
-
-      CALL cp_cfm_create(cfm_non_spinor_Gamma, fm_struct_non_spinor)
-      CALL cp_cfm_create(cfm_non_spinor_ikp, fm_struct_non_spinor)
-      CALL cp_fm_create(fm_non_spinor_Gamma_re, fm_struct_non_spinor)
-      CALL cp_fm_create(fm_non_spinor_Gamma_im, fm_struct_non_spinor)
-
-      CALL cp_cfm_get_info(cfm_non_spinor_Gamma, nrow_global=n_ao)
-
-      CALL cp_cfm_set_all(cfm_spinor_ikp, z_zero)
-
-      DO i_block = 0, 1
-         DO j_block = 0, 1
-            i_offset = i_block*n_ao + 1
-            j_offset = j_block*n_ao + 1
-            CALL get_cfm_submat(cfm_non_spinor_Gamma, cfm_spinor_Gamma, i_offset, j_offset)
-            CALL cp_cfm_to_fm(cfm_non_spinor_Gamma, fm_non_spinor_Gamma_re, fm_non_spinor_Gamma_im)
-
-            ! transform real part of Gamma-point matrix to ikp
-            CALL cfm_ikp_from_fm_Gamma(cfm_non_spinor_ikp, fm_non_spinor_Gamma_re, &
-                                       ikp, qs_env, kpoints, basis_type)
-            CALL add_cfm_submat(cfm_spinor_ikp, cfm_non_spinor_ikp, i_offset, j_offset)
-
-            ! transform imag part of Gamma-point matrix to ikp
-            CALL cfm_ikp_from_fm_Gamma(cfm_non_spinor_ikp, fm_non_spinor_Gamma_im, &
-                                       ikp, qs_env, kpoints, basis_type)
-            CALL add_cfm_submat(cfm_spinor_ikp, cfm_non_spinor_ikp, i_offset, j_offset, gaussi)
-
-         END DO
-      END DO
-
-      CALL cp_cfm_release(cfm_non_spinor_Gamma)
-      CALL cp_cfm_release(cfm_non_spinor_ikp)
-      CALL cp_fm_release(fm_non_spinor_Gamma_re)
-      CALL cp_fm_release(fm_non_spinor_Gamma_im)
-
-      CALL timestop(handle)
-
-   END SUBROUTINE cfm_ikp_from_cfm_spinor_Gamma
 
 ! **************************************************************************************************
 !> \brief Reconstruct a k-point operator from a real Gamma matrix using one MIC phase.
@@ -3451,7 +3139,7 @@ CONTAINS
       NULLIFY (cell, particle_set)
       CALL get_qs_env(qs_env, cell=cell, particle_set=particle_set)
       CALL fm_gamma_to_kp(cfm_ikp, fm_Gamma, cell, particle_set, atom_from_bf, &
-                          kpoints%index_to_cell, kpoints%xkp(:, ikp))
+                          kpoints%index_to_cell, kpoints%xkp(:, ikp), use_stable_pbc=.TRUE.)
 
       CALL timestop(handle)
 
@@ -3626,9 +3314,9 @@ CONTAINS
    END SUBROUTINE kpoint_init_cell_index_simple
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param qs_env ...
-!> \param bs_env ...
+!> \brief Capture Cartesian SOC components before GW releases the SCF state.
+!> \param qs_env Quickstep environment
+!> \param bs_env band-structure environment
 ! **************************************************************************************************
    SUBROUTINE soc(qs_env, bs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
@@ -3636,195 +3324,40 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'soc'
 
-      INTEGER                                            :: handle
+      INTEGER                                            :: axis, handle
+      TYPE(cp_fm_struct_type), POINTER                   :: layout
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: mat_V_SOC_xyz
+      TYPE(kpoint_type), POINTER                         :: kpoints_scf
 
       CALL timeset(routineN, handle)
 
       ! V^SOC_µν^(α),R = ħ/2 < ϕ_µ cell O | sum_ℓ ΔV_ℓ^SO(r,r') L^(α) | ϕ_ν cell R>, α = x,y,z
       ! see Hartwigsen, Goedecker, Hutter, Eq.(18), (19) (doi.org/10.1103/PhysRevB.58.3641)
-      CALL V_SOC_xyz_from_pseudopotential(qs_env, bs_env%mat_V_SOC_xyz)
-
-      ! Calculate H^SOC_µν,σσ'(k) = sum_α V^SOC_µν^(α)(k)*Pauli-matrix^(α)_σσ'
-      ! see Hartwigsen, Goedecker, Hutter, Eq.(18) (doi.org/10.1103/PhysRevB.58.3641)
+      CALL V_SOC_xyz_from_pseudopotential(qs_env, mat_V_SOC_xyz)
+      layout => bs_env%cfm_work_mo%matrix_struct
       SELECT CASE (bs_env%gw_implementation)
       CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
             ri_rs_Gamma_static_cohsex, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex)
-
-         ! H^SOC_µν,σσ' = sum_α V^SOC_µν^(α)*Pauli-matrix^(α)_σσ'
-         CALL H_KS_spinor_Gamma(bs_env)
-
+         ALLOCATE (bs_env%fm_soc_Gamma(3))
+         DO axis = 1, 3
+            CALL cp_fm_create(bs_env%fm_soc_Gamma(axis), layout)
+            CALL copy_dbcsr_to_fm(mat_V_SOC_xyz(axis, 1)%matrix, bs_env%fm_soc_Gamma(axis))
+         END DO
       CASE (tensor_kp, ri_rs_kp)
-
-         ! V^SOC_µν^(α),R -> V^SOC_µν^(α)(k); then calculate spinor H^SOC_µν,σσ'(k) (see above)
-         CALL H_KS_spinor_kp(qs_env, bs_env)
-
+         ! The band path may include off-mesh points. Mirror the real antisymmetric coefficients.
+         CALL get_qs_env(qs_env, kpoints=kpoints_scf)
+         ALLOCATE (bs_env%soc_transform)
+         CALL rskp_transform_prepare(bs_env%soc_transform, mat_V_SOC_xyz, [1, 2, 3], kpoints_scf%sab_nl, &
+                                     kpoints_scf%cell_to_index, layout, layout%para_env, backend=rskp_backend_gemm, &
+                                     xkp=bs_env%kpoints_DOS%xkp, nkp_grid=bs_env%kpoints_DOS%nkp_grid, mirror_sign=-1)
+      CASE DEFAULT
+         CPABORT("Unknown SOC representation")
       END SELECT
+      CALL dbcsr_deallocate_matrix_set(mat_V_SOC_xyz)
 
       CALL timestop(handle)
 
    END SUBROUTINE soc
-
-! **************************************************************************************************
-!> \brief ...
-!> \param bs_env ...
-! **************************************************************************************************
-   SUBROUTINE H_KS_spinor_Gamma(bs_env)
-
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'H_KS_spinor_Gamma'
-
-      INTEGER                                            :: handle, nao, s
-      TYPE(cp_fm_struct_type), POINTER                   :: str
-
-      CALL timeset(routineN, handle)
-
-      CALL cp_fm_get_info(bs_env%fm_ks_Gamma(1), nrow_global=nao)
-
-      ALLOCATE (bs_env%cfm_SOC_spinor_ao(1))
-      CALL create_cfm_double(bs_env%cfm_SOC_spinor_ao(1), fm_orig=bs_env%fm_ks_Gamma(1))
-      CALL cp_cfm_set_all(bs_env%cfm_SOC_spinor_ao(1), z_zero)
-
-      str => bs_env%fm_ks_Gamma(1)%matrix_struct
-
-      s = nao + 1
-
-      ! careful: inside add_dbcsr_submat, mat_V_SOC_xyz is multiplied by i because the real matrix
-      !          mat_V_SOC_xyz is antisymmetric as V_SOC matrix is purely imaginary and Hermitian
-      ! V_x * sigma_x: sigma_x = ((0,1),(1,0))
-      ! ud block (1,s): +i*V_x
-      CALL add_dbcsr_submat(bs_env%cfm_SOC_spinor_ao(1), bs_env%mat_V_SOC_xyz(1, 1)%matrix, &
-                            str, 1, s, z_one, .FALSE.)
-      ! du block (s,1): +i*V_x
-      CALL add_dbcsr_submat(bs_env%cfm_SOC_spinor_ao(1), bs_env%mat_V_SOC_xyz(1, 1)%matrix, &
-                            str, s, 1, z_one, .FALSE.)
-
-      ! V_y * sigma_y: sigma_y = ((0,-i),(i,0))
-      ! ud block (1,s): i*(i*V_y) = -V_y  (extra gaussi factor)
-      CALL add_dbcsr_submat(bs_env%cfm_SOC_spinor_ao(1), bs_env%mat_V_SOC_xyz(2, 1)%matrix, &
-                            str, 1, s, gaussi, .FALSE.)
-      ! du block (s,1): -i*(i*V_y) = +V_y  (extra -gaussi factor)
-      CALL add_dbcsr_submat(bs_env%cfm_SOC_spinor_ao(1), bs_env%mat_V_SOC_xyz(2, 1)%matrix, &
-                            str, s, 1, -gaussi, .FALSE.)
-
-      ! V_z * sigma_z: sigma_z = ((1,0),(0,-1))
-      ! uu block (1,1): +i*V_z
-      CALL add_dbcsr_submat(bs_env%cfm_SOC_spinor_ao(1), bs_env%mat_V_SOC_xyz(3, 1)%matrix, &
-                            str, 1, 1, z_one, .FALSE.)
-      ! dd block (s,s): -i*V_z
-      CALL add_dbcsr_submat(bs_env%cfm_SOC_spinor_ao(1), bs_env%mat_V_SOC_xyz(3, 1)%matrix, &
-                            str, s, s, -z_one, .FALSE.)
-
-      CALL timestop(handle)
-
-   END SUBROUTINE H_KS_spinor_Gamma
-
-! **************************************************************************************************
-!> \brief ...
-!> \param qs_env ...
-!> \param bs_env ...
-! **************************************************************************************************
-   SUBROUTINE H_KS_spinor_kp(qs_env, bs_env)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'H_KS_spinor_kp'
-
-      INTEGER                                            :: handle, i_dim, ikp, n_spin, &
-                                                            nkp_bs_and_DOS, s
-      INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index_scf
-      REAL(KIND=dp), DIMENSION(3)                        :: xkp
-      TYPE(cp_cfm_type)                                  :: cfm_V_SOC_xyz_ikp
-      TYPE(cp_fm_struct_type), POINTER                   :: str
-      TYPE(kpoint_type), POINTER                         :: kpoints_scf
-      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         POINTER                                         :: sab_nl
-
-      CALL timeset(routineN, handle)
-
-      nkp_bs_and_DOS = bs_env%nkp_bs_and_DOS
-      n_spin = bs_env%n_spin
-      s = bs_env%n_ao + 1
-      str => bs_env%cfm_ks_kp(1, 1)%matrix_struct
-
-      CALL cp_cfm_create(cfm_V_SOC_xyz_ikp, bs_env%cfm_work_mo%matrix_struct)
-
-      CALL alloc_cfm_double_array_1d(bs_env%cfm_SOC_spinor_ao, bs_env%cfm_ks_kp(1, 1), nkp_bs_and_DOS)
-
-      CALL get_qs_env(qs_env, kpoints=kpoints_scf)
-
-      NULLIFY (sab_nl)
-      CALL get_kpoint_info(kpoints_scf, sab_nl=sab_nl, cell_to_index=cell_to_index_scf)
-
-      DO i_dim = 1, 3
-
-         DO ikp = 1, nkp_bs_and_DOS
-
-            xkp(1:3) = bs_env%kpoints_DOS%xkp(1:3, ikp)
-
-            CALL cp_cfm_set_all(cfm_V_SOC_xyz_ikp, z_zero)
-
-            CALL rsmat_to_kp(bs_env%mat_V_SOC_xyz, i_dim, xkp, cell_to_index_scf, &
-                             sab_nl, bs_env%fm_work_mo(1), bs_env%fm_work_mo(2), cfm_V_SOC_xyz_ikp, &
-                             imag_rs_mat=.TRUE.)
-
-            ! multiply V_SOC with i because bs_env%mat_V_SOC_xyz stores imag. part (real part = 0)
-            CALL cp_cfm_scale(gaussi, cfm_V_SOC_xyz_ikp)
-
-            SELECT CASE (i_dim)
-            CASE (1)
-               ! add V^SOC_x * σ_x for σ_x = ( (0,1) (1,0) )
-               CALL add_cfm_submat(bs_env%cfm_SOC_spinor_ao(ikp), cfm_V_SOC_xyz_ikp, 1, s)
-               CALL add_cfm_submat(bs_env%cfm_SOC_spinor_ao(ikp), cfm_V_SOC_xyz_ikp, s, 1)
-            CASE (2)
-               ! add V^SOC_y * σ_y for σ_y = ( (0,-i) (i,0) )
-               CALL cp_cfm_scale(gaussi, cfm_V_SOC_xyz_ikp)
-               CALL add_cfm_submat(bs_env%cfm_SOC_spinor_ao(ikp), cfm_V_SOC_xyz_ikp, 1, s)
-               CALL cp_cfm_scale(-z_one, cfm_V_SOC_xyz_ikp)
-               CALL add_cfm_submat(bs_env%cfm_SOC_spinor_ao(ikp), cfm_V_SOC_xyz_ikp, s, 1)
-            CASE (3)
-               ! add V^SOC_z * σ_z for σ_z = ( (1,0) (0,1) )
-               CALL add_cfm_submat(bs_env%cfm_SOC_spinor_ao(ikp), cfm_V_SOC_xyz_ikp, 1, 1)
-               CALL cp_cfm_scale(-z_one, cfm_V_SOC_xyz_ikp)
-               CALL add_cfm_submat(bs_env%cfm_SOC_spinor_ao(ikp), cfm_V_SOC_xyz_ikp, s, s)
-            END SELECT
-
-         END DO
-
-      END DO ! ikp
-
-      CALL cp_cfm_release(cfm_V_SOC_xyz_ikp)
-
-      CALL timestop(handle)
-
-   END SUBROUTINE H_KS_spinor_kp
-
-! **************************************************************************************************
-!> \brief ...
-!> \param cfm_array ...
-!> \param cfm_template ...
-!> \param n ...
-! **************************************************************************************************
-   SUBROUTINE alloc_cfm_double_array_1d(cfm_array, cfm_template, n)
-      TYPE(cp_cfm_type), ALLOCATABLE, DIMENSION(:)       :: cfm_array
-      TYPE(cp_cfm_type)                                  :: cfm_template
-      INTEGER                                            :: n
-
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'alloc_cfm_double_array_1d'
-
-      INTEGER                                            :: handle, i
-
-      CALL timeset(routineN, handle)
-
-      ALLOCATE (cfm_array(n))
-      DO i = 1, n
-         CALL create_cfm_double(cfm_array(i), cfm_orig=cfm_template)
-         CALL cp_cfm_set_all(cfm_array(i), z_zero)
-      END DO
-
-      CALL timestop(handle)
-
-   END SUBROUTINE alloc_cfm_double_array_1d
 
 ! **************************************************************************************************
 !> \brief ...
@@ -4270,7 +3803,7 @@ CONTAINS
       CALL cfm_spinor_wf%matrix_struct%para_env%sum(c_t1)
       CALL cfm_spinor_wf%matrix_struct%para_env%sum(c_t2)
 
-      ! The spinor SOC Hamiltonian (H_KS_spinor_Gamma/_kp) equals sigma_y H^SOC sigma_y, i.e. its
+      ! The spinor SOC Hamiltonian in project_soc equals sigma_y H^SOC sigma_y, i.e. its
       ! spinor basis is rotated by 180 deg about y. In that basis the physical spin is
       ! sigma_y (sigma_x, sigma_y, sigma_z) sigma_y = (-sigma_x, sigma_y, -sigma_z).
       d_full(:, 2) = -d_full(:, 2)

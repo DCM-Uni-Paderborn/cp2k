@@ -144,8 +144,10 @@ MODULE qs_scf
    USE qs_charge_mixing,                ONLY: charge_mixing_scc_error
    USE qs_charges_types,                ONLY: qs_charges_type
    USE qs_density_matrices,             ONLY: calculate_density_matrix
-   USE qs_density_mixing_types,         ONLY: direct_mixing_nr,&
+   USE qs_density_mixing_types,         ONLY: broyden_mixing_nr,&
+                                              direct_mixing_nr,&
                                               gspace_mixing_nr,&
+                                              modified_broyden_mixing_nr,&
                                               no_mixing_nr
    USE qs_diis,                         ONLY: qs_diis_b_clear,&
                                               qs_diis_b_clear_kp,&
@@ -958,7 +960,7 @@ CONTAINS
             IF (do_kpoints) THEN
                CALL write_kpoints_restart(rho_ao_kp, kpoints, scf_env, dft_section, particle_set, qs_kind_set)
             ELSE
-               IF (.NOT. dft_control%mtlr_dft_with_perturbation) THEN
+               IF (dft_control%mtlr%ikind == 0) THEN
                   ! Write wavefunction restart file
                   ! A low-spin ROKS state is not invariant under separate occupied-space
                   ! rotations of the two spins. Preserve its shared orbitals in GAPW restarts.
@@ -1286,8 +1288,7 @@ CONTAINS
             DEALLOCATE (kp%mos)
             NULLIFY (kp%mos)
          END IF
-         CALL cp_fm_release(kp%pmat)
-         CALL cp_fm_release(kp%wmat)
+         CALL kp%release_density()
       END DO
       CALL mpools_release(kpoints%mpools)
       CALL kpoint_initialize_mos(kpoints, mos)
@@ -1384,8 +1385,9 @@ CONTAINS
             SELECT CASE (scf_env%method)
             CASE (general_diag_method_nr)
                IF (scf_control%diagonalization%update_method == diag_update_method_adiis .OR. &
-                   (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr)) THEN
-                  CPABORT("Augmented Bloch SCF requires STANDARD and direct or no mixing")
+                   (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr .AND. &
+                    scf_env%mixing_method /= broyden_mixing_nr .AND. scf_env%mixing_method /= modified_broyden_mixing_nr)) THEN
+                  CPABORT("Augmented Bloch SCF requires STANDARD and direct, Broyden or no mixing")
                END IF
             CASE (ot_method_nr)
                IF (scf_env%mixing_method /= no_mixing_nr .OR. dft_control%smear .OR. scf_control%smear%do_smear) THEN

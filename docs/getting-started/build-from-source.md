@@ -265,12 +265,14 @@ Usage: make_cp2k.sh [-ase ASE_VERSION]
                     [-ip | --install_path PATH]
                     [-j #PROCESSES]
                     [-mpi | --mpi_mode (mpich | no | openmpi)]
+                    [-ntcc | --no_test_cmake_config]
                     [-np | --num_packages #PACKAGES]
                     [-opencl]
                     [-pc | --print_config]
                     [-preset (asan | native-gnu-x86_64 | native-gnu-arm64 | native-intel | none)]
                     [-rc | --rebuild_cp2k]
                     [-si | --system_info]
+                    [-sp | --spack_path PATH]
                     [-t | --test "TESTOPTS"]
                     [-ta | --test_ase]
                     [-tc | --test_coverage]
@@ -284,7 +286,7 @@ Flags:
  -ase                  : Build CP2K with ASE support
  --build_deps          : Force a rebuild of all CP2K dependencies from scratch (removes the spack folder)
  --build_deps_only     : Rebuild ONLY the CP2K dependencies from scratch (removes the spack folder)
- --build_path          : Define the CP2K build path (default: ${CP2K_ROOT})
+ --build_path          : Define the path in which the build folder is created (default: ${CP2K_ROOT})
  --build_static_libcp2k: Build a static CP2K library libcp2k.a instead of the default shared one libcp2k.so
  --build_type          : Set preferred CMake build type for CP2K (default: "Release")
  --check_conventions   : Check compliance with CP2K's coding conventions
@@ -301,12 +303,15 @@ Flags:
  -j                    : Maximum number of processes (CPU cores) used in parallel
                          (default: number of available CPU cores independent of OMP_NUM_THREADS)
  --mpi_mode            : Set preferred MPI mode (default: "mpich")
+ --no_test_cmake_config: Skip the test of the installed CMake package config of CP2K (find_package(cp2k))
  --num_packages        : Maximum number of packages built by spack in parallel (default: 2)
  -opencl               : Enable the use of the Open Computing Language (OpenCL)
- -preset               : Use a CMake configure preset, see "cmake --list-presets" (default: native-gnu-x86_64)
+ -preset               : Use a CMake configure preset, see "cmake --list-presets" (default: native-gnu-arm64 on Arm64, otherwise native-gnu-x86_64)
  --print_config        : Print the resolved configuration (options.conf) as KEY=value lines to stdout
                          and quit without building anything (all other output goes to stderr)
  --rebuild_cp2k        : Rebuild CP2K: removes the build folder (default: no)
+ --spack_path          : Define the path in which the spack folder with the CP2K dependencies is created
+                         (default: the path defined by --build_path)
  --system_info         : Print information about the system (OS, hardware, tools) and quit,
                          e.g. to be included in a bug report
  --test                : Perform a regression test run after a successful build
@@ -317,6 +322,7 @@ Flags:
  --use_cache           : Use a "folder", a "MinIO" object storage container (requires podman) or "no" cache
                          Set the environment variable SPACK_CACHE to specify the folder name, e.g.
                          SPACK_CACHE="file://${CP2K_ROOT}/spack_cache" (default)
+                         The Spack bootstrap store is also kept in that folder
  --use_externals       : Use external packages installed on the host system. This results in much
                          faster build times, but it can also cause conflicts with outdated packages
                          pulled in from the host system, e.g. old python or gcc versions
@@ -328,6 +334,8 @@ Hints:
  - Remove the folder ${CP2K_ROOT}/spack to (re)build CP2K and all its dependencies from scratch
    (see also --build_deps flag)
  - The folder ${CP2K_ROOT}/install is updated after each successful run
+ - Set the environment variable REPORT_LOG to a file name to write the output of the
+   optional checks and tests (e.g. --check_conventions, --test) also to that file
 
 Packages: all | ace | cosma | deepmd | dftd4 | dlaf | elpa | gauxc | greenx | hdf5 | libfci |
           libgint | libint2 | libsmeagol | libtorch | libvdwxc | libxs | mimic | openpmd | pexsi | plumed |
@@ -344,12 +352,32 @@ If the `-j` flag is not supplied, then the maximum number of processes is given 
 cores (e.g. limited by a container or a batch job), whereas the variable `OMP_NUM_THREADS` is ignored
 ```
 
-`make_cp2k.sh` creates and reuses a `spack/` directory under the `CP2K_ROOT`. It contains the local
-Spack installation and dependency stack. Remove or rename it to rebuild all dependencies from
-scratch; `--build_deps` and `--build_deps_only` provide the same behavior from the script.
+By default, `make_cp2k.sh` creates and reuses a `spack/` directory under the `CP2K_ROOT`. It
+contains the local Spack installation and dependency stack. Remove or rename it to rebuild all
+dependencies from scratch; `--build_deps` and `--build_deps_only` provide the same behavior from the
+script.
 
-By default, compiled packages are also stored in a local cache. This significantly accelerates later
-dependency builds; see `--use_cache` for the available cache backends.
+Compiled packages are also stored in a local cache, which significantly accelerates later dependency
+builds. By default, this is the folder `spack_cache/` under the `CP2K_ROOT`, which also contains the
+Spack bootstrap store; see `--use_cache` for the available cache backends.
+
+(build-outside-of-cp2k-root)=
+
+All these folders, the CMake build folder `build/`, and the installation folder `install/` can also
+be created outside of the `CP2K_ROOT`, e.g. with
+
+```shell
+export SPACK_CACHE="file:///work/spack_cache"
+./make_cp2k.sh --spack_path /work/deps --build_path /work/cp2k --install_path /work/cp2k/install
+```
+
+`SPACK_CACHE` requires `file://` followed by the absolute path of the folder, i.e. three slashes in
+total, whereas the paths of the three options can also be relative to the current working directory.
+
+The dependencies are then located in `/work/deps/spack` and CP2K is built in `/work/cp2k/build`. Use
+the same flags and the same `SPACK_CACHE` for each subsequent run. Note that `--build_deps` and
+`--rebuild_cp2k` remove the whole installation folder, i.e. `--install_path` should not point to a
+folder which contains other files.
 
 At the beginning of each run, `make_cp2k.sh` prints information about the system, i.e. the operating
 system, the environment (e.g. container, Cray, or batch job), the CPU, the memory, the versions and
@@ -389,9 +417,10 @@ even if other GCC versions are installed (e.g. `gcc@14` from Homebrew), since se
 known to Spack make the concretization of the dependencies explode. Thus, the flag `-gv` accepts
 only the version of the default GCC on macOS.
 
-On macOS, the CMake preset `native-gnu-arm64` is used by default. LibTorch and the features
-requiring it (DeePMD-kit, GauXC) are disabled for the time being, because PyTorch cannot be built
-with GCC on macOS yet.
+On Arm64 (macOS and Linux `aarch64`), the CMake preset `native-gnu-arm64` is used by default.
+
+On macOS, LibTorch and the features requiring it (DeePMD-kit, GauXC) are disabled for the time
+being, because PyTorch cannot be built with GCC on macOS yet.
 
 MPICH selects the libfabric provider `sockets` by default on macOS, whose spinning progress threads
 slow down concurrent MPI runs drastically, e.g. during a regression test run. Therefore, the script
@@ -410,9 +439,11 @@ itself, the other steps are separate scripts in the folder `tools/make_cp2k`:
    `install/config/deps.conf`.
 1. `build_cp2k.sh` configures, builds, and installs CP2K with CMake and writes
    `install/config/build.conf`.
-1. `check_conventions.sh`, `run_regtests.sh`, `test_coverage.sh`, `test_performance.sh`,
-   `build_gromacs.sh`, and `build_ase.sh` perform the optional checks, tests, and builds requested
-   by the flags.
+1. `test_cmake_config.sh` tests the installed CMake package config of CP2K (`find_package(cp2k)`),
+   unless it is skipped with `--no_test_cmake_config`. `check_conventions.sh`, `run_regtests.sh`,
+   `test_coverage.sh`, `test_performance.sh`, `build_gromacs.sh`, and `build_ase.sh` perform the
+   optional checks, tests, and builds requested by the flags. `build_gromacs.sh` and `build_ase.sh`
+   run their tests with `test_gromacs.sh` and `test_ase.sh`.
 
 The step scripts read their settings only from the configuration files passed as arguments. These
 files contain `KEY=value` lines, and `unset KEY` lines for unset variables. The resolved
@@ -479,6 +510,12 @@ Alternatively, the ASE version can be specified explicitly using the `-ase` flag
 
 but note that the current CP2K development works only with the ASE master branch.
 
+The ASE tests can be rerun later without rebuilding using
+
+```shell
+./tools/make_cp2k/test_ase.sh install/bin/launch
+```
+
 (build-gromacs-cp2k)=
 
 #### GROMACS/CP2K QM/MM
@@ -494,6 +531,12 @@ for CP2K versions newer than v2026.2. Other (older) GROMACS versions can be buil
 
 ```shell
 ./make_cp2k.sh -bd -gromacs v2025.2 --test_gromacs
+```
+
+The GROMACS/CP2K QM/MM test can be rerun later without rebuilding using
+
+```shell
+./tools/make_cp2k/test_gromacs.sh install/bin/launch
 ```
 
 A Dockerfile for building GROMACS/CP2K within a container with `podman` is also available. A usage

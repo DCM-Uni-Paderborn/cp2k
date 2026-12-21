@@ -13,7 +13,8 @@
 MODULE post_scf_bandstructure_types
    USE auto_ri_types,                   ONLY: auto_ri_release,&
                                               auto_ri_type
-   USE basis_set_types,                 ONLY: gto_basis_set_p_type
+   USE basis_set_types,                 ONLY: deallocate_gto_basis_set,&
+                                              gto_basis_set_p_type
    USE cp_blacs_env,                    ONLY: cp_blacs_env_release,&
                                               cp_blacs_env_type
    USE cp_cfm_types,                    ONLY: cp_cfm_release,&
@@ -39,6 +40,8 @@ MODULE post_scf_bandstructure_types
    USE kinds,                           ONLY: default_path_length,&
                                               default_string_length,&
                                               dp
+   USE kpoint_transform,                ONLY: rskp_prepared_transform_type,&
+                                              rskp_transform_release
    USE kpoint_types,                    ONLY: kpoint_release,&
                                               kpoint_type
    USE message_passing,                 ONLY: mp_para_env_release,&
@@ -59,8 +62,8 @@ MODULE post_scf_bandstructure_types
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'post_scf_bandstructure_types'
 
-   PUBLIC :: post_scf_bandstructure_type, band_edges_type, bs_env_release, store_3c_release, &
-             store_3c_type, t_destroy_1d, t_destroy_2d
+   PUBLIC :: post_scf_bandstructure_type, band_edges_type, soc_window_type, bs_env_release, &
+             store_3c_release, store_3c_type, t_destroy_1d, t_destroy_2d
 
    ! valence band maximum (VBM), conduction band minimum (CBM), direct band gap (DBG),
    ! indirect band gap (IDBG)
@@ -71,6 +74,12 @@ MODULE post_scf_bandstructure_types
                                                          IDBG = -1.0_dp, &
                                                          E_fermi = -1.0_dp
    END TYPE band_edges_type
+
+   TYPE :: soc_window_type
+      INTEGER :: first(2) = 1  ! First MO for each spin
+      INTEGER :: n_mo = 0      ! Number of MOs per spin
+      INTEGER :: offset = 0    ! Columns before this window in each projected spin block
+   END TYPE soc_window_type
 
    ! 3-center integrals of one set of atom ranges (RI, AO_1, AO_2; zero: all atoms), compressed
    ! (blk_indices, compressed) or as a tensor (t_3c)
@@ -174,6 +183,12 @@ MODULE post_scf_bandstructure_types
       INTEGER, DIMENSION(2)                        :: n_occ = -1, &
                                                       n_vir = -1
       INTEGER, DIMENSION(2)                        :: n_electron = -1
+      ! all-electron GW (GW%FROZEN_CORE_BELOW_VBM): occupied bands more than frozen_core_below_vbm
+      ! below the VBM are core bands 1, ..., n_frozen_core_bands; they are left out of G in χ and Σᶜ
+      REAL(KIND=dp)                                :: frozen_core_below_vbm = -1.0_dp
+      INTEGER                                      :: n_frozen_core_bands = 0
+      ! exponent (bohr^-2) separating core and valence functions per angular momentum l = 0, 1, ...
+      REAL(KIND=dp), DIMENSION(0:19)               :: core_valence_exponent_threshold = 10.0_dp
       ! electronic temperature k_B T (Hartree) of G, χ and the RPA energy: 0 for T = 0 (states below
       ! or above the Fermi level), else the temperature of the Fermi-Dirac smearing of the SCF
       REAL(KIND=dp)                                :: temperature = 0.0_dp
@@ -338,6 +353,12 @@ MODULE post_scf_bandstructure_types
                                                       basis_set_RI
       INTEGER, DIMENSION(:), ALLOCATABLE           :: sizes_AO, &
                                                       sizes_RI
+      ! all-electron GW with frozen core: the valence basis sets (contracted functions with all
+      ! exponents <= GW%SEPARATE_CORE_VALENCE_BASIS) of the RI-RS grid, of χ, W, Σᶜ and of the RI-RS
+      ! part of Σˣ; valence_aos(i) is the index μ in basis_set_AO of the i-th valence function
+      TYPE(gto_basis_set_p_type), &
+         DIMENSION(:), ALLOCATABLE                 :: basis_set_AO_valence
+      INTEGER, DIMENSION(:), ALLOCATABLE           :: valence_aos
       TYPE(neighbor_list_3c_type)                  :: nl_3c = neighbor_list_3c_type()
       TYPE(coulomb_operator_type)                  :: ri_metric = coulomb_operator_type(), &
                                                       trunc_coulomb = coulomb_operator_type()
@@ -355,10 +376,9 @@ MODULE post_scf_bandstructure_types
       INTEGER, DIMENSION(:), ALLOCATABLE           :: spin_texture_atoms, &
                                                       soc_wf_state_index
 
-      ! sizes: mat_V_SOC_xyz: xyz, img
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER :: mat_V_SOC_xyz => NULL()
-      ! small-cell GW: dimension = number of kpoints; large-cell GW: Gamma-point, dimension = 1
-      TYPE(cp_cfm_type), DIMENSION(:), ALLOCATABLE :: cfm_SOC_spinor_ao
+      ! Cartesian SOC coefficients before multiplication by the imaginary unit.
+      TYPE(cp_fm_type), ALLOCATABLE :: fm_soc_Gamma(:)
+      TYPE(rskp_prepared_transform_type), ALLOCATABLE :: soc_transform
 
       ! parameters for DOS and PDOS calculation
       REAL(KIND=dp)                                :: energy_window_DOS = -1.0_dp, &
@@ -415,6 +435,10 @@ MODULE post_scf_bandstructure_types
       TYPE(cp_cfm_type), DIMENSION(:), ALLOCATABLE      :: cfm_s_kp
       TYPE(cp_cfm_type), DIMENSION(:, :), ALLOCATABLE   :: cfm_mo_coeff_kp, &
                                                            cfm_ks_kp
+      ! all-electron GW with frozen core: C̃_μn(k) of the orbitals projected onto the valence basis
+      ! by
+      ! least squares (zero rows for the core functions), used by χ, W and Σᶜ
+      TYPE(cp_cfm_type), DIMENSION(:, :), ALLOCATABLE   :: cfm_mo_coeff_kp_valence
       TYPE(cp_fm_type), DIMENSION(:), ALLOCATABLE       :: fm_G_S, &
                                                            fm_Sigma_x_R
       TYPE(cp_fm_type), DIMENSION(:, :), ALLOCATABLE    :: fm_V_xc_R, &
@@ -449,11 +473,14 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'bs_env_release'
 
-      INTEGER                                            :: handle
+      INTEGER                                            :: handle, ikind
 
       CALL timeset(routineN, handle)
 
       CPASSERT(ASSOCIATED(bs_env))
+
+      IF (ALLOCATED(bs_env%soc_transform)) CALL rskp_transform_release(bs_env%soc_transform)
+      CALL cp_fm_release(bs_env%fm_soc_Gamma)
 
       CALL safe_kpoints_release(bs_env%kpoints_chi_eps_W)
       CALL safe_kpoints_release(bs_env%kpoints_DOS)
@@ -546,6 +573,7 @@ CONTAINS
       CALL safe_cfm_destroy_1d(bs_env%cfm_s_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_ks_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_mo_coeff_kp)
+      CALL safe_cfm_destroy_2d(bs_env%cfm_mo_coeff_kp_valence)
 
       CALL ri_rs_release(bs_env%ri_rs)
       CALL ri_rs_kp_release(bs_env%ri_rs_kp)
@@ -564,11 +592,13 @@ CONTAINS
       CALL store_3c_release(bs_env%store_3c_Sigma)
 
       IF (ALLOCATED(bs_env%basis_set_AO)) DEALLOCATE (bs_env%basis_set_AO)
+      IF (ALLOCATED(bs_env%basis_set_AO_valence)) THEN
+         DO ikind = 1, SIZE(bs_env%basis_set_AO_valence)
+            CALL deallocate_gto_basis_set(bs_env%basis_set_AO_valence(ikind)%gto_basis_set)
+         END DO
+         DEALLOCATE (bs_env%basis_set_AO_valence)
+      END IF
       IF (ALLOCATED(bs_env%basis_set_RI)) DEALLOCATE (bs_env%basis_set_RI)
-
-      ! SOC cfm_1d and arrays
-      CALL safe_dbcsr_deallocate_matrix_set_2d(bs_env%mat_V_SOC_xyz)
-      CALL safe_cfm_destroy_1d(bs_env%cfm_SOC_spinor_ao)
 
       CALL auto_ri_release(bs_env%auto_ri)
 
@@ -652,17 +682,6 @@ CONTAINS
       IF (ASSOCIATED(dbcsr_array)) CALL dbcsr_deallocate_matrix_set(dbcsr_array)
 
    END SUBROUTINE safe_dbcsr_deallocate_matrix_set_1d
-
-! **************************************************************************************************
-!> \brief ...
-!> \param dbcsr_array ...
-! **************************************************************************************************
-   SUBROUTINE safe_dbcsr_deallocate_matrix_set_2d(dbcsr_array)
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: dbcsr_array
-
-      IF (ASSOCIATED(dbcsr_array)) CALL dbcsr_deallocate_matrix_set(dbcsr_array)
-
-   END SUBROUTINE safe_dbcsr_deallocate_matrix_set_2d
 
 ! **************************************************************************************************
 !> \brief ...

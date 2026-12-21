@@ -236,12 +236,6 @@ MODULE input_constants
                                                eht_guess = 11, &
                                                external_density_guess = 12
 
-   ! Minimum tracking linear response SCF initialization modes
-   INTEGER, PARAMETER, PUBLIC               :: mtlr_initialization_unresolved = 0, &
-                                               mtlr_atomic_perturbations = 1, &
-                                               mtlr_reference_from_atomic = 2, &
-                                               mtlr_reference_from_restart = 3
-
    ! Projection formulas for the maximum overlap method
    INTEGER, PARAMETER, PUBLIC               :: momproj_norm = 0, &
                                                momproj_sum = 1
@@ -1362,7 +1356,9 @@ MODULE input_constants
    INTEGER, PARAMETER, PUBLIC               :: casci_canonical = 100, &
                                                wannier_projection = 101, &
                                                mao_projection = 102, &
-                                               manual_selection = 103
+                                               manual_selection = 103, &
+                                               avas_selection = 104, &
+                                               iao_projection = 105
    INTEGER, PARAMETER, PUBLIC               :: eri_method_full_gpw = 1, &
                                                eri_method_gpw_ht = 2
    INTEGER, PARAMETER, PUBLIC               :: eri_operator_coulomb = 1, &
