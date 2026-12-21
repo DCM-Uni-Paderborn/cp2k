@@ -16,9 +16,10 @@ MODULE input_cp2k_dft
                                               basis_sort_zet
    USE bibliography,                    ONLY: &
         Andermatt2016, Andreussi2012, Andreussi2019, Avezac2005, Bengtsson1999, Blochl1995, &
-        Brelaz1979, Chai2024a, Chai2025a, Douglas1974, Fattebert2002, Guidon2010, Hartwigsen1998, &
-        Hess1986, Iannuzzi2006, Kunert2003, Marek2025, Mattiat2022, Merlot2014, Perdew1981, &
-        VandeVondele2005b, Yin2017, vanLenthe1993, vanLenthe1994, vanWullen1998
+        Boettger2000, Brelaz1979, Chai2024a, Chai2025a, Douglas1974, Dyall1997, Fattebert2002, &
+        Guidon2010, Hartwigsen1998, Hess1986, Iannuzzi2006, Kunert2003, Liu2009, Marek2025, &
+        Mattiat2022, Merlot2014, Perdew1981, VandeVondele2005b, Yin2017, vanLenthe1993, &
+        vanLenthe1994, vanWullen1998
    USE cp_output_handling,              ONLY: add_last_numeric,&
                                               cp_print_key_section_create,&
                                               high_print_level,&
@@ -42,7 +43,7 @@ MODULE input_cp2k_dft
         do_exact, do_pade, do_taylor, ehrenfest, gaussian, kg_color_dsatur, kg_color_greedy, &
         kg_tnadd_atomic, kg_tnadd_embed, kg_tnadd_embed_ri, kg_tnadd_none, no_admm_type, &
         numerical, plus_u_lowdin, plus_u_mulliken, plus_u_mulliken_charges, plus_u_tensorial, &
-        real_time_propagation, rel_dkh, rel_none, rel_sczora_mp, rel_zora, rel_zora_mp, &
+        real_time_propagation, rel_dkh, rel_none, rel_sczora_mp, rel_x2c, rel_zora, rel_zora_mp, &
         rtp_bse_ham_gw, rtp_bse_ham_ks, rtp_bse_ham_ks_free, rtp_bse_header_bse, &
         rtp_bse_header_ipa, rtp_bse_header_rpa, rtp_bse_header_tdhf, rtp_bse_kernel_ri_ao, &
         rtp_bse_kernel_ri_default, rtp_bse_kernel_ri_rs, rtp_bse_screening_alpha, &
@@ -51,9 +52,9 @@ MODULE input_cp2k_dft
         sbe_kpoints_kset_mpack, sbe_kpoints_mpack, sccs_andreussi, sccs_derivative_cd3, &
         sccs_derivative_cd5, sccs_derivative_cd7, sccs_derivative_fft, sccs_fattebert_gygi, &
         sccs_saa_andreussi, sic_ad, sic_eo, sic_list_all, sic_list_unpaired, sic_mauri_spz, &
-        sic_mauri_us, sic_none, slater, soc_method_perturbative, soc_method_self_consistent, &
-        use_mom_ref_coac, use_mom_ref_com, use_mom_ref_user, use_mom_ref_zero, use_restart_wfn, &
-        use_rt_restart, use_scf_wfn, weight_type_mass, weight_type_unit
+        sic_mauri_us, sic_none, slater, soc_method_gth, soc_method_x2c, use_mom_ref_coac, &
+        use_mom_ref_com, use_mom_ref_user, use_mom_ref_zero, use_restart_wfn, use_rt_restart, &
+        use_scf_wfn, weight_type_mass, weight_type_unit
    USE input_cp2k_almo,                 ONLY: create_almo_scf_section
    USE input_cp2k_as,                   ONLY: create_active_space_section
    USE input_cp2k_ec,                   ONLY: create_ec_section
@@ -193,7 +194,9 @@ CONTAINS
                           "Specify 3 for a triplet, 4 for a quartet, "// &
                           "and so on. Default is 1 (singlet) for an "// &
                           "even number and 2 (doublet) for an odd number "// &
-                          "of electrons.", &
+                          "of electrons. With SCF%SMEAR, the multiplicity only sets the start of the "// &
+                          "SCF and is not kept; SCF%SMEAR%FIXED_MAGNETIC_MOMENT fixes the magnetic "// &
+                          "moment.", &
                           usage="MULTIPLICITY 3", &
                           default_i_val=0) ! this default value is just a flag to get the above
       CALL section_add_keyword(section, keyword)
@@ -222,41 +225,6 @@ CONTAINS
                           n_var=1, &
                           default_i_val=plus_u_mulliken, &
                           usage="PLUS_U_METHOD Lowdin")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, &
-                          name="EPS_U_J_LOOP", &
-                          description="Convergence threshold for the self-consistent update of U and J parameters "// &
-                          "in the minimum tracking linear response calculation.", &
-                          repeats=.FALSE., &
-                          n_var=1, &
-                          unit_str="hartree", &
-                          default_r_val=1.0E-2_dp, &
-                          usage="EPS_U_J_LOOP [eV] 0.01")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, &
-                          name="MTLR_REFERENCE_SCF", &
-                          description="Controls the unperturbed reference SCF for minimum tracking linear "// &
-                          "response. With SCF_GUESS ATOMIC, the default is OFF. If enabled, an unperturbed "// &
-                          "reference SCF is first converged and its orbitals initialize every perturbation. "// &
-                          "With SCF_GUESS RESTART, a reference SCF is required and uses the standard "// &
-                          "restart initial guess.", &
-                          repeats=.FALSE., &
-                          type_of_var=logical_t, &
-                          lone_keyword_l_val=.TRUE., &
-                          usage="MTLR_REFERENCE_SCF ON")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, &
-                          name="MAX_MTLR_LOOP", &
-                          description="Max number of iterations for calculated self-consistent linear response U and J.", &
-                          repeats=.FALSE., &
-                          default_i_val=10, &
-                          usage="MAX_MTLR_LOOP 10")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -384,6 +352,10 @@ CONTAINS
       CALL keyword_release(keyword)
 
       NULLIFY (subsection)
+      CALL create_mtlr_section(subsection)
+      CALL section_add_subsection(section, subsection)
+      CALL section_release(subsection)
+
       CALL create_scf_section(subsection)
       CALL section_add_subsection(section, subsection)
       CALL section_release(subsection)
@@ -538,6 +510,64 @@ CONTAINS
       CALL section_release(subsection)
 
    END SUBROUTINE create_dft_section
+
+! **************************************************************************************************
+!> \brief Minimum-tracking linear response for Hubbard U and Hund's J.
+!> \param section ...
+! **************************************************************************************************
+   SUBROUTINE create_mtlr_section(section)
+      TYPE(section_type), POINTER :: section
+
+      TYPE(keyword_type), POINTER :: keyword
+      TYPE(section_type), POINTER :: target
+
+      NULLIFY (keyword, target)
+      CALL section_create(section, __LOCATION__, name="MTLR", &
+                          description="Calculate self-consistent Hubbard U and Hund's J with RUN_TYPE MTLR. "// &
+                          "Use UKS and PLUS_U_METHOD LOWDIN or TENSORIAL. All target KINDs are updated together.", &
+                          n_keywords=3, n_subsections=1, repeats=.FALSE.)
+
+      CALL keyword_create(keyword, __LOCATION__, name="MAX_ITER", &
+                          description="Maximum number of U/J iterations.", default_i_val=10, usage="MAX_ITER 10")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="EPS_U_J", &
+                          description="Converge when the changes in both U and J are below this threshold for every target.", &
+                          unit_str="eV", default_r_val=0.1_dp/evolt, usage="EPS_U_J [eV] 0.01")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="REFERENCE_SCF", &
+                          description="Converge an unperturbed reference at each U/J iteration and use its orbitals "// &
+                          "for every perturbation. Required with SCF_GUESS RESTART.", &
+                          default_l_val=.TRUE., lone_keyword_l_val=.TRUE., usage="REFERENCE_SCF ON")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL section_create(target, __LOCATION__, name="TARGET", &
+                          description="Perturb each listed atom separately. Repeat this section to specify "// &
+                          "different perturbation strengths for different targets.", &
+                          n_keywords=2, n_subsections=0, repeats=.TRUE.)
+      CALL keyword_create(keyword, __LOCATION__, name="ATOM", &
+                          description="Global atom indices in the full structure, starting at 1. Select at most one "// &
+                          "representative per KIND with active DFT_PLUS_U. Its U and J apply to the entire KIND.", &
+                          type_of_var=integer_t, n_var=-1, usage="ATOM 9 13")
+      CALL section_add_keyword(target, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="PERTURBATION_STRENGTH", &
+                          description="List of 3 to 9 local perturbations. Each value requires a separate SCF per atom.", &
+                          repeats=.FALSE., n_var=-1, type_of_var=real_t, unit_str="hartree", &
+                          default_r_vals=[-0.2_dp, -0.1_dp, 0.0_dp, 0.1_dp, 0.2_dp]* &
+                          cp_unit_to_cp2k(value=1.0_dp, unit_str="eV"), &
+                          usage="PERTURBATION_STRENGTH [eV] -0.20 -0.10 0.00 0.10 0.20")
+      CALL section_add_keyword(target, keyword)
+      CALL keyword_release(keyword)
+
+      CALL section_add_subsection(section, target)
+      CALL section_release(target)
+   END SUBROUTINE create_mtlr_section
 
 ! **************************************************************************************************
 !> \brief Hairy Probe DFT Model
@@ -961,27 +991,32 @@ CONTAINS
                           "d-band positions, band gaps and bond lengths. Use it from about the 3d "// &
                           "transition metals on (e.g. Zn, Ag, Au, Hg) and for core-level energies of any "// &
                           "element. Atoms with a pseudopotential are not changed, because the correction "// &
-                          "is already in their pseudopotential; spin-orbit coupling is set in DFT%SOC.", &
+                          "is already in their pseudopotential; spin-orbit coupling is set in DFT%SOC. With "// &
+                          "METHOD X2C every atom needs an all-electron potential.", &
                           n_keywords=3, n_subsections=0, repeats=.FALSE.)
 
       NULLIFY (keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="METHOD", &
-                          description="Relativistic Hamiltonian used for the correction. CP2K solves the "// &
-                          "free atom of every element once with and once without relativity and adds the "// &
-                          "difference to the kinetic-energy matrix on each atom; the correction does not "// &
-                          "depend on the atomic positions or the cell, so it adds nothing to forces and "// &
-                          "stress.", &
+                          description="Relativistic Hamiltonian used for the correction. With DKH and ZORA, "// &
+                          "CP2K solves the free atom of every element once with and once without relativity "// &
+                          "and adds the difference to the kinetic-energy matrix on each atom; this correction "// &
+                          "does not depend on the atomic positions or the cell, so it adds nothing to forces "// &
+                          "and stress. X2C computes the correction for the whole system.", &
                           default_i_val=rel_none, &
-                          enum_c_vals=s2a("NONE", "DKH", "ZORA"), &
-                          enum_i_vals=[rel_none, rel_dkh, rel_zora], &
+                          enum_c_vals=s2a("NONE", "DKH", "ZORA", "X2C"), &
+                          enum_i_vals=[rel_none, rel_dkh, rel_zora, rel_x2c], &
                           enum_desc=s2a("No relativistic correction.", &
                                         "Douglas-Kroll-Hess (DKH) Hamiltonian: an expansion in powers of "// &
                                         "the nuclear potential, up to the order set by DKH_ORDER.", &
                                         "Zeroth-order regular approximation (ZORA): the relativistic "// &
                                         "kinetic energy to lowest order of an expansion that stays finite "// &
-                                        "at the nucleus; the type is set by ZORA_TYPE."), &
-                          citations=[Douglas1974, Hess1986, vanLenthe1993])
+                                        "at the nucleus; the type is set by ZORA_TYPE.", &
+                                        "Exact two-component (X2C) Hamiltonian: the positive-energy "// &
+                                        "part of the Dirac equation of the electrons in the field of all "// &
+                                        "nuclei. It is computed for the whole system, not only for an "// &
+                                        "isolated atom, and it enters forces and stress."), &
+                          citations=[Douglas1974, Hess1986, vanLenthe1993, Dyall1997, Liu2009])
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -2286,7 +2321,7 @@ CONTAINS
                           description="RI framework of the Hartree and exchange kernels of the linearized RT-BSE. RS and "// &
                           "AO select their framework whatever GW was run; DEFAULT follows the GW. The full RT-BSE has no "// &
                           "RS kernel and overrides an explicit RS to AO with a warning. AO is not available with "// &
-                          "[PROPERTIES%BANDSTRUCTURE%GW%AUTO_RI](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.AUTO_RI); "// &
+                          "[GW%RI_RS%AUTO_RI](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.GW.RI_RS.AUTO_RI); "// &
                           "the run aborts before the GW.", &
                           usage="KERNEL_RI RS", &
                           enum_c_vals=s2a("DEFAULT", "RS", "AO"), &
@@ -3274,19 +3309,23 @@ CONTAINS
 
       CPASSERT(.NOT. ASSOCIATED(section))
       CALL section_create(section, __LOCATION__, name="SOC", &
-                          description="Adds spin-orbit coupling to the total energy, the forces and the stress "// &
-                          "of DFT, with k points or at the Gamma point. At every "// &
-                          "k point, the Kohn-Sham Hamiltonian plus the spin-orbit part of the GTH "// &
-                          "pseudopotentials is diagonalised in the space of all Kohn-Sham orbitals times spin up "// &
-                          "and spin down. The POTENTIAL file must contain the spin-orbit coefficients of every "// &
-                          "element. For spin-restricted, non-magnetic systems with a band gap, "// &
-                          "Kohn-Sham DFT with METHOD GPW and LDA or GGA functionals (meta-GGA: energy only), "// &
-                          "with or without a pair-potential dispersion correction, and with DFT+U for METHOD "// &
-                          "PERTURBATIVE (DFT+U%METHOD LOWDIN or TENSORIAL with k points, MULLIKEN). "// &
-                          "All other settings "// &
-                          "(for example UKS, SMEAR, hybrid functionals, non-local van der Waals "// &
-                          "functionals, NLCC pseudopotentials, external fields) stop with an error message.", &
-                          n_keywords=3, n_subsections=1, repeats=.FALSE., citations=[Hartwigsen1998])
+                          description="Adds spin-orbit coupling, the coupling of the spin of an electron "// &
+                          "to its motion, to a DFT calculation. Spin-orbit coupling splits bands and "// &
+                          "changes total energy, forces and stress, mainly for heavy elements. At every "// &
+                          "k point, the Kohn-Sham Hamiltonian plus the spin-orbit matrices is "// &
+                          "diagonalised in the space of all Kohn-Sham orbitals times spin up and spin "// &
+                          "down; the eigenstates are called spinors. METHOD selects where the spin-orbit "// &
+                          "matrices come from, SELF_CONSISTENT whether spin-orbit coupling is added once "// &
+                          "after the SCF or in every SCF step. Supported are spin-restricted, "// &
+                          "non-magnetic systems with an even number of electrons, with k points or at "// &
+                          "the Gamma point, in Kohn-Sham DFT with LDA or GGA functionals (meta-GGA: "// &
+                          "energy only), with or without a dispersion correction (pair potential or "// &
+                          "non-local van der Waals functional). DFT+U is supported without "// &
+                          "SELF_CONSISTENT (DFT+U%METHOD LOWDIN or TENSORIAL with k points, MULLIKEN). "// &
+                          "A non-linear core correction (NLCC) requires GPW and an LDA or GGA functional. "// &
+                          "Unsupported settings (for example UKS or external fields) stop with an error message.", &
+                          n_keywords=4, n_subsections=1, repeats=.FALSE., &
+                          citations=[Hartwigsen1998, Boettger2000])
 
       NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, name="_SECTION_PARAMETERS_", &
@@ -3298,25 +3337,61 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="METHOD", &
-                          description="Whether spin-orbit coupling is added once after the SCF or in every "// &
-                          "SCF step.", &
-                          usage="METHOD SELF_CONSISTENT", &
-                          enum_c_vals=s2a("PERTURBATIVE", "SELF_CONSISTENT"), &
-                          enum_i_vals=[soc_method_perturbative, soc_method_self_consistent], &
-                          enum_desc=s2a("The SCF runs without spin-orbit coupling. Afterwards the spinors are "// &
-                                        "computed once, and the sum of the occupied spinor energies minus the "// &
-                                        "sum of the occupied orbital energies of the SCF is added to the total "// &
-                                        "energy. The electron density is the one without spin-orbit coupling.", &
-                                        "The spinors are computed in every SCF step and the electron density is "// &
-                                        "the density of the occupied spinors. The total energy contains the "// &
-                                        "expectation value of the spin-orbit operator. Needs "// &
-                                        "SCF%DIAGONALIZATION with ALGORITHM STANDARD and density mixing."), &
-                          default_i_val=soc_method_perturbative)
+                          description="Selects where the spin-orbit matrices come from. Use GTH for "// &
+                          "pseudopotential spin-orbit terms and X2C for all-electron atoms.", &
+                          usage="METHOD X2C", &
+                          enum_c_vals=s2a("GTH", "X2C"), &
+                          enum_i_vals=[soc_method_gth, soc_method_x2c], &
+                          enum_desc=s2a("Spin-orbit part of the pseudopotentials. GTH potentials must "// &
+                                        "include spin-orbit coefficients (for example GTH_SOC_POTENTIALS). "// &
+                                        "UPF potentials must be fully relativistic and norm-conserving. "// &
+                                        "For semilocal ECPs, use POTENTIAL GRPP, POTENTIAL MOLECP with "// &
+                                        "spin-orbit terms, or specify differences in KIND%GRPP_CHANNEL. "// &
+                                        "A scalar ECP alone does not define a spin-orbit splitting. "// &
+                                        "Atoms with an all-electron potential get no spin-orbit coupling "// &
+                                        "(warning). Works with GPW and, without SELF_CONSISTENT, also "// &
+                                        "with GAPW and GAPW_XC.", &
+                                        "Spin-orbit coupling of the exact two-component (X2C) "// &
+                                        "Hamiltonian for all-electron atoms. Needs "// &
+                                        "DFT%RELATIVISTIC%METHOD X2C (otherwise the run stops) and "// &
+                                        "therefore QS%METHOD GAPW and POTENTIAL ALL. The one-electron "// &
+                                        "spin-orbit term comes from the decoupling of the X2C "// &
+                                        "Hamiltonian. The two-electron spin-orbit terms are approximated "// &
+                                        "by screening the nuclear charges (screened-nuclear-spin-orbit "// &
+                                        "approximation, Boettger 2000): for orbitals with angular "// &
+                                        "momentum l = 0, 1, 2, 3, the nuclear charge Z is reduced by "// &
+                                        "Q(l) = 0, 2, 10, 28 electrons; here also Q(4) = 60 and Q(5) = "// &
+                                        "110, and where Q(l) is not smaller than Z (for example d "// &
+                                        "functions of carbon), the largest Q below Z is used. Only "// &
+                                        "without SELF_CONSISTENT and without forces and stress: "// &
+                                        "spin-orbit coupling energy, spinor energies and band structure."), &
+                          default_i_val=soc_method_gth)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="SELF_CONSISTENT", &
+                          description="Selects whether spin-orbit coupling is added once after the SCF "// &
+                          "or in every SCF step. Adding it once is cheaper; adding it in every SCF step "// &
+                          "lets the electron density respond to spin-orbit coupling. Without "// &
+                          "SELF_CONSISTENT: The SCF runs without spin-orbit coupling. Afterwards, the "// &
+                          "spinors are computed once, and the sum of the occupied spinor energies minus "// &
+                          "the sum of the occupied orbital energies of the SCF is added to the total "// &
+                          "energy. The electron density is the one without spin-orbit coupling. Forces "// &
+                          "and stress use the Z-vector equation, a linear equation for the response of "// &
+                          "the orbitals. With SELF_CONSISTENT: The spinors are computed in every SCF "// &
+                          "step, and the electron density is the density of the occupied spinors. The "// &
+                          "total energy contains the expectation value of the spin-orbit operator. Needs "// &
+                          "SCF%DIAGONALIZATION with ALGORITHM STANDARD and density mixing; not with "// &
+                          "QS%METHOD GAPW or GAPW_XC (so not with METHOD X2C) and not with DFT+U.", &
+                          usage="SELF_CONSISTENT", &
+                          default_l_val=.FALSE., &
+                          lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="IGNORE_Z_VECTOR_CONVERGENCE_FAILURE", &
-                          description="Forces and stress of METHOD PERTURBATIVE need the Z-vector equation, "// &
+                          description="Forces and stress without SELF_CONSISTENT need the Z-vector "// &
+                          "equation, "// &
                           "which is solved by conjugate gradients to a relative residual of 1E-10 in at most "// &
                           "100 iterations. If it does not converge, the run stops, as forces and stress would "// &
                           "be wrong. With this keyword, the run continues with a warning and the "// &
