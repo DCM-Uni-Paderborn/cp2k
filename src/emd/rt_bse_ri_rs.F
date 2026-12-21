@@ -33,16 +33,16 @@ MODULE rt_bse_ri_rs
         dbcsr_get_info, dbcsr_get_occupation, dbcsr_iterator_blocks_left, &
         dbcsr_iterator_next_block, dbcsr_iterator_start, dbcsr_iterator_stop, dbcsr_iterator_type, &
         dbcsr_multiply, dbcsr_release, dbcsr_scale, dbcsr_set, dbcsr_type, dbcsr_type_no_symmetry
-   USE cp_dbcsr_contrib,                ONLY: dbcsr_frobenius_norm,&
+   USE cp_dbcsr_contrib,                ONLY: dbcsr_contract_ABA,&
+                                              dbcsr_frobenius_norm,&
                                               dbcsr_get_diag,&
+                                              dbcsr_hadamard_product_inplace,&
                                               dbcsr_scale_by_vector
    USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
                                               copy_fm_to_dbcsr
    USE cp_fm_types,                     ONLY: cp_fm_create,&
                                               cp_fm_release,&
                                               cp_fm_type
-   USE gw_utils_dbcsr,                  ONLY: dbcsr_contract_ABA,&
-                                              hadamard_product_inplace
    USE input_constants,                 ONLY: rtp_bse_screening_alpha,&
                                               rtp_bse_screening_screened
    USE kinds,                           ONLY: dp
@@ -50,11 +50,11 @@ MODULE rt_bse_ri_rs
    USE message_passing,                 ONLY: mp_para_env_type
    USE physcon,                         ONLY: angstrom
    USE qs_environment_types,            ONLY: qs_environment_type
-   USE ri_rs_matrices,                  ONLY: build_ri_rs_bare_aux_interaction,&
-                                              release_dbcsr_topology_and_matrices,&
-                                              reserve_blocks_within_radius,&
-                                              setup_square_topology
-   USE ri_rs_setup,                     ONLY: ensure_ri_rs_representation
+   USE ri_rs_api,                       ONLY: build_ri_rs_grid_and_Z_lP_gamma
+   USE ri_rs_gamma_dbcsr_matrices,      ONLY: build_coulomb_matrix_in_ri_basis,&
+                                              create_square_dbcsr_distribution,&
+                                              release_dbcsr_distribution_and_matrices,&
+                                              reserve_blocks_within_radius
    USE rt_bse_types,                    ONLY: rtbse_env_type
 #include "../base/base_uses.f90"
 
@@ -99,12 +99,13 @@ CONTAINS
          RETURN
       END IF
 
-      CALL ensure_ri_rs_representation(qs_env, rtbse_env%bs_env)
+      CALL build_ri_rs_grid_and_Z_lP_gamma(qs_env, rtbse_env%bs_env%ri_rs, rtbse_env%bs_env%auto_ri, &
+                                           rtbse_env%bs_env%mat_ao_ao%matrix)
       t1 = m_walltime()
 
       ! Store the M^-1-sandwiched RI-basis Coulomb M^-1(k=0) V^tr M^-1(k=0), in the AUTO_RI basis
       ! if AUTO_RI is active; the grid kernel Z V Z^T is applied factorized.
-      CALL build_ri_rs_bare_aux_interaction(qs_env, rtbse_env%bs_env%fm_Minv_Gamma, &
+      CALL build_coulomb_matrix_in_ri_basis(qs_env, rtbse_env%bs_env%fm_Minv_Gamma, &
                                             rtbse_env%bs_env%trunc_coulomb, rtbse_env%bs_env%auto_ri, &
                                             rtbse_env%bs_env%ri_rs%mat_Z_lP, rtbse_env%mat_V_aux)
 
@@ -166,15 +167,16 @@ CONTAINS
       END IF
 
       ! 1. RI-RS representation and the grid×grid topology
-      CALL ensure_ri_rs_representation(qs_env, rtbse_env%bs_env)
+      CALL build_ri_rs_grid_and_Z_lP_gamma(qs_env, rtbse_env%bs_env%ri_rs, rtbse_env%bs_env%auto_ri, &
+                                           rtbse_env%bs_env%mat_ao_ao%matrix)
       t1 = m_walltime()
 
-      CALL setup_square_topology(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'ROW', dist_grid_grid, &
-                                 blk_grid, dist_col_grid)
+      CALL create_square_dbcsr_distribution(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'ROW', dist_grid_grid, &
+                                            blk_grid, dist_col_grid)
 
       ! 2. Bare interaction V^aux in the RI basis
       ! M^-1(k=0) V^tr M^-1(k=0), in the AUTO_RI basis if AUTO_RI is active
-      CALL build_ri_rs_bare_aux_interaction(qs_env, rtbse_env%bs_env%fm_Minv_Gamma, &
+      CALL build_coulomb_matrix_in_ri_basis(qs_env, rtbse_env%bs_env%fm_Minv_Gamma, &
                                             rtbse_env%bs_env%trunc_coulomb, rtbse_env%bs_env%auto_ri, &
                                             rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_V_aux)
 
@@ -208,11 +210,11 @@ CONTAINS
                                            rtbse_env%cutoff_radius_w0)
          ! under retain_sparsity DBCSR does not filter the second multiply (dbcsr_mm_multrec.F),
          ! so a radius wider than the cell equals the uncut build only while eps_filter prunes nothing on W0
-         CALL dbcsr_contract_ABA("N", "T", rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_W_aux, &
+         CALL dbcsr_contract_ABA("N", rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_W_aux, &
                                  rtbse_env%mat_W0_grid, rtbse_env%bs_env%eps_filter, &
                                  retain_sparsity=.TRUE.)
       ELSE
-         CALL dbcsr_contract_ABA("N", "T", rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_W_aux, &
+         CALL dbcsr_contract_ABA("N", rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_W_aux, &
                                  rtbse_env%mat_W0_grid, rtbse_env%bs_env%eps_filter)
       END IF
 
@@ -243,8 +245,8 @@ CONTAINS
       END IF
 
       ! 6. Release the temporaries
-      CALL release_dbcsr_topology_and_matrices(dist=dist_grid_grid, mapped_dist=dist_col_grid, &
-                                               m1=matrix_V_aux, m2=matrix_W_aux)
+      CALL release_dbcsr_distribution_and_matrices(dist=dist_grid_grid, mapped_dist=dist_col_grid, &
+                                                   m1=matrix_V_aux, m2=matrix_W_aux)
 
       CALL timestop(handle)
 
@@ -300,8 +302,8 @@ CONTAINS
 
       ! 1. Δρ as an AO DBCSR matrix, filtered by EPS_FILTER_RHO
       ! Only the AO×AO topology is built here; ρ^grid takes its grid×grid one from W^0's template.
-      CALL setup_square_topology(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'COL', dist_ao_ao, blk_ao, &
-                                 dist_row_ao)
+      CALL create_square_dbcsr_distribution(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'COL', dist_ao_ao, blk_ao, &
+                                            dist_row_ao)
 
       CALL dbcsr_create(matrix_rho_AO, "rho_AO_ri_rs", dist_ao_ao, dbcsr_type_no_symmetry, &
                         blk_ao, blk_ao)
@@ -323,7 +325,7 @@ CONTAINS
       CALL dbcsr_create(matrix_rho_grid, template=rtbse_env%mat_W0_grid)
       CALL dbcsr_copy(matrix_rho_grid, rtbse_env%mat_W0_grid)
       CALL dbcsr_set(matrix_rho_grid, 0.0_dp)
-      CALL dbcsr_contract_ABA("N", "T", rtbse_env%bs_env%ri_rs%mat_phi_mu_l, matrix_rho_AO, &
+      CALL dbcsr_contract_ABA("N", rtbse_env%bs_env%ri_rs%mat_phi_mu_l, matrix_rho_AO, &
                               matrix_rho_grid, 0.0_dp, retain_sparsity=.TRUE.)
 
       ! 3. Harvest the grid density n_l for the Hartree
@@ -343,14 +345,14 @@ CONTAINS
 
       ! 4. Multiply element-wise by W^0
       ! ρ^grid_ll' <- ρ^grid_ll' * W^0_ll'   (in place; blocks without a W^0 partner zeroed)
-      CALL hadamard_product_inplace(matrix_rho_grid, rtbse_env%mat_W0_grid, &
-                                    1.0_dp)
+      CALL dbcsr_hadamard_product_inplace(matrix_rho_grid, rtbse_env%mat_W0_grid, &
+                                          1.0_dp)
 
       ! 5. Project back to the AO basis and scale by the prefactor and, under SCREENING ALPHA, by α
       ! Σ_µν = sum_ll' ϕ_lµ [ρ^grid ∘ W^0]_ll' ϕ_l'ν
       CALL dbcsr_create(matrix_Sigma_AO, template=matrix_rho_AO)
       ! Unfiltered for self-adjointness, as the forward projection above.
-      CALL dbcsr_contract_ABA("T", "N", rtbse_env%bs_env%ri_rs%mat_phi_mu_l, matrix_rho_grid, &
+      CALL dbcsr_contract_ABA("T", rtbse_env%bs_env%ri_rs%mat_phi_mu_l, matrix_rho_grid, &
                               matrix_Sigma_AO, 0.0_dp)
 
       ! Σ is linear in W, so ALPHA scales Σ here and its W^0 keeps V's block pattern, which the
@@ -364,9 +366,9 @@ CONTAINS
       CALL copy_dbcsr_to_fm(matrix_Sigma_AO, sigma_AO_fm)
 
       ! 6. Release the temporaries
-      CALL release_dbcsr_topology_and_matrices(dist=dist_ao_ao, mapped_dist=dist_row_ao, &
-                                               m1=matrix_rho_AO, m2=matrix_Sigma_AO)
-      CALL release_dbcsr_topology_and_matrices(m1=matrix_rho_grid)
+      CALL release_dbcsr_distribution_and_matrices(dist=dist_ao_ao, mapped_dist=dist_row_ao, &
+                                                   m1=matrix_rho_AO, m2=matrix_Sigma_AO)
+      CALL release_dbcsr_distribution_and_matrices(m1=matrix_rho_grid)
 
       CALL timestop(handle)
 
@@ -459,10 +461,10 @@ CONTAINS
          CPABORT("RI-RS Hartree needs the V_aux kernel built at init")
       END IF
 
-      CALL setup_square_topology(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'COL', dist_ao_ao, blk_ao, &
-                                 dist_row_ao)
-      CALL setup_square_topology(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'ROW', dist_grid_grid, &
-                                 blk_grid, dist_col_grid)
+      CALL create_square_dbcsr_distribution(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'COL', dist_ao_ao, blk_ao, &
+                                            dist_row_ao)
+      CALL create_square_dbcsr_distribution(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'ROW', dist_grid_grid, &
+                                            blk_grid, dist_col_grid)
 
       CALL dbcsr_create(matrix_rho_AO, "rho_AO_hartree", dist_ao_ao, dbcsr_type_no_symmetry, &
                         blk_ao, blk_ao)
@@ -480,15 +482,15 @@ CONTAINS
       ! pairs and breaks Hartree self-adjointness (L non-Hermitian).
       ! TODO: this full grid×grid is built only for its diagonal n_l; a diagonal-only build would
       ! avoid it, once a performance test confirms the gain.
-      CALL dbcsr_contract_ABA("N", "T", rtbse_env%bs_env%ri_rs%mat_phi_mu_l, matrix_rho_AO, &
+      CALL dbcsr_contract_ABA("N", rtbse_env%bs_env%ri_rs%mat_phi_mu_l, matrix_rho_AO, &
                               matrix_rho_grid, 0.0_dp)
       n_vec = 0.0_dp
       CALL dbcsr_get_diag(matrix_rho_grid, n_vec)
       CALL rtbse_env%bs_env%para_env%sum(n_vec)
-      CALL release_dbcsr_topology_and_matrices(dist=dist_grid_grid, mapped_dist=dist_col_grid, &
-                                               m1=matrix_rho_grid)
-      CALL release_dbcsr_topology_and_matrices(dist=dist_ao_ao, mapped_dist=dist_row_ao, &
-                                               m1=matrix_rho_AO)
+      CALL release_dbcsr_distribution_and_matrices(dist=dist_grid_grid, mapped_dist=dist_col_grid, &
+                                                   m1=matrix_rho_grid)
+      CALL release_dbcsr_distribution_and_matrices(dist=dist_ao_ao, mapped_dist=dist_row_ao, &
+                                                   m1=matrix_rho_AO)
 
       ! stages 2-3: factorized Coulomb v = Z V^aux Z^T n, then V^H = ϕ^T diag(v) ϕ.
       CALL compute_hartree_ri_rs_from_diag_real(rtbse_env, n_vec, V_H_AO_fm)
@@ -530,8 +532,8 @@ CONTAINS
          CPABORT("RI-RS Hartree needs the V_aux kernel built at init")
       END IF
 
-      CALL setup_square_topology(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'COL', dist_ao_ao, blk_ao, &
-                                 dist_row_ao)
+      CALL create_square_dbcsr_distribution(rtbse_env%bs_env%ri_rs%mat_phi_mu_l, 'COL', dist_ao_ao, blk_ao, &
+                                            dist_row_ao)
       ALLOCATE (v_vec(SIZE(n_vec)))
 
       ! stage 2: v_l = sum_PQl' Z_lP V^aux_PQ Z_l'Q n_l'  (factorized; helper zeroes each output)
@@ -563,8 +565,8 @@ CONTAINS
 
       DEALLOCATE (v_vec)
 
-      CALL release_dbcsr_topology_and_matrices(dist=dist_ao_ao, mapped_dist=dist_row_ao, &
-                                               m1=matrix_V_H_AO)
+      CALL release_dbcsr_distribution_and_matrices(dist=dist_ao_ao, mapped_dist=dist_row_ao, &
+                                                   m1=matrix_V_H_AO)
 
       CALL timestop(handle)
 

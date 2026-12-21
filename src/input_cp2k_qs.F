@@ -514,12 +514,21 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
+      CALL keyword_create(keyword, __LOCATION__, name="UPF_INVERSE_COMPACT", &
+                          description="For periodic USPP and PAW with INVERSE or INVERSE_1C, integrate Gaussian primitives "// &
+                          "whose screening radii fit inside the reconstruction region on the moving atomic grid. "// &
+                          "The basis and interpolation order are unchanged. Check convergence in CUTOFF and EPS_PGF_ORB.", &
+                          usage="UPF_INVERSE_COMPACT TRUE", default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
       CALL keyword_create(keyword, __LOCATION__, name="CORE_PPL", &
                           description="Specifies the method used to calculate the local pseudopotential contribution.", &
                           usage="CORE_PPL ANALYTIC", &
                           enum_c_vals=s2a("ANALYTIC", "GRID"), &
                           enum_desc=s2a("Analytic integration of integrals", &
-                                        "Numerical integration on real space grid. Lumped together with core charge"), &
+                                        "Integrate on the real-space grid with the core charge. "// &
+                                        "Uses ANALYTIC for SGP, ECP, UPF or analytical stress."), &
                           enum_i_vals=[do_ppl_analytic, do_ppl_grid], &
                           default_i_val=do_ppl_analytic)
       CALL section_add_keyword(section, keyword)
@@ -823,7 +832,8 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="PPL_RI", &
-                          description="Use LRI/RI for local pseudopotential.", &
+                          description="Use LRI/RI for the local pseudopotential. Semilocal ECPs "// &
+                          "use direct integration for all kinds instead.", &
                           usage="PPL_RI TRUE", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
