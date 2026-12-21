@@ -3899,23 +3899,25 @@ CONTAINS
          CASE (0)
          CASE (2)
             ncore(0, 1) = 2
-         CASE (10)
+         CASE (10, 12)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
             ncore(1, 1) = 6
+            IF (nc == 12) ncore(0, 3) = 2
          CASE (18)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
             ncore(0, 3) = 2
             ncore(1, 1) = 6
             ncore(1, 2) = 6
-         CASE (28)
+         CASE (28, 30)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
             ncore(0, 3) = 2
             ncore(1, 1) = 6
             ncore(1, 2) = 6
             ncore(2, 1) = 10
+            IF (nc == 30) ncore(0, 4) = 2
          CASE (36)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
@@ -3947,7 +3949,7 @@ CONTAINS
             ncore(1, 4) = 6
             ncore(2, 1) = 10
             ncore(2, 2) = 10
-         CASE (60)
+         CASE (60, 62)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
             ncore(0, 3) = 2
@@ -3958,6 +3960,7 @@ CONTAINS
             ncore(2, 1) = 10
             ncore(2, 2) = 10
             ncore(3, 1) = 14
+            IF (nc == 62) ncore(0, 5) = 2
          CASE (68)
             ncore(0, 1) = 2
             ncore(0, 2) = 2
@@ -4206,9 +4209,9 @@ CONTAINS
             ncore = 0
             ncore(0, 1) = -1
          END IF
-         ! if there is still no core, check for special cases
-         IF (ncore(0, 1) <= 0) THEN
-            IF (z >= 58 .AND. z <= 71) THEN
+         ! A 30-electron lanthanide core includes 4f2 instead of 4s2.
+         IF (z >= 58 .AND. z <= 71) THEN
+            IF (ncore(0, 1) <= 0 .OR. nc == 30) THEN
                ! 4f-in-core PPs for lanthanides
                nc = z - SUM(econf)
                ! setup ncore
@@ -4246,6 +4249,7 @@ CONTAINS
          END IF
          ! if the core is established, finish the setup
          IF (ncore(0, 1) >= 0) THEN
+            nelem = 0
             DO l = 0, lmin
                ll = 2*(2*l + 1)
                nn = SUM(ncore(l, :)) + econfx(l)
