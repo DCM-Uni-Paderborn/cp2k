@@ -86,14 +86,10 @@ MODULE kpoint_methods
         k_grid_to_cell_phase_prepare, k_grid_to_cell_phase_type, kp_density_source_type, &
         kp_symmetry_phase_factors => rskp_phase_factors, kp_transform_plan_create, &
         kp_transform_plan_type, rskp_transform
-   USE kpoint_types,                    ONLY: find_kpoint_rotation_slot,&
-                                              get_kpoint_info,&
-                                              kind_rotmat_type,&
-                                              kpoint_env_type,&
-                                              kpoint_star_type,&
-                                              kpoint_sym_create,&
-                                              kpoint_sym_type,&
-                                              kpoint_type
+   USE kpoint_types,                    ONLY: &
+        find_kpoint_rotation_slot, get_kpoint_info, kind_rotmat_type, kpoint_env_type, &
+        kpoint_reset_initialization, kpoint_star_type, kpoint_sym_create, kpoint_sym_type, &
+        kpoint_type
    USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
                                               LOCAL_GEMM_PU_HOST,&
                                               local_gemm_ctxt_type
@@ -748,12 +744,14 @@ CONTAINS
 !> \param kpoint       The kpoint environment
 !> \param particle_set Particle types and coordinates
 !> \param cell         Computational cell information
+!> \param retained If present, refresh an existing regular mesh and report whether it was retained.
 ! **************************************************************************************************
-   SUBROUTINE kpoint_initialize(kpoint, particle_set, cell)
+   SUBROUTINE kpoint_initialize(kpoint, particle_set, cell, retained)
 
       TYPE(kpoint_type), POINTER                         :: kpoint
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(cell_type), POINTER                           :: cell
+      LOGICAL, INTENT(OUT), OPTIONAL                     :: retained
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'kpoint_initialize'
 
@@ -774,6 +772,11 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       CPASSERT(ASSOCIATED(kpoint))
+
+      IF (PRESENT(retained)) THEN
+         CPASSERT(kpoint%kp_scheme == "MONKHORST-PACK" .OR. kpoint%kp_scheme == "MACDONALD")
+         retained = .FALSE.
+      END IF
 
       SELECT CASE (kpoint%kp_scheme)
       CASE ("NONE")
@@ -812,9 +815,6 @@ CONTAINS
          ELSE
             iounit = -1
          END IF
-         ! kind type list
-         ALLOCATE (kpoint%atype(natom))
-         kpoint%atype = atype
          ! Match the atom images used by CP2K's periodic neighbor lists.
          ALLOCATE (agauge(3, natom))
          agauge = 0
@@ -837,6 +837,26 @@ CONTAINS
                          cartesian_half_turns=kpoint%cartesian_half_turns, integration_grids=kpoint%integration_grids, &
                          proper_rotations_only=kpoint%proper_rotations_only, &
                          angular_rotations=kpoint%angular_rotations)
+         IF (PRESENT(retained)) THEN
+            ! Keep the SCF state if both structures have only the identity operation.
+            ! Test the new structure first, since motion can restore crystal symmetry.
+            IF (crys_sym%nrtot == 1 .AND. ASSOCIATED(kpoint%kind_rotmat) .AND. &
+                crys_sym%nkpoint == kpoint%nkp .AND. .NOT. crys_sym%inversion_only) THEN
+               IF (SIZE(kpoint%kind_rotmat, 1) == 1 .AND. ALL(kpoint%atype == atype)) THEN
+                  wsum = SUM(crys_sym%wkpoint)
+                  retained = MAXVAL(ABS(kpoint%xkp - crys_sym%xkpoint)) < 1.e-12_dp .AND. &
+                             MAXVAL(ABS(kpoint%wkp - crys_sym%wkpoint/wsum)) < 1.e-12_dp
+               END IF
+            END IF
+            IF (retained) THEN
+               CALL release_csym_type(crys_sym)
+               CALL timestop(handle)
+               RETURN
+            END IF
+            CALL kpoint_reset_initialization(kpoint)
+         END IF
+         ALLOCATE (kpoint%atype(natom))
+         kpoint%atype = atype
          IF (crys_sym%inversion_only) kpoint%inversion_symmetry_only = .TRUE.
          kpoint%nkp = crys_sym%nkpoint
          ALLOCATE (kpoint%xkp(3, kpoint%nkp), kpoint%wkp(kpoint%nkp))

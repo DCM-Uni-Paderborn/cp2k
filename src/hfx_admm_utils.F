@@ -192,6 +192,7 @@ CONTAINS
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s_aux_fit_kp
       TYPE(dbcsr_type), POINTER                          :: mo_coeff_b
       TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos, mos_aux_fit
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
@@ -213,7 +214,7 @@ CONTAINS
                       ks_env=ks_env, &
                       dft_control=dft_control, &
                       input=input, &
-                      do_kpoints=do_kpoints)
+                      kpoints=kpoints, do_kpoints=do_kpoints)
 
       calc_forces = .FALSE.
       IF (PRESENT(calculate_forces)) calc_forces = .TRUE.
@@ -302,18 +303,12 @@ CONTAINS
 
          IF (do_kpoints) THEN
             BLOCK
-               TYPE(kpoint_type), POINTER :: kpoints
-               TYPE(mo_set_type), DIMENSION(:), POINTER              :: mos_aux_fit_kp
-               TYPE(cp_fm_pool_p_type), DIMENSION(:), POINTER        :: ao_mo_fm_pools_aux_fit
                TYPE(cp_fm_struct_type), POINTER                      :: ao_ao_fm_struct
-               INTEGER                                               :: ik, ikk, is
+               INTEGER                                               :: is
                INTEGER, PARAMETER                                    :: nwork1 = 4
                LOGICAL                                               :: use_real_wfn
                CHARACTER(LEN=default_string_length)                  :: kp_scheme
 
-               NULLIFY (ao_mo_fm_pools_aux_fit, mos_aux_fit_kp)
-
-               CALL get_qs_env(qs_env=qs_env, kpoints=kpoints)
                CALL get_kpoint_info(kpoints, use_real_wfn=use_real_wfn, kp_scheme=kp_scheme)
 
                ! The ADMM exchange correction is folded back to real space on the Born-von Karman
@@ -333,25 +328,6 @@ CONTAINS
                IF (admm_env%do_admms .OR. admm_env%do_admmp .OR. admm_env%do_admmq) THEN
                   IF (use_real_wfn) CPABORT("Only KP-HFX ADMM2 is implemented with REAL wavefunctions")
                END IF
-
-               CALL kpoint_initialize_mos(kpoints, admm_env%mos_aux_fit, for_aux_fit=.TRUE.)
-
-               CALL mpools_get(kpoints%mpools_aux_fit, ao_mo_fm_pools=ao_mo_fm_pools_aux_fit)
-               DO ik = 1, SIZE(kpoints%kp_aux_env)
-                  mos_aux_fit_kp => kpoints%kp_aux_env(ik)%mos
-                  ikk = kpoints%kp_range(1) + ik - 1
-                  DO ispin = 1, SIZE(mos_aux_fit_kp)
-                     ! No sparse matrix representation of k-point MO vectors.
-                     CPASSERT(.NOT. ASSOCIATED(mos_aux_fit_kp(ispin)%mo_coeff_b))
-                     IF (ASSOCIATED(mos_aux_fit_kp(ispin)%mo_coeff) .OR. &
-                         ASSOCIATED(mos_aux_fit_kp(ispin)%cmo_coeff)) CYCLE
-                     CALL init_mo_set(mos_aux_fit_kp(ispin), &
-                                      fm_pool=ao_mo_fm_pools_aux_fit(ispin)%pool, &
-                                      name="kpoints_"//TRIM(ADJUSTL(cp_to_string(ikk)))// &
-                                      "%mo_aux_fit"//TRIM(ADJUSTL(cp_to_string(ispin))), &
-                                      complex_coeff=.NOT. use_real_wfn)
-                  END DO
-               END DO
 
                ALLOCATE (admm_env%scf_work_aux_fit(nwork1))
 
@@ -375,6 +351,37 @@ CONTAINS
          CALL admm_update_s_mstruct(admm_env, qs_env, "AUX_FIT")
          CALL admm_alloc_ks_matrices(admm_env, qs_env)
          IF (admm_env%do_gapw) CALL update_admm_gapw(qs_env)
+      END IF
+
+      ! Rebuilding the k-point mesh releases its auxiliary MOs but keeps the ADMM environment.
+      IF (do_kpoints) THEN
+         IF (.NOT. ASSOCIATED(kpoints%mpools_aux_fit)) THEN
+            BLOCK
+               INTEGER :: ik, ikk
+               TYPE(mo_set_type), DIMENSION(:), POINTER              :: mos_aux_fit_kp
+               TYPE(cp_fm_pool_p_type), DIMENSION(:), POINTER        :: ao_mo_fm_pools_aux_fit
+
+               projection_changed = .TRUE.
+               CALL kpoint_initialize_mos(kpoints, admm_env%mos_aux_fit, for_aux_fit=.TRUE.)
+
+               CALL mpools_get(kpoints%mpools_aux_fit, ao_mo_fm_pools=ao_mo_fm_pools_aux_fit)
+               DO ik = 1, SIZE(kpoints%kp_aux_env)
+                  mos_aux_fit_kp => kpoints%kp_aux_env(ik)%mos
+                  ikk = kpoints%kp_range(1) + ik - 1
+                  DO ispin = 1, SIZE(mos_aux_fit_kp)
+                     ! No sparse matrix representation of k-point MO vectors.
+                     CPASSERT(.NOT. ASSOCIATED(mos_aux_fit_kp(ispin)%mo_coeff_b))
+                     IF (ASSOCIATED(mos_aux_fit_kp(ispin)%mo_coeff) .OR. &
+                         ASSOCIATED(mos_aux_fit_kp(ispin)%cmo_coeff)) CYCLE
+                     CALL init_mo_set(mos_aux_fit_kp(ispin), &
+                                      fm_pool=ao_mo_fm_pools_aux_fit(ispin)%pool, &
+                                      name="kpoints_"//TRIM(ADJUSTL(cp_to_string(ikk)))// &
+                                      "%mo_aux_fit"//TRIM(ADJUSTL(cp_to_string(ispin))), &
+                                      complex_coeff=.NOT. kpoints%use_real_wfn)
+                  END DO
+               END DO
+            END BLOCK
+         END IF
       END IF
 
       CALL qs_upf_inverse_basis_admm(qs_env)

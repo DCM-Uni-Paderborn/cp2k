@@ -607,7 +607,8 @@ CONTAINS
       LOGICAL :: debug_full_kpoint_symmetry, debug_full_kpoint_symmetry_explicit, &
          debug_inversion_only, do_kpoints, dynamic_symmetry, force_full_debug_symmetry, full_grid, &
          input_full_grid, input_inversion_symmetry_only, inversion_symmetry_only, kpoint_symmetry, &
-         moving_geometry, non_lower_triangular_cell, use_full_grid, use_inversion_symmetry_only
+         moving_geometry, non_lower_triangular_cell, retained, use_full_grid, &
+         use_inversion_symmetry_only
       TYPE(cell_type), POINTER                           :: cell
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -698,6 +699,9 @@ CONTAINS
           (full_grid .EQV. use_full_grid) .AND. &
           (inversion_symmetry_only .EQV. use_inversion_symmetry_only)) THEN
          CALL qs_basis_rotation(force_env%qs_env, kpoints)
+         IF (dft_control%do_admm) THEN
+            CALL qs_basis_rotation(force_env%qs_env, kpoints, basis_type="AUX_FIT", storage_type="AUX_FIT")
+         END IF
          RETURN
       END IF
       IF (moving_geometry .AND. .NOT. dynamic_symmetry .AND. &
@@ -713,13 +717,22 @@ CONTAINS
          CALL qs_env_symmetry_grids(force_env%qs_env, kpoints%integration_grids, kpoints%angular_rotations, &
                                     kpoints%cartesian_half_turns)
       END IF
-      CALL kpoint_reset_initialization(kpoints)
-      CALL kpoint_initialize(kpoints, particle_set, cell)
+      IF (moving_geometry .AND. dynamic_symmetry .AND. kp_scheme /= "GENERAL" .AND. &
+          .NOT. full_grid .AND. .NOT. inversion_symmetry_only) THEN
+         CALL kpoint_initialize(kpoints, particle_set, cell, retained=retained)
+         IF (retained) RETURN
+      ELSE
+         CALL kpoint_reset_initialization(kpoints)
+         CALL kpoint_initialize(kpoints, particle_set, cell)
+      END IF
       CALL qs_env_validate_xc_symmetry(force_env%qs_env, kpoints)
       CALL kpoint_env_initialize(kpoints, para_env, blacs_env, with_aux_fit=dft_control%do_admm)
       CALL kpoint_initialize_mos(kpoints, mos)
       CALL wfi_clear(wf_history)
       CALL qs_basis_rotation(force_env%qs_env, kpoints)
+      IF (dft_control%do_admm) THEN
+         CALL qs_basis_rotation(force_env%qs_env, kpoints, basis_type="AUX_FIT", storage_type="AUX_FIT")
+      END IF
 
    END SUBROUTINE force_env_refresh_kpoint_symmetry
 
