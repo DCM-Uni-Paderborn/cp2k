@@ -47,10 +47,10 @@
       &WF_CORRELATION
         &RI_RS_RPA
           NUM_TIME_FREQ_POINTS 6
-          &AUTO_RI
-            RI_AO_RATIO 1.5
-          &END AUTO_RI
           &RI_RS
+            &AUTO_RI
+              RI_AO_RATIO 1.5
+            &END AUTO_RI
             &GRID_OPTIMIZATION
               MAX_ITER 20
               RS_AO_RATIO 6

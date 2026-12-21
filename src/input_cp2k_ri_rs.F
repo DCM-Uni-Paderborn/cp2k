@@ -7,7 +7,7 @@
 
 ! **************************************************************************************************
 !> \brief Input of the real-space resolution of the identity (RI-RS), shared by GW in
-!>        PROPERTIES%BANDSTRUCTURE%GW and by RPA in DFT%XC%WF_CORRELATION%RI_RS_RPA
+!>        PROPERTIES%BANDSTRUCTURE%GW, RPA in DFT%XC%WF_CORRELATION%RI_RS_RPA and DFT%XC%HF
 !> \author Jan Wilhelm
 ! **************************************************************************************************
 MODULE input_cp2k_ri_rs
@@ -42,7 +42,6 @@ MODULE input_cp2k_ri_rs
              add_minimax_keywords, &
              add_restart_file_name_keyword, &
              add_ri_keywords, &
-             create_auto_ri_section, &
              create_ri_rs_rpa_section, &
              create_ri_rs_section
 
@@ -160,12 +159,11 @@ CONTAINS
                           "the eigenvalues "// &
                           "λ/(λ² + μ²) of M⁻¹, μ = this value times the mean eigenvalue λ of "// &
                           "$M$. A negative value selects the context-dependent default: "// &
-                          "1.0E-8 for molecular RI-RS GW without AUTO_RI and for the periodic "// &
-                          "large-cell Gamma-point GW, RI-RS and tensor-based (which uses the same "// &
-                          "smooth inverse), zero for other molecules, 1.0E-6 for periodic "// &
-                          "RI-RS RPA and DFT%XC%HF%RI_RS, "// &
-                          "1.0E-4 for periodic RI-RS GW with k-points and 1.0E-2 for other periodic "// &
-                          "systems.", &
+                          "1.0E-4 for periodic RI-RS GW with k-points, 1.0E-6 for all other RI-RS "// &
+                          "calculations (molecular RI-RS GW without AUTO_RI, periodic RI-RS RPA, "// &
+                          "DFT%XC%HF%RI_RS) and for the periodic large-cell Gamma-point GW, RI-RS "// &
+                          "and tensor-based (which uses the same smooth inverse), zero for other "// &
+                          "molecules and 1.0E-2 for other periodic systems.", &
                           usage="REGULARIZATION_RI 1.0E-4", &
                           default_r_val=-1.0_dp)
       CALL section_add_keyword(section, keyword)
@@ -220,7 +218,7 @@ CONTAINS
                           "(eigenvectors) of the density matrix of the SCF guess; for N "// &
                           "electrons of a spin, the N orbitals of largest occupation count "// &
                           "as occupied and the others as empty.", &
-                          n_keywords=2, n_subsections=0, repeats=.FALSE.)
+                          n_keywords=3, n_subsections=0, repeats=.FALSE.)
       NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, name="RI_AO_RATIO", &
                           description="Ratio between the numbers of optimized RI and AO basis "// &
@@ -248,6 +246,19 @@ CONTAINS
                           "DFT%XC%HF%RI_RS use the default.", &
                           default_r_val=cp_unit_to_cp2k(value=5.0_dp, unit_str="eV"), &
                           unit_str="eV", usage="OCC_EMPTY_FRONTIER_ORBITAL_WINDOW [eV] 5.0")
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
+
+      CALL keyword_create(keyword, __LOCATION__, name="LMAX", &
+                          description="Largest angular momentum l of the Gaussian functions from "// &
+                          "which AUTO_RI selects the RI basis. The default -1 takes, for every "// &
+                          "element, the largest l of its AO basis plus 2, but at most the largest l "// &
+                          "that libint was compiled with; CP2K prints a warning when libint limits "// &
+                          "it. A fixed value (e.g. LMAX 5) sets the same largest l for all elements "// &
+                          "and gives the same results on all CP2K installations, also when their "// &
+                          "libint has a different largest l; CP2K stops if the value is larger than "// &
+                          "the largest l of libint.", &
+                          default_i_val=-1, usage="LMAX 5")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
@@ -285,22 +296,18 @@ CONTAINS
                           "This locality approximation yields a sparse representation of the "// &
                           "3-center integrals and enables reduced computational cost. "// &
                           "See details in \[Duchemin2019\]. "// &
-                          "In DFT%XC%HF, the section RI_RS computes the Hartree-Fock "// &
-                          "exchange of k-point calculations with RI-RS: the exchange matrix "// &
-                          "in the SCF, the energy, forces and stress, for POTENTIAL_TYPE "// &
-                          "COULOMB and SHORTRANGE (hybrid functionals such as PBE0 and "// &
-                          "HSE06). There it requires the subsection AUTO_RI and at least "// &
-                          "3 k-points along every direction.", &
+                          "In DFT%XC%HF this section selects RI-RS Hartree-Fock exchange "// &
+                          "for POTENTIAL_TYPE COULOMB, SHORTRANGE or MIX_CL. It requires "// &
+                          "AUTO_RI and at least 2 k-points along each direction.", &
                           citations=[Duchemin2019, Duchemin2021], &
-                          n_keywords=12, n_subsections=1, repeats=.FALSE.)
+                          n_keywords=12, n_subsections=2, repeats=.FALSE.)
 
       NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, &
                           name="_SECTION_PARAMETERS_", &
-                          description="Controls the activation of RI-RS in the RPA, GW or "// &
-                          "Hartree-Fock exchange calculation. "// &
-                          "An empty section, &RI_RS ... &END RI_RS, switches RI-RS on with "// &
-                          "default parameters.", &
+                          description="Enables RI-RS for GW or Hartree-Fock exchange. "// &
+                          "The linearized RT-BSE with KERNEL_RI DEFAULT follows the GW setting. "// &
+                          "RI_RS_RPA always uses RI-RS and reads its settings here.", &
                           usage="&RI_RS .TRUE.", &
                           default_l_val=.FALSE., &
                           lone_keyword_l_val=.TRUE.)
@@ -345,8 +352,9 @@ CONTAINS
                           usage="D_LP_COMPUTATION AUTO", &
                           enum_c_vals=s2a("AUTO", "ANALYTIC", "NUMERIC"), &
                           enum_i_vals=[ri_rs_d_lP_auto, ri_rs_d_lP_analytic, ri_rs_d_lP_numeric], &
-                          enum_desc=s2a("Estimates the computation time of ANALYTIC and NUMERIC "// &
-                                        "and uses the faster one.", &
+                          enum_desc=s2a("Uses the faster method estimated to fit in memory. "// &
+                                        "If neither fits, uses the one with the lower estimated peak. "// &
+                                        "If available memory is unknown, compares only the estimated times.", &
                                         "Analytic three-center integrals $(\mu\nu|P)$ with "// &
                                         "lattice sums; integrals related by a space-group "// &
                                         "operation are computed once.", &
@@ -390,6 +398,11 @@ CONTAINS
 
       NULLIFY (subsection)
       CALL create_ri_rs_grid_optimization_section(subsection)
+      CALL section_add_subsection(section, subsection)
+      CALL section_release(subsection)
+
+      NULLIFY (subsection)
+      CALL create_auto_ri_section(subsection)
       CALL section_add_subsection(section, subsection)
       CALL section_release(subsection)
 
@@ -495,7 +508,7 @@ CONTAINS
                           "electronic temperature of the smearing is computed with the Fermi-Dirac "// &
                           "occupations of all bands (energies only).", &
                           citations=[Duchemin2019, Duchemin2021, Kaltak2020], &
-                          n_keywords=8, n_subsections=2, repeats=.FALSE.)
+                          n_keywords=8, n_subsections=1, repeats=.FALSE.)
 
       NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, &
@@ -514,11 +527,6 @@ CONTAINS
 
       NULLIFY (subsection)
       CALL create_ri_rs_section(subsection)
-      CALL section_add_subsection(section, subsection)
-      CALL section_release(subsection)
-
-      NULLIFY (subsection)
-      CALL create_auto_ri_section(subsection)
       CALL section_add_subsection(section, subsection)
       CALL section_release(subsection)
 

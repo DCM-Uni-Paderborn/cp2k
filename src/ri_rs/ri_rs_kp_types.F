@@ -25,6 +25,7 @@ MODULE ri_rs_kp_types
                                               k_grid_to_cell_work_type,&
                                               lattice_fft_profile_type
    USE kpoint_types,                    ONLY: kpoint_type
+   USE local_gemm_api,                  ONLY: local_gemm_pool_type
    USE ri_rs_types,                     ONLY: ri_rs_env
 #include "../base/base_uses.f90"
 
@@ -49,6 +50,8 @@ MODULE ri_rs_kp_types
       TYPE(ri_rs_env), POINTER                  :: ri_rs => NULL()
       TYPE(auto_ri_type), POINTER               :: auto_ri => NULL()
       TYPE(cp_fm_struct_type), POINTER          :: ri_matrix_struct => NULL()
+      ! All grid batches of this geometry reuse the same per-thread contexts.
+      TYPE(local_gemm_pool_type)                :: gemm
       INTEGER                                   :: nkp = 0, n_ao = 0, n_RI = 0
       ! First and last AO and RI function of each atom
       INTEGER, ALLOCATABLE                      :: i_ao_start_from_atom(:), i_ao_end_from_atom(:), &
@@ -83,9 +86,7 @@ MODULE ri_rs_kp_types
       INTEGER, ALLOCATABLE                      :: metric_lattice_cells(:, :)
    END TYPE ri_rs_kp_type
 
-   ! One stencil representation: signed bytes with denominator 64 and a shared cell phase.
    TYPE X_ll_fft_batch_type
-      INTEGER(KIND=int_1), ALLOCATABLE      :: weight(:, :)
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER :: input(:) => NULL()
       LOGICAL                               :: owns_input = .TRUE.
    END TYPE X_ll_fft_batch_type
@@ -98,9 +99,11 @@ MODULE ri_rs_kp_types
    ! fraction_of_all_ll of all (r_l, r_l'); this rank owns the n_ll (r_l, r_l') from
    ! first_ll on.
    TYPE X_ll_fft_type
-      INTEGER                                :: first_col = 1, last_col = 0, first_ll = 1
+      TYPE(local_gemm_pool_type), POINTER    :: gemm => NULL() ! Owned by ri_rs_kp_type
+      INTEGER                                :: first_col = 1, last_col = 0
+      INTEGER(KIND=int_8)                    :: first_ll = 1_int_8
       REAL(KIND=dp)                          :: fraction_of_all_ll = 1.0_dp
-      INTEGER                                :: n_ll = 0, width = 0, k_batch = 0, &
+      INTEGER                                :: n_ll = 0, width = 0, k_batch = 0, output_batch = 1, &
                                                 n_G_ll_from_conjugate = 0, nmesh(3) = 0
       INTEGER(KIND=int_8)                    :: nfft_grid = 0_int_8, spectrum_columns = 0_int_8
       LOGICAL                                :: cache_hit = .FALSE.
@@ -112,13 +115,13 @@ MODULE ri_rs_kp_types
       INTEGER, ALLOCATABLE                   :: q_source(:), local_index_of_q(:)
       TYPE(ll_segment_type), ALLOCATABLE     :: segments(:)
       LOGICAL, ALLOCATABLE                   :: diagonal(:)
+      ! Signed stencil numerators with denominator 64. Unit weights need no array.
+      INTEGER(KIND=int_1), ALLOCATABLE :: weight(:, :)
       ! Lattice shift of the nearest image, directions with two nearest images, and r_l - r_l'
       INTEGER, ALLOCATABLE                   :: image_shift(:, :)
       INTEGER(KIND=int_1), ALLOCATABLE       :: image_tie(:, :)
       REAL(KIND=dp), ALLOCATABLE             :: displacement(:, :)
-      ! Plans kept together share the memory budget for the inverse FFT buffers.
-      INTEGER                                :: n_resident = 1
-      TYPE(k_grid_to_cell_work_type)         :: inverse
+      TYPE(k_grid_to_cell_work_type)         :: inverse = k_grid_to_cell_work_type()
       TYPE(X_ll_fft_batch_type), ALLOCATABLE :: batches(:)
       TYPE(lattice_fft_profile_type)         :: profile = lattice_fft_profile_type()
       REAL(KIND=dp)                          :: setup_seconds = 0.0_dp
@@ -166,6 +169,8 @@ MODULE ri_rs_kp_types
       REAL(dp)                          :: center(3) = 0.0_dp
       REAL(dp)                          :: bound = 0.0_dp, decay = 0.0_dp
       REAL(dp), ALLOCATABLE             :: primary(:, :)
+      ! Norms of the local rows of primary, by angular momentum shell (analytic d_lP).
+      REAL(dp), ALLOCATABLE             :: shell_norm(:, :)
       INTEGER, ALLOCATABLE              :: primary_l(:)
       REAL(dp), ALLOCATABLE             :: envelope_exponents(:), &
                                            radial_envelope(:, :)
@@ -240,6 +245,7 @@ CONTAINS
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
 
       IF (.NOT. ASSOCIATED(ri_rs_kp)) RETURN
+      CALL ri_rs_kp%gemm%release()
       IF (ALLOCATED(ri_rs_kp%metric_lattice)) CALL cp_fm_release(ri_rs_kp%metric_lattice)
       DEALLOCATE (ri_rs_kp)
 
@@ -263,18 +269,8 @@ CONTAINS
                CALL fft_deallocate(work%batches(ibatch)%input)
             END IF
          END DO
-         DEALLOCATE (work%batches, work%product_phase, work%grid_linear, work%partner_linear, &
-                     work%extract_q, work%extract_partner, work%mirror_cell, work%diagonal, &
-                     work%input_to_native, work%G_ll_source_k, work%ll_counts, work%ll_displs, &
-                     work%column_segments, work%segments, work%image_shift, work%image_tie, &
-                     work%displacement)
       END IF
-      IF (ALLOCATED(work%q_source)) DEALLOCATE (work%q_source, work%local_index_of_q)
-      work%profile = lattice_fft_profile_type()
-      work%n_resident = 1
-      work%setup_seconds = 0.0_dp
-      work%cache_hit = .FALSE.
-      work%n_G_ll_from_conjugate = 0
+      work = X_ll_fft_type()
    END SUBROUTINE X_ll_fft_release
 
 END MODULE ri_rs_kp_types

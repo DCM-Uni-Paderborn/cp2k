@@ -121,7 +121,9 @@ MPICH and OpenMP support. All CPU cores are used by default, see `./make_cp2k.sh
 options. The first build takes a while (up to a few hours, depending on the Mac), since all
 dependencies are built from scratch. They are kept in the folder `spack` of the CP2K root directory,
 and as binary packages in the local Spack cache, the folder `spack_cache`. Thus, subsequent builds,
-e.g. after a `git pull`, are much faster. CP2K is installed in the folder `install`.
+e.g. after a `git pull`, are much faster. CP2K is installed in the folder `install`. These folders
+can also be located elsewhere, see
+[build outside of the CP2K root directory](./build-from-source.md#build-outside-of-cp2k-root).
 
 A build with Open MPI instead of MPICH is obtained with
 
@@ -305,7 +307,7 @@ the Spack packages are taken from the Spack cache, if they have not changed. As 
 the CP2K regression tests are run. Their summary can be checked with
 
 ```shell
-podman run --rm spack_psmp-gcc15 tail -n 20 /opt/cp2k/report.log
+podman run --rm spack_psmp-gcc15 tail -n 20 /mnt/report.log
 ```
 
 The resulting image `localhost/spack_psmp-gcc15` can be used like the image downloaded from Docker

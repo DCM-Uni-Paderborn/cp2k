@@ -27,7 +27,6 @@ MODULE input_cp2k_hfx
    USE input_cp2k_ri_rs,                ONLY: add_eps_filter_keyword,&
                                               add_restart_file_name_keyword,&
                                               add_ri_keywords,&
-                                              create_auto_ri_section,&
                                               create_ri_rs_section
    USE input_keyword_types,             ONLY: keyword_create,&
                                               keyword_release,&
@@ -35,6 +34,7 @@ MODULE input_cp2k_hfx
    USE input_section_types,             ONLY: section_add_keyword,&
                                               section_add_subsection,&
                                               section_create,&
+                                              section_get_subsection,&
                                               section_release,&
                                               section_type
    USE input_val_types,                 ONLY: real_t
@@ -871,23 +871,16 @@ CONTAINS
       TYPE(section_type), POINTER                        :: section
 
       TYPE(keyword_type), POINTER                        :: keyword
-      TYPE(section_type), POINTER                        :: subsection
+      TYPE(section_type), POINTER                        :: auto_ri_section
 
-      NULLIFY (keyword, subsection)
-      ! section RI_RS with the keywords of the RI-RS grid, shared with RI_RS_RPA and GW: TIKHONOV,
-      ! GRID_SELECT, D_LP_COMPUTATION, CUTOFF_RADIUS_RL_AO, CUTOFF_RADIUS_RL_W and the subsection
-      ! GRID_OPTIMIZATION
       CALL create_ri_rs_section(section)
-      ! EPS_FILTER
       CALL add_eps_filter_keyword(section)
-      ! RI metric, shared with RI_RS_RPA and GW: REGULARIZATION_RI, CUTOFF_RADIUS_RI and
-      ! RI_CUTOFF_ATTENUATION; the RI basis itself is set in the subsection AUTO_RI below
       CALL add_ri_keywords(section)
-      ! RESTART_FILE_NAME
       CALL add_restart_file_name_keyword(section, "HF_RI_RS")
-      ! subsection AUTO_RI, shared with RI_RS_RPA and GW: RI_AO_RATIO and
-      ! OCC_EMPTY_FRONTIER_ORBITAL_WINDOW; only here: REBUILD_INTERVAL and REBUILD_EPS_SCF_FACTOR
-      CALL create_auto_ri_section(subsection)
+
+      ! Only HFX rebuilds the AUTO_RI basis during the SCF.
+      auto_ri_section => section_get_subsection(section, "AUTO_RI")
+      NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, name="REBUILD_INTERVAL", &
                           description="Number N of SCF steps after which the AUTO_RI basis "// &
                           "is built again from the current density matrix; the default 0 "// &
@@ -903,7 +896,7 @@ CONTAINS
                           "calculation (SCF_GUESS RESTART), whose orbitals are close to the "// &
                           "hybrid ones, and keep N = 0.", &
                           usage="REBUILD_INTERVAL 10", default_i_val=0)
-      CALL section_add_keyword(subsection, keyword)
+      CALL section_add_keyword(auto_ri_section, keyword)
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="REBUILD_EPS_SCF_FACTOR", &
                           description="Factor f: REBUILD_INTERVAL builds "// &
@@ -912,10 +905,8 @@ CONTAINS
                           "changes the RI basis and with it the exchange energy by a small "// &
                           "step, so the SCF converges only once the basis is fixed.", &
                           usage="REBUILD_EPS_SCF_FACTOR 1000", default_r_val=1000.0_dp)
-      CALL section_add_keyword(subsection, keyword)
+      CALL section_add_keyword(auto_ri_section, keyword)
       CALL keyword_release(keyword)
-      CALL section_add_subsection(section, subsection)
-      CALL section_release(subsection)
 
    END SUBROUTINE create_hf_ri_rs_section
 

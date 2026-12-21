@@ -134,8 +134,9 @@ CONTAINS
       INTEGER                                            :: admmtype, i_rep, ios, irep, isize, &
                                                             kg_tnadd_method, method_id, n_rep, &
                                                             nrep, xc_deriv_method_id
-      LOGICAL :: at_end, do_hfx, do_ot, do_rpa_admm, do_rtp, exopt1, exopt2, exopt3, explicit, &
-         is_present, l_param, local_moment_possible, not_SE, was_present
+      LOGICAL :: at_end, do_hfx, do_ot, do_rpa_admm, do_rtp, do_smear, exopt1, exopt2, exopt3, &
+         explicit, fixed_magnetic_moment_explicit, is_present, l_param, local_moment_possible, &
+         multiplicity_explicit, not_SE, was_present
       REAL(KIND=dp)                                      :: density_cut, gradient_cut, tau_cut
       REAL(KIND=dp), DIMENSION(:), POINTER               :: pol
       TYPE(cp_logger_type), POINTER                      :: logger
@@ -482,6 +483,23 @@ CONTAINS
          END IF
       END IF
 
+      ! With smearing, both spins share one Fermi level and the magnetic moment is free, unless
+      ! SCF%SMEAR%FIXED_MAGNETIC_MOMENT fixes it. MULTIPLICITY then only sets the start of the SCF,
+      ! which an explicit FIXED_MAGNETIC_MOMENT confirms
+      CALL section_vals_val_get(dft_section, "MULTIPLICITY", explicit=multiplicity_explicit)
+      CALL section_vals_val_get(scf_section, "SMEAR%_SECTION_PARAMETERS_", l_val=do_smear)
+      CALL section_vals_val_get(scf_section, "SMEAR%FIXED_MAGNETIC_MOMENT", &
+                                explicit=fixed_magnetic_moment_explicit)
+      IF (multiplicity_explicit .AND. dft_control%uks .AND. do_smear .AND. &
+          .NOT. fixed_magnetic_moment_explicit) THEN
+         CALL cp_warn(__LOCATION__, "MULTIPLICITY only sets the start of the SCF with SCF%SMEAR: "// &
+                      "both spins share one Fermi level and the magnetic moment is free. Set "// &
+                      "SCF%SMEAR%FIXED_MAGNETIC_MOMENT to the magnetic moment n(up) - n(down) "// &
+                      "to fix the moment, to -1 to keep the numbers of spin-up and spin-down "// &
+                      "electrons given by MULTIPLICITY, or to -100 for a free magnetic moment "// &
+                      "without this warning.")
+      END IF
+
       !Read the HAIR PROBES input section if present
       hairy_probes_section => section_vals_get_subs_vals(dft_section, "HAIRY_PROBES")
       CALL section_vals_get(hairy_probes_section, n_repetition=nrep, explicit=is_present)
@@ -504,16 +522,6 @@ CONTAINS
       dft_control%dft_plus_u = .FALSE.
       CALL section_vals_val_get(dft_section, "PLUS_U_METHOD", i_val=method_id)
       dft_control%plus_u_method_id = method_id
-
-      ! Minimum tracking linear response U and J
-      CALL section_vals_val_get(dft_section, "EPS_U_J_LOOP", r_val=dft_control%eps_u_j_loop)
-      CALL section_vals_val_get(dft_section, "MAX_MTLR_LOOP", i_val=dft_control%max_mtlr_iter)
-      CALL section_vals_val_get(dft_section, "MTLR_REFERENCE_SCF", &
-                                explicit=dft_control%mtlr_reference_scf_explicit)
-      IF (dft_control%mtlr_reference_scf_explicit) THEN
-         CALL section_vals_val_get(dft_section, "MTLR_REFERENCE_SCF", &
-                                   l_val=dft_control%mtlr_reference_scf)
-      END IF
 
       ! Smearing in use
       dft_control%smear = .FALSE.
@@ -589,7 +597,7 @@ CONTAINS
       CALL section_vals_get(tmp_section, n_repetition=nrep, explicit=is_present)
       IF (is_present) THEN
          ALLOCATE (dft_control%efield_fields(nrep))
-         CALL read_efield_sections(dft_control, tmp_section, cell)
+         CALL read_efield_sections(dft_control, tmp_section, do_rtp, cell)
          IF (do_rtp) THEN
             IF (.NOT. dft_control%rtp_control%velocity_gauge) THEN
                dft_control%apply_efield_field = .TRUE.
@@ -1237,6 +1245,7 @@ CONTAINS
       CALL section_vals_val_get(qs_section, "EXTRAPOLATION_ORDER", i_val=qs_control%wf_extrapolation_order)
 
       CALL section_vals_val_get(qs_section, "USPP_METHOD", i_val=qs_control%uspp_method)
+      CALL section_vals_val_get(qs_section, "UPF_INVERSE_COMPACT", l_val=qs_control%upf_inverse_compact)
 
       !Method
       CALL section_vals_val_get(qs_section, "METHOD", i_val=qs_control%method_id)
@@ -2492,10 +2501,10 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'write_dft_control'
 
       CHARACTER(LEN=20)                                  :: tmpStr
-      INTEGER                                            :: handle, i, i_rep, max_mtlr_iter, n_rep, &
-                                                            output_unit
+      INTEGER                                            :: handle, i, i_rep, n_rep, output_unit
       REAL(KIND=dp)                                      :: density_cut, density_smooth_cut_range, &
-                                                            eps_u_j_loop, gradient_cut, tau_cut
+                                                            gradient_cut, tau_cut
+      REAL(KIND=dp), DIMENSION(3)                        :: efield_vnm
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(enumeration_type), POINTER                    :: enum
       TYPE(keyword_type), POINTER                        :: keyword
@@ -2603,14 +2612,6 @@ CONTAINS
                "DFT+U| Method", ADJUSTR(TRIM(enum_i2c(enum, dft_control%plus_u_method_id)))
             WRITE (UNIT=output_unit, FMT="(T2,A)") &
                "DFT+U| Check atomic kind information for details"
-            IF (dft_control%mtlr_u_j) THEN
-               CALL section_vals_val_get(dft_section, "EPS_U_J_LOOP", r_val=eps_u_j_loop)
-               WRITE (UNIT=output_unit, FMT="(T2,A,T67,ES14.7E3)") &
-                  "MTLR U J| EPS_U_J_LOOP", eps_u_j_loop
-               CALL section_vals_val_get(dft_section, "MAX_MTLR_LOOP", i_val=max_mtlr_iter)
-               WRITE (UNIT=output_unit, FMT="(T2,A,T67,I10)") &
-                  "MTLR U J| MAX_MTLR_LOOP", max_mtlr_iter
-            END IF
             CALL section_release(section)
          END IF
 
@@ -2665,6 +2666,16 @@ CONTAINS
             IF (NORM2(dft_control%period_efield%polarisation) < EPSILON(0.0_dp)) THEN
                CPABORT("Invalid (too small) polarisation vector specified for PERIODIC_EFIELD")
             END IF
+         END IF
+
+         IF (dft_control%apply_efield) THEN
+            WRITE (UNIT=output_unit, FMT="(A)") ""
+            efield_vnm(:) = cp_unit_from_cp2k(dft_control%efield_fields(1)%efield%strength, "Vnm-1")* &
+                            dft_control%efield_fields(1)%efield%polarisation(1:3)
+            WRITE (UNIT=output_unit, FMT="(T2,A,T66,1X,ES14.6)") &
+               "EFIELD| Constant electric field [V/nm]:    x", efield_vnm(1), &
+               "EFIELD|                                    y", efield_vnm(2), &
+               "EFIELD|                                    z", efield_vnm(3)
          END IF
 
          IF (dft_control%do_sccs) THEN
@@ -3373,11 +3384,13 @@ CONTAINS
 !> \brief ...
 !> \param dft_control ...
 !> \param efield_section ...
+!> \param do_rtp real-time propagation (time-dependent field); otherwise the field is constant
 !> \param cell ...
 ! **************************************************************************************************
-   SUBROUTINE read_efield_sections(dft_control, efield_section, cell)
+   SUBROUTINE read_efield_sections(dft_control, efield_section, do_rtp, cell)
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(section_vals_type), POINTER                   :: efield_section
+      LOGICAL, INTENT(IN)                                :: do_rtp
       TYPE(cell_type), OPTIONAL, POINTER                 :: cell
 
       CHARACTER(LEN=default_path_length)                 :: file_name
@@ -3401,12 +3414,17 @@ CONTAINS
             CPABORT("Both INTENSITY and AMPLITUDE provided in EFIELD section.")
          END IF
 
-         IF (intensity_explicit) THEN
-            efield%amplitude = SQRT(efield%strength/(3.50944_dp*10.0_dp**16))
-         END IF
-
-         IF (amplitude_explicit) THEN
-            efield%strength = (3.50944_dp*10.0_dp**16)*(efield%amplitude)**2
+         IF (do_rtp) THEN
+            ! Light wave: INTENSITY in W/cm^2, AMPLITUDE is the peak field in a.u.
+            IF (intensity_explicit) THEN
+               efield%amplitude = SQRT(efield%strength/(3.50944_dp*10.0_dp**16))
+            END IF
+            IF (amplitude_explicit) THEN
+               efield%strength = (3.50944_dp*10.0_dp**16)*(efield%amplitude)**2
+            END IF
+         ELSE IF (amplitude_explicit) THEN
+            ! Constant field: INTENSITY or AMPLITUDE is the field strength in a.u.
+            efield%strength = efield%amplitude
          END IF
 
          CALL section_vals_val_get(efield_section, "POLARISATION", i_rep_section=i, &
@@ -3415,6 +3433,16 @@ CONTAINS
          efield%polarisation = tmp_vals
          IF (PRESENT(cell)) THEN
             IF (ASSOCIATED(cell)) CALL cell_transform_input_cartesian(cell, efield%polarisation(1:3))
+         END IF
+         IF (.NOT. do_rtp) THEN
+            ! Constant field: POLARISATION is only the direction of the field
+            IF (NORM2(efield%polarisation) < EPSILON(0.0_dp)) THEN
+               CPABORT("Invalid (too small) polarisation vector specified for EFIELD")
+            END IF
+            IF (ABS(NORM2(tmp_vals) - 1.0_dp) > 1.0E-6_dp) THEN
+               CPWARN("EFIELD: POLARISATION does not have length 1 and is normalised to length 1")
+            END IF
+            efield%polarisation(:) = efield%polarisation(:)/NORM2(efield%polarisation)
          END IF
          CALL section_vals_val_get(efield_section, "PHASE", i_rep_section=i, &
                                    r_val=efield%phase_offset)

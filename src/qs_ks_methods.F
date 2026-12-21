@@ -31,6 +31,7 @@ MODULE qs_ks_methods
                                               calc_admm_ovlp_forces,&
                                               calc_admm_ovlp_forces_kp
    USE admm_types,                      ONLY: admm_type,&
+                                              admm_xc_factors,&
                                               get_admm_env
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind_set
@@ -40,7 +41,8 @@ MODULE qs_ks_methods
         dbcsr_add, dbcsr_copy, dbcsr_create, dbcsr_filter, dbcsr_get_info, dbcsr_multiply, &
         dbcsr_p_type, dbcsr_release, dbcsr_set, dbcsr_type, dbcsr_type_antisymmetric, &
         dbcsr_type_symmetric
-   USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl
+   USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl,&
+                                              dbcsr_nbl_pattern_type
    USE cp_dbcsr_operations,             ONLY: dbcsr_allocate_matrix_set,&
                                               dbcsr_copy_columns_hack
    USE cp_ddapc,                        ONLY: qs_ks_ddapc
@@ -236,13 +238,13 @@ CONTAINS
       REAL(KIND=dp) :: ecore_ppl, edisp, ee_ener, ekin_mol, mulliken_order_p, &
          native_skala_composite_contraction, native_skala_composite_rho_contraction, &
          native_skala_composite_tau_contraction, native_skala_exc_scf, native_skala_total_scf, &
-         paw_energies(3), vscale
+         paw_energies(3), vscale(2)
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: cdft_gapw_values
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: cdft_charge_correction, &
                                                             cdft_electronic_charge, &
                                                             native_skala_atom_force
       REAL(KIND=dp), DIMENSION(3, 3)                     :: h_stress, native_skala_composite_virial, &
-                                                            pv_loc
+                                                            pv_loc, pv_overlap_before
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cdft_control_type), POINTER                   :: cdft_control
@@ -647,15 +649,17 @@ CONTAINS
       ! *** calculate the xc potential on the pw density ***
       ! *** associates v_rspace_new if the xc potential needs to be computed.
       ! If we do wavefunction fitting, we need the vxc_potential in the auxiliary basis set
+      vscale = 1.0_dp
       IF (dft_control%do_admm) THEN
          CALL get_qs_env(qs_env, admm_env=admm_env)
          xc_section => admm_env%xc_section_aux
          CALL get_admm_env(admm_env, rho_aux_fit=rho_struct)
 
          ! here we ignore a possible vdW section in admm_env%xc_section_aux
+         vscale = admm_xc_factors(admm_env)
          CALL qs_vxc_create(ks_env=ks_env, rho_struct=rho_struct, xc_section=xc_section, &
                             vxc_rho=v_rspace_new_aux_fit, vxc_tau=v_tau_rspace_aux_fit, exc=energy%exc_aux_fit, &
-                            just_energy=just_energy_xc)
+                            just_energy=just_energy_xc, exchange_virial_scale=vscale)
 
          IF (admm_env%do_gapw) THEN
             !compute the potential due to atomic densities
@@ -670,12 +674,8 @@ CONTAINS
          NULLIFY (rho_struct)
 
          IF (use_virial .AND. calculate_forces) THEN
-            vscale = 1.0_dp
-            !Note: ADMMS and ADMMP stress tensor only for closed-shell calculations
-            IF (admm_env%do_admms) vscale = admm_env%gsi(1)**(2.0_dp/3.0_dp)
-            IF (admm_env%do_admmp) vscale = admm_env%gsi(1)**2
-            virial%pv_exc = virial%pv_exc - vscale*virial%pv_xc
-            virial%pv_virial = virial%pv_virial - vscale*virial%pv_xc
+            virial%pv_exc = virial%pv_exc - virial%pv_xc
+            virial%pv_virial = virial%pv_virial - virial%pv_xc
             ! virial%pv_xc will be zeroed in the xc routines
          END IF
          xc_section => admm_env%xc_section_primary
@@ -1048,7 +1048,7 @@ CONTAINS
          DEALLOCATE (cdft_gapw_values)
       END IF
 
-      IF (dft_control%mtlr_dft_with_perturbation .AND. .NOT. just_energy) THEN
+      IF (dft_control%mtlr%ikind > 0 .AND. .NOT. just_energy) THEN
          IF (do_adiabatic_rescaling .OR. use_gauxc_matrix) THEN
             CPABORT("MTLR requires an XC potential on the real-space grid.")
          END IF
@@ -1160,7 +1160,9 @@ CONTAINS
          ELSE
             DO ispin = 1, nspins
                CALL integrate_rho_nlcc(v_rspace_new(ispin), qs_env)
-               IF (dft_control%do_admm) CALL integrate_rho_nlcc(v_rspace_new_aux_fit(ispin), qs_env)
+               IF (dft_control%do_admm) THEN
+                  CALL integrate_rho_nlcc(v_rspace_new_aux_fit(ispin), qs_env, force_scale=vscale(ispin))
+               END IF
             END DO
          END IF
       END IF
@@ -1245,6 +1247,7 @@ CONTAINS
 
          IF (use_virial .AND. calculate_forces) THEN
             pv_loc = virial%pv_virial
+            pv_overlap_before = virial%pv_overlap
          END IF
          ! sum up potentials and integrate
          ! Pointing my_rho to the density matrix rho_ao
@@ -1296,19 +1299,15 @@ CONTAINS
                   CALL get_qs_env(qs_env, admm_env=admm_env)
                   xc_section => admm_env%xc_section_aux
                   CALL get_admm_env(admm_env, rho_aux_fit=rho_struct)
-                  vscale = 1.0_dp
-                  IF (admm_env%do_admmp) THEN
-                     vscale = admm_env%gsi(1)**2
-                  ELSE IF (admm_env%do_admms) THEN
-                     vscale = admm_env%gsi(1)**(2.0_dp/3.0_dp)
-                  END IF
                   CALL accint_weight_force(qs_env, rho_struct, rho1, 0, xc_section, force_scale=vscale)
                END IF
             END IF
          END IF
 
          IF (use_virial .AND. calculate_forces) THEN
-            virial%pv_ehartree = virial%pv_ehartree + (virial%pv_virial - pv_loc)
+            ! The USPP and PAW metric response is already counted in the overlap stress.
+            virial%pv_ehartree = virial%pv_ehartree + (virial%pv_virial - pv_loc) - &
+                                 (virial%pv_overlap - pv_overlap_before)
          END IF
          IF (dft_control%qs_control%do_kg) THEN
             CPASSERT(nimages == 1)
@@ -1895,6 +1894,7 @@ CONTAINS
       CHARACTER(LEN=default_string_length)               :: headline
       INTEGER                                            :: ic, ispin, nimages, nspins
       LOGICAL                                            :: do_kpoints
+      TYPE(dbcsr_nbl_pattern_type)                       :: pattern
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s_kp, matrixkp_im_ks, matrixkp_ks
       TYPE(dbcsr_type), POINTER                          :: refmatrix
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -1940,8 +1940,7 @@ CONTAINS
                ALLOCATE (matrixkp_ks(ispin, ic)%matrix)
                CALL dbcsr_create(matrix=matrixkp_ks(ispin, ic)%matrix, template=refmatrix, &
                                  name=TRIM(headline), matrix_type=dbcsr_type_symmetric)
-               CALL cp_dbcsr_alloc_block_from_nbl(matrixkp_ks(ispin, ic)%matrix, sab_orb)
-               CALL dbcsr_set(matrixkp_ks(ispin, ic)%matrix, 0.0_dp)
+               CALL cp_dbcsr_alloc_block_from_nbl(matrixkp_ks(ispin, ic)%matrix, sab_orb, pattern)
             END DO
          END DO
          CALL set_ks_env(ks_env, matrix_ks_kp=matrixkp_ks)
@@ -1967,8 +1966,7 @@ CONTAINS
                   refmatrix => matrixkp_ks(ispin, ic)%matrix  ! base on real part, but anti-symmetric
                   CALL dbcsr_create(matrix=matrixkp_im_ks(ispin, ic)%matrix, template=refmatrix, &
                                     name=TRIM(headline), matrix_type=dbcsr_type_antisymmetric)
-                  CALL cp_dbcsr_alloc_block_from_nbl(matrixkp_im_ks(ispin, ic)%matrix, sab_orb)
-                  CALL dbcsr_set(matrixkp_im_ks(ispin, ic)%matrix, 0.0_dp)
+                  CALL cp_dbcsr_alloc_block_from_nbl(matrixkp_im_ks(ispin, ic)%matrix, sab_orb, pattern)
                END DO
             END DO
             CALL set_ks_env(ks_env, matrix_ks_im_kp=matrixkp_im_ks)

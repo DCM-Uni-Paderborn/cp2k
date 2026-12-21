@@ -35,6 +35,7 @@ MODULE bibliography
    ! all reference keys
    INTEGER, PUBLIC, SAVE :: Richters2018, VandeVondele2005a, VandeVondele2003, &
                             Laino2005, Laino2006, Goedecker1996, Hartwigsen1998, Krack2005, &
+                            FloresMoreno2006, Oleynichenko2023, &
                             Lippert1997, Lippert1999, Krack2000, Krack2002, Iannuzzi2005, &
                             Iannuzzi2006, Iannuzzi2007, Toukmaji1996, Martyna1999, &
                             VandeVondele2005b, Perdew1981, Avezac2005, Porezag1995, &
@@ -86,7 +87,7 @@ MODULE bibliography
                             cp2kqs2020, Iannuzzi2026, Mirhosseini2026, Behler2007, Behler2011, Schran2020a, Schran2020b, &
                             Rycroft2009, Thomas2015, Brehm2018, Brehm2020, Shigeta2001, Heinecke2016, &
                             Brehm2021, Bussy2021a, Bussy2021b, Ditler2021, Ditler2022, Mattiat2019, &
-                            Mattiat2022, Belleflamme2023, Knizia2013, Musaelian2023, Eriksen2020, &
+                            Mattiat2022, Belleflamme2023, Knizia2013, Sayfutyarova2017, Musaelian2023, Eriksen2020, &
                             Bussy2023, Bussy2024, Wang2018, Zeng2023, Graml2024, Solca2024, &
                             Caldeweyher2017, Caldeweyher2019, Caldeweyher2020, Wittmann2024, Freeman1977, &
                             Gruneis2009, Blaha2010, KresseFurthmueller1996, &
@@ -503,6 +504,20 @@ CONTAINS
                          "Douglas-Kroll-Hess transformation", &
                          source="Phys. Rev. B", volume="62", pages="7809-7815", &
                          year=2000, doi="10.1103/PhysRevB.62.7809")
+
+      CALL add_reference(key=FloresMoreno2006, &
+                         authors=s2a("R. Flores-Moreno", "R. J. Alvarez-Mendez", "A. Vela", "A. M. Koster"), &
+                         title="Half-numerical evaluation of pseudopotential integrals", &
+                         source="J. Comput. Chem.", volume="27", pages="1009-1019", &
+                         year=2006, doi="10.1002/jcc.20410")
+
+      CALL add_reference(key=Oleynichenko2023, &
+                         authors=s2a("A. V. Oleynichenko", "A. Zaitsevskii", "N. S. Mosyagin", "A. N. Petrov", &
+                                     "E. Eliav", "A. V. Titov"), &
+                         title="LIBGRPP: A Library for the Evaluation of Molecular Integrals of the Generalized "// &
+                         "Relativistic Pseudopotential Operator over Gaussian Functions", &
+                         source="Symmetry", volume="15", pages="197", &
+                         year=2023, doi="10.3390/sym15010197")
 
       CALL add_reference(key=Krack2005, &
                          authors=s2a("M. Krack"), &
@@ -1958,6 +1973,12 @@ CONTAINS
                          title="Intrinsic Atomic Orbitals: An Unbiased Bridge between Quantum Theory and Chemical Concepts", &
                          source="J. Chem. Theory Comput.", volume="9", pages="4834-4843", &
                          year=2013, doi="10.1021/ct400687b")
+
+      CALL add_reference(key=Sayfutyarova2017, &
+                         authors=s2a("E. R. Sayfutyarova", "Q. Sun", "G. K.-L. Chan", "G. Knizia"), &
+                         title="Automated Construction of Molecular Active Spaces from Atomic Valence Orbitals", &
+                         source="J. Chem. Theory Comput.", volume="13", pages="4063-4078", &
+                         year=2017, doi="10.1021/acs.jctc.7b00128")
 
       CALL add_reference(key=Musaelian2023, &
                          authors=s2a("A. Musaelian", "S. Batzner", "A. Johansson", &

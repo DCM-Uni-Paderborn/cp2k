@@ -76,14 +76,14 @@
     &BANDSTRUCTURE
       &GW
         NUM_TIME_FREQ_POINTS 20
-        &AUTO_RI
-          RI_AO_RATIO 3
-        &END AUTO_RI
         &PRINT
           &RESTART OFF
           &END RESTART
         &END PRINT
         &RI_RS T
+          &AUTO_RI
+            RI_AO_RATIO 3
+          &END AUTO_RI
           &GRID_OPTIMIZATION
             ! Restrict to 20 iterations to avoid tiny numerical fluctuations of the grid.
             MAX_ITER 20

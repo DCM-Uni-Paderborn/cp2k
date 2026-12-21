@@ -169,6 +169,7 @@ CONTAINS
                         CALL zherk('U', 'N', n_cols, n_active, signs(i_sign), &
                                    scaled_orbitals(i_col, first, i_job), n_grid, beta, G_ll(i_col, 1), n_grid)
                         IF (i_col > 1) THEN
+                           ! Reuse the host orbitals and pack this panel immediately after the diagonal HERK.
                            CALL zgemm('N', 'C', i_col - 1, n_cols, n_active, signs(i_sign)*z_one, &
                                       scaled_orbitals(1, first, i_job), n_grid, &
                                       scaled_orbitals(i_col, first, i_job), n_grid, beta*z_one, G_ll, n_grid)
@@ -251,11 +252,12 @@ CONTAINS
       CPASSERT(PRESENT(eigenvalues) .EQV. PRESENT(weights_follow_eigenvalues))
       DO i_source = 1, SIZE(plan%input_to_native)
          i_source_minus_k = plan%inverse%k_partner(i_source)
-         IF (i_source_minus_k <= i_source) CYCLE
          i_k = plan%input_to_native(i_source)
          i_minus_k = plan%input_to_native(i_source_minus_k)
+         ! Native mesh indices are distributed cyclically. FFT input order would favour low ranks.
+         IF (i_k >= i_minus_k) CYCLE
          IF (PRESENT(eigenvalues)) THEN
-            IF (.NOT. weights_follow_eigenvalues(i_k)) CYCLE
+            IF (.NOT. (weights_follow_eigenvalues(i_k) .AND. weights_follow_eigenvalues(i_minus_k))) CYCLE
             IF (MAXVAL(ABS(eigenvalues(:, i_k) - eigenvalues(:, i_minus_k))) > &
                 1024.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(eigenvalues(:, i_k))), &
                                               MAXVAL(ABS(eigenvalues(:, i_minus_k))))) CYCLE
