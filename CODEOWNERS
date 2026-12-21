@@ -51,8 +51,7 @@
 /src/xc/skala_*              @DCM-Uni-Paderborn
 
 # SIRIUS
-/src/sirius_interface.F      @mtaillefumier @RMeli
-/src/*pwdft*                 @mtaillefumier @RMeli
+/src/pwdft/                  @mtaillefumier @RMeli @DCM-Uni-Paderborn
 
 # DLA-Future
 /src/fm/*dlaf*               @RMeli @mtaillefumier
@@ -61,6 +60,9 @@
 /src/pao/                    @oschuett
 /tools/pao-ml/               @oschuett
 
+# Skala
+/src/xc/skala/               @DCM-Uni-Paderborn
+
 # Path integrals and NNP
 /src/motion/pint_*           @hforbert
 /src/motion/helium_*         @hforbert
@@ -68,6 +70,7 @@
 
 # Pseudopotentials
 /src/pseudopotentials/       @DCM-Uni-Paderborn
+/src/qs_upf/                 @DCM-Uni-Paderborn
 
 # Dispersion
 /src/qs_dispersion_*         @jpoto
@@ -82,8 +85,9 @@
 # Post Hartree-Fock
 /src/mp2_*                   @JWilhelm @fstein93
 /src/rpa_*                   @JWilhelm @fstein93
-/src/gw_*                    @JWilhelm @fstein93
-/src/ri_rs_*                 @JWilhelm @fstein93
+/src/bandstructure/          @JWilhelm @fstein93
+/src/ri_rs/                  @JWilhelm @fstein93
+/src/auto_ri_*               @JWilhelm @fstein93
 
 # Post SCF
 /src/qs_scf_post_*           @marci73

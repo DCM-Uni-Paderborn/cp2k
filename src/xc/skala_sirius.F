@@ -125,7 +125,9 @@ CONTAINS
                                         sizes, block_centres, state)
 #if defined(__SIRIUS) && defined(__LIBTORCH)
       CALL sirius_set_xc_response_tolerance(context, response_tolerance, error)
-      IF (error /= 0) CPABORT("Could not set the SIRIUS Skala response tolerance")
+      IF (error /= 0) THEN
+         CPABORT("Could not set the SIRIUS Skala response tolerance")
+      END IF
 #endif
       state%nradial = nr
       state%nangular = na
@@ -137,14 +139,18 @@ CONTAINS
 #if defined(__SIRIUS) && defined(__LIBTORCH)
       CALL sirius_set_xc_point_geometry_callbacks(context, C_FUNLOC(evaluate_skala_point_geometry), &
                                                   C_FUNLOC(pullback_skala_quadrature), C_LOC(state%token), error)
-      IF (error /= 0) CPABORT("Could not register the SIRIUS Skala geometry callbacks")
+      IF (error /= 0) THEN
+         CPABORT("Could not register the SIRIUS Skala geometry callbacks")
+      END IF
 #else
       MARK_USED(error)
 #endif
 #if defined(__SIRIUS) && defined(__LIBTORCH)
       CALL sirius_set_xc_quadrature_direction_callback(context, C_FUNLOC(differentiate_skala_quadrature), &
                                                        C_LOC(state%token), error)
-      IF (error /= 0) CPABORT("Could not register the SIRIUS Skala quadrature direction callback")
+      IF (error /= 0) THEN
+         CPABORT("Could not register the SIRIUS Skala quadrature direction callback")
+      END IF
 #endif
    END SUBROUTINE skala_sirius_register_atom_grid
 
@@ -213,16 +219,22 @@ CONTAINS
       CALL create_state(xc_section, particles, cell, state)
       CALL sirius_set_xc_point_callback(context, C_FUNLOC(evaluate_skala_points), C_LOC(state%token), nr, nb, &
                                         points, energy_weights, descriptor_weights, atom_sizes, atom_coords, error)
-      IF (error /= 0) CPABORT("Could not register the SIRIUS Skala point callback")
+      IF (error /= 0) THEN
+         CPABORT("Could not register the SIRIUS Skala point callback")
+      END IF
       CALL sirius_get_parameters(context, num_mag_dims=mag, error_code=error)
       IF (error /= 0) CPABORT("Could not query the SIRIUS spin convention")
       IF (mag == 3) THEN
          CALL sirius_set_xc_spinor_mode(context, .TRUE., error)
-         IF (error /= 0) CPABORT("Could not register the SIRIUS Skala spinor convention")
+         IF (error /= 0) THEN
+            CPABORT("Could not register the SIRIUS Skala spinor convention")
+         END IF
       END IF
       CALL sirius_set_xc_point_hessian_callback(context, C_FUNLOC(evaluate_skala_point_hessian), &
                                                 C_LOC(state%token), error)
-      IF (error /= 0) CPABORT("Could not register the SIRIUS Skala joint Hessian callback")
+      IF (error /= 0) THEN
+         CPABORT("Could not register the SIRIUS Skala joint Hessian callback")
+      END IF
 #else
       MARK_USED(context)
       MARK_USED(xc_section)
@@ -310,7 +322,9 @@ CONTAINS
                                  points, energy, descriptor, sizes, block_centres)
       CALL sirius_update_xc_point_set(context, SIZE(energy), SIZE(sizes), points, energy, descriptor, &
                                       sizes, block_centres, error_code=error)
-      IF (error /= 0) CPABORT("Could not update the SIRIUS Skala atom quadrature")
+      IF (error /= 0) THEN
+         CPABORT("Could not update the SIRIUS Skala atom quadrature")
+      END IF
       state%grid_lattice = cell%hmat
       CALL MOVE_ALLOC(centres, state%grid_centres)
 #else
