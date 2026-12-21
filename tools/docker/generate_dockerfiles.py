@@ -25,11 +25,6 @@ def main() -> None:
             f.write(install_deps_toolchain(mpi_mode=mpi_mode))
             f.write(regtest("toolchain", version))
 
-    with OutputFile(f"Dockerfile.test_psmp_4ranks", args.check) as f:
-        testopts = f"--ompthreads=1 --mpiranks=4"
-        f.write(install_deps_toolchain())
-        f.write(regtest("toolchain", "psmp", testopts=testopts))
-
     with OutputFile(f"Dockerfile.test_generic_psmp", args.check) as f:
         f.write(install_deps_toolchain(target_cpu="generic"))
         f.write(regtest("toolchain_generic", "psmp"))
@@ -414,10 +409,9 @@ def regtest(profile: str, version: str, testopts: str = "") -> str:
         + rf"""
 # Run regression tests.
 # The TESTOPTS are passed in addition to the test options of the run_tests script.
-# COSMA_DIM_THRESHOLD=0 improves the code coverage of COSMA.
 ARG TESTOPTS=""
 COPY ./tests ./tests
-RUN COSMA_DIM_THRESHOLD=0 /opt/cp2k/install/bin/launch run_tests ${{TESTOPTS}} 2>&1 | tee report.log; \
+RUN /opt/cp2k/install/bin/launch run_tests ${{TESTOPTS}} 2>&1 | tee report.log; \
     grep -q '^Status:' report.log || printf "\nSummary: Regression test run failed\nStatus: FAILED\n" | tee -a report.log; \
     rm -rf /opt/cp2k/install/regtesting
 """

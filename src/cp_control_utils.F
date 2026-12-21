@@ -523,16 +523,6 @@ CONTAINS
       CALL section_vals_val_get(dft_section, "PLUS_U_METHOD", i_val=method_id)
       dft_control%plus_u_method_id = method_id
 
-      ! Minimum tracking linear response U and J
-      CALL section_vals_val_get(dft_section, "EPS_U_J_LOOP", r_val=dft_control%eps_u_j_loop)
-      CALL section_vals_val_get(dft_section, "MAX_MTLR_LOOP", i_val=dft_control%max_mtlr_iter)
-      CALL section_vals_val_get(dft_section, "MTLR_REFERENCE_SCF", &
-                                explicit=dft_control%mtlr_reference_scf_explicit)
-      IF (dft_control%mtlr_reference_scf_explicit) THEN
-         CALL section_vals_val_get(dft_section, "MTLR_REFERENCE_SCF", &
-                                   l_val=dft_control%mtlr_reference_scf)
-      END IF
-
       ! Smearing in use
       dft_control%smear = .FALSE.
 
@@ -1255,6 +1245,7 @@ CONTAINS
       CALL section_vals_val_get(qs_section, "EXTRAPOLATION_ORDER", i_val=qs_control%wf_extrapolation_order)
 
       CALL section_vals_val_get(qs_section, "USPP_METHOD", i_val=qs_control%uspp_method)
+      CALL section_vals_val_get(qs_section, "UPF_INVERSE_COMPACT", l_val=qs_control%upf_inverse_compact)
 
       !Method
       CALL section_vals_val_get(qs_section, "METHOD", i_val=qs_control%method_id)
@@ -2510,10 +2501,9 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'write_dft_control'
 
       CHARACTER(LEN=20)                                  :: tmpStr
-      INTEGER                                            :: handle, i, i_rep, max_mtlr_iter, n_rep, &
-                                                            output_unit
+      INTEGER                                            :: handle, i, i_rep, n_rep, output_unit
       REAL(KIND=dp)                                      :: density_cut, density_smooth_cut_range, &
-                                                            eps_u_j_loop, gradient_cut, tau_cut
+                                                            gradient_cut, tau_cut
       REAL(KIND=dp), DIMENSION(3)                        :: efield_vnm
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(enumeration_type), POINTER                    :: enum
@@ -2622,14 +2612,6 @@ CONTAINS
                "DFT+U| Method", ADJUSTR(TRIM(enum_i2c(enum, dft_control%plus_u_method_id)))
             WRITE (UNIT=output_unit, FMT="(T2,A)") &
                "DFT+U| Check atomic kind information for details"
-            IF (dft_control%mtlr_u_j) THEN
-               CALL section_vals_val_get(dft_section, "EPS_U_J_LOOP", r_val=eps_u_j_loop)
-               WRITE (UNIT=output_unit, FMT="(T2,A,T67,ES14.7E3)") &
-                  "MTLR U J| EPS_U_J_LOOP", eps_u_j_loop
-               CALL section_vals_val_get(dft_section, "MAX_MTLR_LOOP", i_val=max_mtlr_iter)
-               WRITE (UNIT=output_unit, FMT="(T2,A,T67,I10)") &
-                  "MTLR U J| MAX_MTLR_LOOP", max_mtlr_iter
-            END IF
             CALL section_release(section)
          END IF
 
