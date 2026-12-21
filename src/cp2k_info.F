@@ -228,9 +228,6 @@ CONTAINS
 #if defined(__SPGLIB)
       flags = TRIM(flags)//" spglib"
 #endif
-#if defined(__ACCELERATE)
-      flags = TRIM(flags)//" accelerate"
-#endif
 #if defined(__MKL)
       flags = TRIM(flags)//" mkl"
 #endif
@@ -305,6 +302,9 @@ CONTAINS
 #if defined(__NO_OFFLOAD_FFT)
       flags = TRIM(flags)//" no_offload_fft"
 #endif
+#if defined(__NO_OFFLOAD_ECP)
+      flags = TRIM(flags)//" no_offload_ecp"
+#endif
 #if defined(__NO_OFFLOAD_NNP)
       flags = TRIM(flags)//" no_offload_nnp"
 #endif
@@ -337,6 +337,9 @@ CONTAINS
 #endif
 #if defined(__LIBFCI)
       flags = TRIM(flags)//" libfci"
+#endif
+#if defined(__LIBFCI_ENSEMBLE)
+      flags = TRIM(flags)//" libfci_ensemble"
 #endif
 #if defined(__OFFLOAD_UNIFIED_MEMORY)
       flags = TRIM(flags)//" offload_unified_memory"
