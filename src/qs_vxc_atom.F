@@ -98,17 +98,15 @@ MODULE qs_vxc_atom
                                               skala_periodic_partition_type,&
                                               skala_periodic_window_radius
    USE skala_gpw_functional,            ONLY: build_vxc_from_feature_grads,&
-                                              native_skala_gapw_density_partition,&
                                               skala_gapw_atom_composite_energy,&
                                               skala_gapw_atom_vxc_of_r_pair,&
                                               skala_gapw_density_partition_hard_minus_soft,&
                                               skala_gapw_density_partition_hard_only,&
                                               skala_gapw_density_partition_none,&
                                               skala_gapw_density_partition_soft_only
-   USE skala_model_selection,           ONLY: get_gauxc_section,&
-                                              get_skala_native_section,&
-                                              xc_section_uses_native_skala_grid,&
-                                              xc_section_uses_skala_model
+   USE skala_model_selection,           ONLY: skala_backend_native,&
+                                              skala_model_for_section,&
+                                              skala_model_info_type
    USE spherical_harmonics,             ONLY: y_lm
    USE util,                            ONLY: get_limit
    USE virial_types,                    ONLY: virial_type
@@ -306,12 +304,13 @@ CONTAINS
 !> \param composite_reference_active ...
 !> \param direct_valence_atom_grid evaluate the smooth valence fields on atom-centered grids
 !> \param atom_composite_grid evaluate GAPW primitive fields on atom-centered composite grids
+!> \param nlcc_spin restrict the partial core to this spin for a single-spin exchange energy
 ! **************************************************************************************************
    SUBROUTINE calculate_vxc_atom(qs_env, energy_only, exc1, &
                                  adiabatic_rescale_factor, kind_set_external, &
                                  rho_atom_set_external, xc_section_external, calculate_forces, &
                                  composite_vxc_rho, composite_vxc_tau, composite_reference_active, &
-                                 direct_valence_atom_grid, atom_composite_grid)
+                                 direct_valence_atom_grid, atom_composite_grid, nlcc_spin)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN)                                :: energy_only
@@ -328,6 +327,7 @@ CONTAINS
       LOGICAL, INTENT(OUT), OPTIONAL                     :: composite_reference_active
       LOGICAL, INTENT(IN), OPTIONAL                      :: direct_valence_atom_grid, &
                                                             atom_composite_grid
+      INTEGER, INTENT(IN), OPTIONAL                      :: nlcc_spin
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'calculate_vxc_atom'
       INTEGER, PARAMETER :: lsd_grad_slots(10) = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], &
@@ -358,10 +358,10 @@ CONTAINS
          atom_composite_reference, comp_geometry_valid, composite_partition_layout_valid, &
          direct_valence_atom_composite, donlcc, evaluate_hard, evaluate_soft, &
          fixed_composite_radius, gradient_f, lsd, my_calculate_forces, native_grid_diagnostics, &
-         nlcc, one_center_kind, paw_atom, paw_pseudopotentials, requested_atom_composite_grid, &
-         rho_g_valid, skala_atom_grid, source_matrix_local, tau_f, tau_r_valid, &
-         use_atom_composite_density, use_atom_composite_gradient, use_atom_composite_tau, &
-         use_virial
+         native_skala_grid, nlcc, one_center_kind, paw_atom, paw_pseudopotentials, &
+         requested_atom_composite_grid, rho_g_valid, skala_atom_grid, source_matrix_local, tau_f, &
+         tau_r_valid, use_atom_composite_density, use_atom_composite_gradient, &
+         use_atom_composite_tau, use_virial
       REAL(dp) :: agr, alpha, atom_composite_exc, atom_composite_nelec, coefficient, &
          composite_cross_cutoff_max, composite_cross_density_max, composite_cross_grad_max, &
          composite_cross_kin_max, composite_density_max, composite_density_min, &
@@ -455,10 +455,10 @@ CONTAINS
       TYPE(rho_atom_coeff), DIMENSION(:, :), POINTER     :: r_h_d, r_s_d
       TYPE(rho_atom_type), DIMENSION(:), POINTER         :: my_rho_atom_set
       TYPE(rho_atom_type), POINTER                       :: rho_atom
-      TYPE(section_vals_type), POINTER                   :: input, model_section, my_xc_section, &
-                                                            native_section, xc_fun_section
+      TYPE(section_vals_type), POINTER                   :: input, my_xc_section, xc_fun_section
       TYPE(sgp_potential_type), POINTER                  :: sgp_potential
       TYPE(skala_gpw_state_type), POINTER                :: skala_state
+      TYPE(skala_model_info_type)                        :: backend_desc
       TYPE(skala_partition_workspace_type), ALLOCATABLE  :: partition_ws(:)
       TYPE(skala_periodic_partition_type)                :: composite_partition_layout
       TYPE(tau_basis_cache_type)                         :: tau_basis_cache
@@ -547,26 +547,16 @@ CONTAINS
       xc_fun_section => section_vals_get_subs_vals(my_xc_section, "XC_FUNCTIONAL")
       CALL section_vals_val_get(xc_fun_section, "_SECTION_PARAMETERS_", &
                                 i_val=myfun)
-      skala_atom_grid = xc_section_uses_skala_model(my_xc_section)
-      gapw_representation = skala_gapw_cp2k_default
-      atom_composite_diagnostic = .FALSE.
-      atom_composite_reference = .FALSE.
+      backend_desc = skala_model_for_section(my_xc_section, qs_env%skala)
+      skala_atom_grid = backend_desc%is_model
+      native_skala_grid = backend_desc%kind == skala_backend_native
+      gapw_representation = backend_desc%gapw_representation
+      native_grid_diagnostics = backend_desc%diagnostics
+      atom_composite_diagnostic = backend_desc%gapw_atom_composite_diagnostic
+      atom_composite_reference = backend_desc%gapw_atom_composite_reference
+      atom_composite_components = backend_desc%gapw_atom_composite_components
+      feature_vxc_step = backend_desc%gapw_atom_composite_fd_step
       paw_pseudopotentials = .FALSE.
-      native_grid_diagnostics = .FALSE.
-      atom_composite_components = 1
-      feature_vxc_step = 3.0E-3_dp
-      IF (skala_atom_grid) THEN
-         native_section => get_skala_native_section(my_xc_section)
-         model_section => native_section
-         IF (.NOT. ASSOCIATED(model_section)) model_section => get_gauxc_section(my_xc_section)
-         CPASSERT(ASSOCIATED(model_section))
-         CALL section_vals_val_get(model_section, "PSEUDOPOTENTIAL_GAPW_REPRESENTATION", &
-                                   i_val=gapw_representation)
-         IF (ASSOCIATED(native_section)) THEN
-            CALL section_vals_val_get(native_section, "DIAGNOSTICS", &
-                                      l_val=native_grid_diagnostics)
-         END IF
-      END IF
       IF (skala_atom_grid) THEN
          DO ikind = 1, SIZE(my_kind_set)
             NULLIFY (gth_potential, sgp_potential)
@@ -581,22 +571,6 @@ CONTAINS
                                    (paw_atom .AND. (ASSOCIATED(gth_potential) .OR. &
                                                     ASSOCIATED(sgp_potential)))
          END DO
-      END IF
-      IF (skala_atom_grid .AND. xc_section_uses_native_skala_grid(my_xc_section)) THEN
-         native_section => get_skala_native_section(my_xc_section)
-         CPASSERT(ASSOCIATED(native_section))
-         CALL section_vals_val_get(native_section, &
-                                   "GAPW_ATOM_COMPOSITE_DIAGNOSTIC", &
-                                   l_val=atom_composite_diagnostic)
-         CALL section_vals_val_get(native_section, &
-                                   "GAPW_ATOM_COMPOSITE_REFERENCE", &
-                                   l_val=atom_composite_reference)
-         CALL section_vals_val_get(native_section, &
-                                   "GAPW_ATOM_COMPOSITE_COMPONENTS", &
-                                   i_val=atom_composite_components)
-         CALL section_vals_val_get(native_section, &
-                                   "GAPW_ATOM_COMPOSITE_FD_STEP", &
-                                   r_val=feature_vxc_step)
       END IF
       atom_composite_reference = atom_composite_reference .OR. &
                                  (gapw_representation == skala_gapw_paw_one_center .AND. &
@@ -617,10 +591,7 @@ CONTAINS
          use_atom_composite_tau = .FALSE.
       END IF
       IF (PRESENT(composite_reference_active)) composite_reference_active = atom_composite_reference
-      gapw_density_partition = skala_gapw_density_partition_hard_minus_soft
-      IF (skala_atom_grid) THEN
-         gapw_density_partition = native_skala_gapw_density_partition(my_xc_section)
-      END IF
+      gapw_density_partition = backend_desc%gapw_density_partition
       use_virial = ASSOCIATED(virial)
       IF (use_virial) use_virial = my_calculate_forces .AND. &
                                    virial%pv_calculate .AND. (.NOT. virial%pv_numer)
@@ -1076,7 +1047,7 @@ CONTAINS
 
                   ! Each radial shell accumulates into a disjoint slice of the atom grid.
 !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) IF (na*nr >= 4096) &
-!$OMP SHARED(na, nr, grid_atom, harmonics, nspins, gradient_f, donlcc, rho_nlcc, &
+!$OMP SHARED(na, nr, grid_atom, harmonics, nspins, gradient_f, donlcc, rho_nlcc, nlcc_spin, &
 !$OMP        r_h, r_s, dr_h, dr_s, r_h_d, r_s_d, rho_h, rho_s, drho_h, drho_s)
                   DO ir = 1, nr
                      rho_h(:, ir, :) = 0.0_dp
@@ -1091,7 +1062,7 @@ CONTAINS
                      IF (donlcc) THEN
                         CALL calc_rho_nlcc(grid_atom, nspins, gradient_f, &
                                            ir, rho_nlcc(:, 1), rho_h, rho_s, &
-                                           rho_nlcc(:, 2), drho_h, drho_s)
+                                           rho_nlcc(:, 2), drho_h, drho_s, nlcc_spin)
                      END IF
                   END DO
 !$OMP END PARALLEL DO

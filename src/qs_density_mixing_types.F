@@ -54,8 +54,7 @@ MODULE qs_density_mixing_types
                                  multisecant_mixing_nr = 6, &
                                  new_pulay_mixing_nr = 7
    PUBLIC :: cp_1d_z_p_type, mixing_storage_create, mixing_storage_type, mixing_storage_release, &
-             create_mixing_section
-   PUBLIC :: mixing_vector_history_release
+             create_mixing_section, mixing_vector_history_release
 
    TYPE cp_1d_z_p_type
       COMPLEX(dp), DIMENSION(:), POINTER :: cc => NULL()
@@ -82,6 +81,7 @@ MODULE qs_density_mixing_types
       ! Spin-channel-specific mixing parameters (for nspin==2, ispin=2 is the magnetization channel)
       REAL(KIND=dp)                                     :: alpha_mag = -1.0_dp, beta_mag = -1.0_dp
       REAL(KIND=dp), DIMENSION(:), POINTER              :: p_metric => NULL()
+      REAL(KIND=dp), ALLOCATABLE                        :: broyden_gram(:, :)
       REAL(KIND=dp), DIMENSION(:), POINTER              :: kerker_factor => NULL()
       REAL(KIND=dp), DIMENSION(:), POINTER              :: kerker_factor_mag => NULL()
       REAL(KIND=dp), DIMENSION(:), POINTER              :: special_metric => NULL()
@@ -270,6 +270,8 @@ CONTAINS
       INTEGER                                            :: i, j, k
 
       IF (ALLOCATED(mixing_store%aux_buffer)) DEALLOCATE (mixing_store%aux_buffer)
+      CALL mixing_vector_history_release(mixing_store)
+      IF (ALLOCATED(mixing_store%broyden_gram)) DEALLOCATE (mixing_store%broyden_gram)
       mixing_store%naux = 0
       CALL mixing_vector_history_release(mixing_store)
 
@@ -289,7 +291,7 @@ CONTAINS
          DEALLOCATE (mixing_store%pulay_matrix)
       END IF
 
-      ! History descriptors can precede allocation of their individual vectors.
+      ! History descriptors can exist before their individual vectors.
       IF (ASSOCIATED(mixing_store%rhoin_buffer)) THEN
          DO i = 1, SIZE(mixing_store%rhoin_buffer, 2)
             DO j = 1, SIZE(mixing_store%rhoin_buffer, 1)

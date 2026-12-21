@@ -33,6 +33,8 @@ PROGRAM pw_unittest
                                               mp_comm_world,&
                                               mp_para_env_type
    USE mt_util,                         ONLY: mt2d_kernel_strain
+   USE offload_api,                     ONLY: offload_get_device_count,&
+                                              offload_set_chosen_device
    USE pw_copy_all,                     ONLY: pw_copy_match
    USE pw_grid_types,                   ONLY: FULLSPACE,&
                                               HALFSPACE,&
@@ -44,6 +46,7 @@ PROGRAM pw_unittest
    USE pw_methods,                      ONLY: do_accurate_sum,&
                                               do_standard_sum,&
                                               pw_copy,&
+                                              pw_integral_a2b,&
                                               pw_integral_ab,&
                                               pw_real_fourier_aliases,&
                                               pw_transfer
@@ -61,6 +64,7 @@ PROGRAM pw_unittest
                                               pw_pool_release,&
                                               pw_pool_type
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
+                                              pw_c3d_rs_type,&
                                               pw_r1d_gs_type,&
                                               pw_r3d_rs_type
    USE qs_external_potential,           ONLY: interpolate_external_potential
@@ -70,6 +74,7 @@ PROGRAM pw_unittest
                                               qs_upf_inverse_xc_pw_fields
    USE realspace_grid_cube,             ONLY: cube_to_pw,&
                                               cube_values_format
+   USE rs_methods,                      ONLY: sanitize_xtnt_1d
    USE rs_pw_interface,                 ONLY: pw_real_transfer
    USE skala_gpw_functional,            ONLY: build_vxc_from_feature_grads
    USE xc,                              ONLY: xc_vxc_pw_create
@@ -90,6 +95,7 @@ PROGRAM pw_unittest
    CALL cp2k_init()
    logger => cp_get_default_logger()
    para_env => logger%para_env
+   IF (offload_get_device_count() > 0) CALL offload_set_chosen_device(MOD(para_env%mepos, offload_get_device_count()))
    CALL init_fft(FFT_LIBRARY_BACKEND_DEFAULT, alltoall=.FALSE., pool_limit=4, &
                  wisdom_file="", plan_style=FFT_LIBRARY_FFTW_MODE_ESTIMATE, status=status)
    IF (status /= 0) ERROR STOP "FFT initialization failed"
@@ -104,10 +110,13 @@ PROGRAM pw_unittest
    max_error = 0.0_dp
    CALL check_real_fourier_aliases()
    CALL check_upf_xc_smoothing()
+   CALL check_real_fft()
    CALL check_pw_integral_and_poisson()
+   CALL check_pw_products()
    CALL check_mt2d_kernel()
    CALL check_green_strain()
-   PRINT '(A,ES16.7)', 'PW integral and Coulomb kernel maximum scaled error: ', max_error
+   CALL check_sanitize_xtnt_1d()
+   PRINT '(A,ES16.7)', 'PW integral and MT2D kernel maximum scaled error: ', max_error
    CALL finalize_fft("")
    CALL cp2k_finalize()
 
@@ -431,6 +440,107 @@ CONTAINS
       CALL pw_grid_release(coarse_grid)
       CALL pw_grid_release(fine_grid)
    END SUBROUTINE check_real_interpolation
+
+! **************************************************************************************************
+!> \brief Compare local real transforms with the complex FFT, including non-Hermitian inputs.
+! **************************************************************************************************
+   SUBROUTINE check_real_fft()
+      INTEGER                                            :: i, span
+      REAL(dp)                                           :: cell(3, 3)
+      TYPE(pw_c1d_gs_type)                               :: coefficients, reference
+      TYPE(pw_c3d_rs_type)                               :: complex_grid
+      TYPE(pw_grid_type), POINTER                        :: grid
+      TYPE(pw_r3d_rs_type)                               :: real_grid
+
+      cell = 0.0_dp
+      DO i = 1, 3
+         cell(i, i) = 6.0_dp
+      END DO
+      NULLIFY (grid)
+      DO span = FULLSPACE, HALFSPACE, -1
+         CALL pw_grid_create(grid, mp_comm_self, cell, grid_span=span, npts=[6, 8, 4], &
+                             odd=span == HALFSPACE, fft_usage=.TRUE.)
+         CALL coefficients%create(grid)
+         CALL reference%create(grid)
+         CALL real_grid%create(grid)
+         CALL complex_grid%create(grid)
+         DO i = 1, SIZE(coefficients%array)
+            coefficients%array(i) = CMPLX(i, -1, dp)/SIZE(coefficients%array)
+         END DO
+         CALL pw_transfer(coefficients, complex_grid)
+         CALL pw_transfer(coefficients, real_grid)
+         IF (.NOT. ALL(ABS(real_grid%array - REAL(complex_grid%array, dp)) < 1.e-11_dp)) ERROR STOP "Inverse real FFT"
+         complex_grid%array = CMPLX(real_grid%array, 0.0_dp, dp)
+         CALL pw_transfer(complex_grid, reference)
+         CALL pw_transfer(real_grid, coefficients)
+         IF (.NOT. ALL(ABS(coefficients%array - reference%array) < 1.e-11_dp)) ERROR STOP "Forward real FFT"
+         CALL complex_grid%release()
+         CALL real_grid%release()
+         CALL reference%release()
+         CALL coefficients%release()
+         CALL pw_grid_release(grid)
+      END DO
+#if (defined(__OFFLOAD_CUDA) || defined(__OFFLOAD_HIP)) && !defined(__NO_OFFLOAD_FFT)
+      cell(1, 2) = 0.75_dp
+      cell(3, 1) = -0.5_dp
+      CALL check_pw_derivatives(cell, [6, 8, 4], .FALSE.)
+      CALL check_pw_derivatives(cell, [5, 7, 9], .TRUE.)
+#endif
+   END SUBROUTINE check_real_fft
+
+#if (defined(__OFFLOAD_CUDA) || defined(__OFFLOAD_HIP)) && !defined(__NO_OFFLOAD_FFT)
+! **************************************************************************************************
+!> \brief Compare fused derivatives with explicit multiplication by iG on a skew cell.
+!> \param cell ...
+!> \param npts ...
+!> \param odd ...
+! **************************************************************************************************
+   SUBROUTINE check_pw_derivatives(cell, npts, odd)
+      USE fft_gpu, ONLY: fft_gpu_pw_derivatives
+      USE mathconstants, ONLY: gaussi
+      REAL(dp), INTENT(IN)                               :: cell(3, 3)
+      INTEGER, INTENT(IN)                                :: npts(3)
+      LOGICAL, INTENT(IN)                                :: odd
+
+      INTEGER                                            :: d, i
+      TYPE(pw_c1d_gs_type)                               :: div, rho, tmp
+      TYPE(pw_grid_type), POINTER                        :: grid
+      TYPE(pw_r3d_rs_type)                               :: fields(3), reference
+
+      NULLIFY (grid)
+      CALL pw_grid_create(grid, mp_comm_self, cell, grid_span=FULLSPACE, npts=npts, odd=odd, fft_usage=.TRUE.)
+      CALL rho%create(grid)
+      CALL div%create(grid)
+      CALL tmp%create(grid)
+      CALL reference%create(grid)
+      DO d = 1, 3
+         CALL fields(d)%create(grid)
+      END DO
+      DO i = 1, SIZE(rho%array)
+         rho%array(i) = CMPLX(SIN(REAL(i, dp)), COS(REAL(3*i, dp)), dp)/SIZE(rho%array)
+      END DO
+      IF (.NOT. fft_gpu_pw_derivatives(rho, fields, .FALSE.)) ERROR STOP "Missing GPU gradient"
+      div%array = 0.0_dp
+      DO d = 1, 3
+         tmp%array = gaussi*(rho%array*grid%g(d, :))
+         CALL pw_transfer(tmp, reference)
+         IF (.NOT. ALL(ABS(reference%array - fields(d)%array) < 1.e-11_dp)) ERROR STOP "GPU gradient"
+         CALL pw_transfer(fields(d), tmp)
+         div%array = div%array + gaussi*(tmp%array*grid%g(d, :))
+      END DO
+      CALL pw_transfer(div, reference)
+      IF (.NOT. fft_gpu_pw_derivatives(tmp, fields, .TRUE.)) ERROR STOP "Missing GPU divergence"
+      IF (.NOT. ALL(ABS(reference%array - fields(1)%array) < 1.e-11_dp)) ERROR STOP "GPU divergence"
+      DO d = 1, 3
+         CALL fields(d)%release()
+      END DO
+      CALL reference%release()
+      CALL tmp%release()
+      CALL div%release()
+      CALL rho%release()
+      CALL pw_grid_release(grid)
+   END SUBROUTINE check_pw_derivatives
+#endif
 
 ! **************************************************************************************************
 !> \brief Preserve independent reflection symmetry on even real-grid Fourier boundaries.
@@ -1034,6 +1144,41 @@ CONTAINS
          CALL pw_grid_release(grid)
       END DO
    END SUBROUTINE check_green_strain
+!> \brief Check both products across many blocks and a partially filled last block.
+! **************************************************************************************************
+   SUBROUTINE check_pw_products()
+      INTEGER, PARAMETER                                 :: n = 33
+
+      INTEGER                                            :: axis
+      REAL(dp)                                           :: cell(3, 3), expected
+      TYPE(mp_comm_type)                                 :: comm
+      TYPE(pw_c1d_gs_type)                               :: a, b
+      TYPE(pw_grid_type), POINTER                        :: grid
+      TYPE(pw_r1d_gs_type)                               :: r
+
+      CALL comm%set_handle(mp_comm_world%get_handle())
+      cell = 0.0_dp
+      DO axis = 1, 3
+         cell(axis, axis) = 2.0_dp*pi
+      END DO
+      NULLIFY (grid)
+      CALL pw_grid_create(grid, comm, cell, grid_span=FULLSPACE, npts=[n, n, n], odd=.TRUE., fft_usage=.FALSE.)
+      CALL a%create(grid)
+      CALL b%create(grid)
+      CALL r%create(grid)
+      a%array = CMPLX(1.0_dp, 2.0_dp, dp)
+      b%array = CMPLX(-1.0_dp, 3.0_dp, dp)
+      r%array = 5.0_dp
+      ! G is an integer triplet. Its mean squared length over the cube is (n**2 - 1)/4.
+      expected = 5.0_dp*n**3*(2.0_dp*pi)**3
+      CALL check_error(pw_integral_ab(a, b), expected, 3.e-14_dp)
+      CALL check_error(pw_integral_a2b(a, b), expected*(n**2 - 1)/4, 3.e-14_dp)
+      CALL check_error(pw_integral_a2b(r, b), -expected*(n**2 - 1)/4, 3.e-14_dp)
+      CALL r%release()
+      CALL a%release()
+      CALL b%release()
+      CALL pw_grid_release(grid)
+   END SUBROUTINE check_pw_products
 
 ! **************************************************************************************************
 !> \brief Compare the MT2D kernel and in-plane virial with independent strained-cell energies.
@@ -1139,5 +1284,61 @@ CONTAINS
          ERROR STOP 'PW integral or MT2D kernel check failed'
       END IF
    END SUBROUTINE check_error
+
+! **************************************************************************************************
+!> \brief Check 1D cell-bound extent sanitization and clamping at 1-ULP and outside boundaries.
+! **************************************************************************************************
+   SUBROUTINE check_sanitize_xtnt_1d()
+      LOGICAL                                            :: forb_lb, forb_ub
+      REAL(dp)                                           :: lb, ub, ulp
+
+      ulp = EPSILON(1.0_dp)
+
+      ! Within 100*EPSILON tolerance: accepted and clamped into [0.0, 15.0]
+      lb = -2.0_dp*ulp
+      ub = 15.0_dp*(1.0_dp + 2.0_dp*ulp)
+      CALL sanitize_xtnt_1d(0.0_dp, 15.0_dp, lb, ub, forb_lb, forb_ub)
+      IF (forb_lb .OR. forb_ub .OR. lb /= 0.0_dp .OR. ub /= 15.0_dp) THEN
+         ERROR STOP 'sanitize_xtnt_1d failed 1-ULP clamping check'
+      END IF
+
+      ! Strictly interior extents pass through unchanged
+      lb = 1.25_dp
+      ub = 12.75_dp
+      CALL sanitize_xtnt_1d(0.0_dp, 15.0_dp, lb, ub, forb_lb, forb_ub)
+      IF (forb_lb .OR. forb_ub .OR. lb /= 1.25_dp .OR. ub /= 12.75_dp) THEN
+         ERROR STOP 'sanitize_xtnt_1d altered interior extents'
+      END IF
+
+      ! Genuinely out-of-bounds extents still trigger rejection
+      lb = -1.0E-6_dp
+      ub = 15.0_dp + 1.0E-6_dp
+      CALL sanitize_xtnt_1d(0.0_dp, 15.0_dp, lb, ub, forb_lb, forb_ub)
+      IF (.NOT. forb_lb .OR. .NOT. forb_ub) THEN
+         ERROR STOP 'sanitize_xtnt_1d failed to reject out-of-bounds extents'
+      END IF
+
+      ! Non-zero cell bounds containing negative coordinates: [-5.0, 12.0]
+      lb = -5.0_dp - 2.0_dp*12.0_dp*ulp
+      ub = 12.0_dp + 2.0_dp*12.0_dp*ulp
+      CALL sanitize_xtnt_1d(-5.0_dp, 12.0_dp, lb, ub, forb_lb, forb_ub)
+      IF (forb_lb .OR. forb_ub .OR. lb /= -5.0_dp .OR. ub /= 12.0_dp) THEN
+         ERROR STOP 'sanitize_xtnt_1d failed 1-ULP clamping check on negative cell bounds'
+      END IF
+
+      lb = -2.5_dp
+      ub = 7.25_dp
+      CALL sanitize_xtnt_1d(-5.0_dp, 12.0_dp, lb, ub, forb_lb, forb_ub)
+      IF (forb_lb .OR. forb_ub .OR. lb /= -2.5_dp .OR. ub /= 7.25_dp) THEN
+         ERROR STOP 'sanitize_xtnt_1d altered interior extents on negative cell bounds'
+      END IF
+
+      lb = -5.0_dp - 1.0E-6_dp
+      ub = 12.0_dp + 1.0E-6_dp
+      CALL sanitize_xtnt_1d(-5.0_dp, 12.0_dp, lb, ub, forb_lb, forb_ub)
+      IF (.NOT. forb_lb .OR. .NOT. forb_ub) THEN
+         ERROR STOP 'sanitize_xtnt_1d failed to reject out-of-bounds extents on negative cell bounds'
+      END IF
+   END SUBROUTINE check_sanitize_xtnt_1d
 
 END PROGRAM pw_unittest

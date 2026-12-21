@@ -41,8 +41,8 @@ MODULE qs_charge_mixing
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'qs_charge_mixing'
 
-   PUBLIC :: charge_mixing, charge_mixing_scc_error, tblite_scc_error_on_cp2k_scale
    PUBLIC :: broyden_vector_mixing
+   PUBLIC :: charge_mixing, charge_mixing_scc_error, tblite_scc_error_on_cp2k_scale
 
    REAL(KIND=dp), PARAMETER, PUBLIC :: tblite_scc_pconv = 2.0E-5_dp
 

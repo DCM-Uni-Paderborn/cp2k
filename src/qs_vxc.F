@@ -68,12 +68,12 @@ MODULE qs_vxc
    USE rs_pw_interface,                 ONLY: pw_real_transfer
    USE skala_density_constraints,       ONLY: skala_density_constraints_type
    USE skala_env_types,                 ONLY: skala_gpw_state_type
-   USE skala_gpw_functional,            ONLY: native_skala_gapw_composite_direct_ao,&
-                                              native_skala_gapw_composite_reference,&
-                                              native_skala_uses_atom_composite_grid,&
+   USE skala_gpw_functional,            ONLY: native_skala_uses_atom_composite_grid,&
                                               skala_gpw_eval,&
                                               skala_gpw_weight_derivative
-   USE skala_model_selection,           ONLY: get_skala_native_section,&
+   USE skala_model_selection,           ONLY: skala_backend_native,&
+                                              skala_model_for_section,&
+                                              skala_model_info_type,&
                                               xc_section_uses_native_skala_grid
    USE virial_types,                    ONLY: virial_type
    USE xc,                              ONLY: calc_xc_density,&
@@ -125,6 +125,8 @@ CONTAINS
 !>        The caller supplies allocated auxiliary-grid storage. The unweighted covector includes
 !>        the same selected XC and prescribed cores, with the transpose of the grid transfer.
 !>        It neither reads nor replaces the primary accepted XC virial.
+!> \param exchange_virial_scale spin factors for the auxiliary exchange gradient virial
+!> \param nlcc_spin restrict the partial core to this spin for a single-spin exchange energy
 !> \par History
 !>      - 05.2002 modified to use the mp_allgather function each pe
 !>        computes only part of the grid and this is broadcasted to all
@@ -139,7 +141,8 @@ CONTAINS
                             just_energy, edisp, dispersion_env, adiabatic_rescale_factor, &
                             pw_env_external, native_skala_atom_force, qs_env_external, &
                             native_gapw_composite_override, native_skala_defer_to_atom_composite, &
-                            upf_context, upf_density, upf_atomic_energy, upf_grid_virial, upf_weight_potential)
+                            upf_context, upf_density, upf_atomic_energy, upf_grid_virial, upf_weight_potential, &
+                            exchange_virial_scale, nlcc_spin)
 
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho_struct
@@ -161,11 +164,14 @@ CONTAINS
       COMPLEX(dp), INTENT(IN), OPTIONAL                  :: upf_density(:, :, :, :)
       REAL(dp), INTENT(OUT), OPTIONAL                    :: upf_atomic_energy, upf_grid_virial(3, 3)
       TYPE(pw_r3d_rs_type), INTENT(INOUT), OPTIONAL      :: upf_weight_potential
+      REAL(KIND=dp), DIMENSION(2), INTENT(IN), OPTIONAL  :: exchange_virial_scale
+      INTEGER, INTENT(IN), OPTIONAL                      :: nlcc_spin
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'qs_vxc_create'
 
       INTEGER                                            :: handle, i, ispin, j, k, mspin, myfun, &
-                                                            nelec_spin(2), np, output_unit, vdw
+                                                            nelec_spin(2), nlcc_first, nlcc_last, &
+                                                            np, output_unit, vdw
       LOGICAL :: compute_virial, defer_native_skala_to_atom_composite, do_adiabatic_rescaling, &
          inverse_active, inverse_composite, my_just_energy, native_gapw_composite_direct_ao, &
          native_gapw_composite_reference, native_grid_diagnostics, native_skala_grid, &
@@ -203,9 +209,9 @@ CONTAINS
                                                             tmp_pw, weights, weights_use, &
                                                             weights_xc
       TYPE(qs_energy_type), POINTER                      :: inverse_energy
-      TYPE(section_vals_type), POINTER                   :: gauxc_section
       TYPE(skala_density_constraints_type), POINTER      :: skala_constraints
       TYPE(skala_gpw_state_type), POINTER                :: skala_env_state
+      TYPE(skala_model_info_type)                        :: model_info
       TYPE(virial_type), POINTER                         :: virial
 
       CALL timeset(routineN, handle)
@@ -220,7 +226,7 @@ CONTAINS
                weights_use, weights_xc, particle_set, rho_ao_kp, rho_direct_g, rho_direct_r, &
                rho_hard_g, rho_hard_r, rho_smooth_g, rho_smooth_model_g, rho_smooth_model_r, &
                rho_smooth_r, tau_direct_g, tau_direct_r, tau_hard_g, tau_hard_r, tau_smooth_g, &
-               tau_smooth_model_g, tau_smooth_model_r, tau_smooth_r, gauxc_section)
+               tau_smooth_model_g, tau_smooth_model_r, tau_smooth_r)
 
       exc = 0.0_dp
       IF (PRESENT(upf_weight_potential)) CALL pw_zero(upf_weight_potential)
@@ -300,7 +306,8 @@ CONTAINS
          vdW_nl = .FALSE.
       END IF
       IF (PRESENT(edisp)) edisp = 0.0_dp
-      native_skala_grid = xc_section_uses_native_skala_grid(xc_section)
+      model_info = skala_model_for_section(xc_section, skala_env_state)
+      native_skala_grid = model_info%kind == skala_backend_native
       defer_native_skala_to_atom_composite = .FALSE.
       IF (PRESENT(native_skala_defer_to_atom_composite)) THEN
          defer_native_skala_to_atom_composite = native_skala_defer_to_atom_composite
@@ -311,7 +318,7 @@ CONTAINS
       END IF
       CPASSERT(.NOT. defer_native_skala_to_atom_composite .OR. native_skala_grid)
       native_gapw_composite_reference = native_skala_grid .AND. &
-                                        native_skala_gapw_composite_reference(xc_section) .AND. &
+                                        model_info%gapw_composite_reference .AND. &
                                         (dft_control%qs_control%gapw .OR. &
                                          dft_control%qs_control%gapw_xc)
       IF (PRESENT(native_gapw_composite_override)) THEN
@@ -323,14 +330,8 @@ CONTAINS
       ! Independent UPF reconstruction supplies its own composite through the atom residual.
       IF (PRESENT(upf_context)) native_gapw_composite_reference = .FALSE.
       native_gapw_composite_direct_ao = native_gapw_composite_reference .AND. &
-                                        native_skala_gapw_composite_direct_ao(xc_section)
-      native_grid_diagnostics = .FALSE.
-      IF (native_gapw_composite_reference) THEN
-         gauxc_section => get_skala_native_section(xc_section)
-         CPASSERT(ASSOCIATED(gauxc_section))
-         CALL section_vals_val_get(gauxc_section, "DIAGNOSTICS", &
-                                   l_val=native_grid_diagnostics)
-      END IF
+                                        model_info%gapw_composite_direct_ao
+      native_grid_diagnostics = model_info%diagnostics
       IF (native_gapw_composite_reference) NULLIFY (weights_use)
 
       IF (myfun /= xc_none .OR. vdW_nl) THEN
@@ -687,8 +688,14 @@ CONTAINS
 
          ! Core charge and independently supplied core tau enter XC only.
          IF (ASSOCIATED(rho_nlcc_use)) THEN
+            nlcc_first = 1
+            nlcc_last = mspin
+            IF (PRESENT(nlcc_spin)) THEN
+               nlcc_first = nlcc_spin
+               nlcc_last = nlcc_spin
+            END IF
             factor = 1.0_dp
-            DO ispin = 1, mspin
+            DO ispin = nlcc_first, nlcc_last
                CALL pw_axpy(rho_nlcc_use, rho_r(ispin), factor)
                CALL pw_axpy(rho_nlcc_g_use, rho_g(ispin), factor)
             END DO
@@ -740,7 +747,8 @@ CONTAINS
                                   xc_section=xc_section, &
                                   weights=weights_use, pw_pool=xc_pw_pool, &
                                   compute_virial=compute_virial, &
-                                  virial_xc=xc_virial, density_constraints=skala_constraints, &
+                                  virial_xc=xc_virial, exchange_virial_scale=exchange_virial_scale, &
+                                  density_constraints=skala_constraints, &
                                   project_density_potential=.NOT. inverse_active)
          END IF
 
@@ -914,7 +922,7 @@ CONTAINS
          IF (ASSOCIATED(tau)) CALL qs_upf_inverse_core_kinetic(ks_env, tau, -1.0_dp, context=upf_context)
          IF (ASSOCIATED(rho_nlcc_use)) THEN
             factor = -1.0_dp
-            DO ispin = 1, mspin
+            DO ispin = nlcc_first, nlcc_last
                CALL pw_axpy(rho_nlcc_use, rho_r(ispin), factor)
                CALL pw_axpy(rho_nlcc_g_use, rho_g(ispin), factor)
             END DO

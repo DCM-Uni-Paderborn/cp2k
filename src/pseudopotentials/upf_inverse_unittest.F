@@ -4484,6 +4484,20 @@ CONTAINS
                        'factored Gaussian diagonal and shear cell differences', 2.e-8_dp)
          END DO
       END DO
+      ! With r^2 <= 5, image 1 contributes everywhere, image 2 nowhere and image 3 only at the last point.
+      CALL gaussian_basis_fields_evaluate(basis, x - SPREAD(center, 2, nf), value, gradient)
+      xp(:, nf) = x(:, nf) - center - MATMUL(cell, REAL(images(:, 3), dp))
+      samples(:, :, 1) = 0.0_dp
+      gs(:, :, :, 1) = 0.0_dp
+      CALL gaussian_basis_fields_evaluate(basis, xp(:, nf:nf), samples(nf:nf, :, 1), gs(nf:nf, :, :, 1))
+      CALL gaussian_basis_fields_periodic(basis, x, center, cell, images, bloch, v, g, dv, dg, &
+                                          reduced_k_response=dk, cutoff_squared=5.0_dp)
+      phase = EXP(CMPLX(0.0_dp, 2*pi*DOT_PRODUCT(bloch, REAL(images(:, 3), dp)), dp))
+      CALL check(MAXVAL(ABS(v - value - phase*samples(:, :, 1))), 'screened Gaussian Bloch sum')
+      CALL check(MAXVAL(ABS(g - gradient - phase*gs(:, :, :, 1))), 'screened Gaussian Bloch gradient')
+      phase = phase*CMPLX(0.0_dp, 2*pi*DOT_PRODUCT(dk, REAL(images(:, 3), dp)), dp)
+      CALL check(MAXVAL(ABS(dv - phase*samples(:, :, 1))), 'screened Gaussian phase response')
+      CALL check(MAXVAL(ABS(dg - phase*gs(:, :, :, 1))), 'screened Gaussian gradient phase response')
       CALL deallocate_gto_basis_set(basis)
       omega = .31_dp
       width = SQRT([.4_dp, .9_dp]*omega**2/([.4_dp, .9_dp] + omega**2))

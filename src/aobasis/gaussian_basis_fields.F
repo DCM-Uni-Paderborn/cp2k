@@ -272,11 +272,12 @@ CONTAINS
 !> \param workspace Optional caller-owned scratch arrays, refilled at every invocation.
 !> \param laplacian Optional Cartesian Laplacian of the periodic basis.
 !> \param laplacian_response Optional joint geometry and Bloch response of the Laplacian.
+!> \param cutoff_squared Maximum squared distance for each primitive image.
 ! **************************************************************************************************
    SUBROUTINE gaussian_basis_fields_periodic(basis, points, center, cell, images, reduced_k, value, gradient, &
                                              response, gradient_response, point_response, center_response, &
                                              cell_response, reduced_k_response, cell_gradient, workspace, &
-                                             laplacian, laplacian_response)
+                                             laplacian, laplacian_response, cutoff_squared)
       TYPE(gto_basis_set_type), INTENT(IN)               :: basis
       REAL(dp), INTENT(IN)                               :: points(:, :), center(3), cell(3, 3)
       INTEGER, INTENT(IN)                                :: images(:, :)
@@ -292,6 +293,7 @@ CONTAINS
       TYPE(gaussian_basis_workspace_type), &
          INTENT(INOUT), OPTIONAL, TARGET                 :: workspace
       COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: laplacian(:, :), laplacian_response(:, :)
+      REAL(dp), INTENT(IN), OPTIONAL                     :: cutoff_squared
 
       COMPLEX(dp)                                        :: phase, phase_response
       INTEGER                                            :: ao, axis, axis2, image, npoint, point
@@ -343,9 +345,10 @@ CONTAINS
       IF (PRESENT(point_response)) THEN
          CPASSERT(ALL(SHAPE(point_response) == SHAPE(points)))
       END IF
-      CALL periodic_cartesian_product(basis, points, center, cell, images, reduced_k, &
-                                      value, gradient, cell_gradient, factored, response, point_response, &
-                                      dcenter, dc, dk, gradient_response, laplacian, laplacian_response)
+      factored = .FALSE.
+      IF (.NOT. PRESENT(cutoff_squared)) CALL periodic_cartesian_product(basis, points, center, cell, images, reduced_k, &
+                                                               value, gradient, cell_gradient, factored, response, point_response, &
+                                                                  dcenter, dc, dk, gradient_response, laplacian, laplacian_response)
       IF (factored) RETURN
       ! At fixed Cartesian geometry the response comes only from the Bloch phase.
       IF (need_geometry) THEN
@@ -380,7 +383,7 @@ CONTAINS
          END IF
          phase = EXP(CMPLX(0.0_dp, twopi*DOT_PRODUCT(reduced_k, lattice), dp))
          phase_response = CMPLX(0.0_dp, twopi*DOT_PRODUCT(dk, lattice), dp)*phase
-         CALL gaussian_basis_fields_evaluate(basis, displacement, field, g, h, workspace=scratch, &
+         CALL gaussian_basis_fields_evaluate(basis, displacement, field, g, h, cutoff_squared=cutoff_squared, workspace=scratch, &
                                              laplacian=laplace, laplacian_gradient=laplace_gradient)
          value = value + phase*field
          IF (PRESENT(laplacian)) laplacian = laplacian + phase*laplace

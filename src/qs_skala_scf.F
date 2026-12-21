@@ -7,6 +7,7 @@
 !> \brief Evaluate fixed-occupation native orbital trials and physical Skala roots.
 MODULE qs_skala_scf
    USE cell_types,                      ONLY: cell_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_set_all
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_copy,&
                                               dbcsr_p_type,&
@@ -3855,11 +3856,15 @@ CONTAINS
       ELSE
          DO local = 1, SIZE(state%kpoints%kp_env)
             kp => state%kpoints%kp_env(local)
-            DO spin = 1, SIZE(kp%wmat, 2)
-               DO component = 1, SIZE(kp%wmat, 1)
-                  CALL cp_fm_set_all(kp%wmat(component, spin), 0.0_dp)
+            IF (state%kpoints%use_real_wfn) THEN
+               DO spin = 1, SIZE(kp%wmat)
+                  CALL cp_fm_set_all(kp%wmat(spin), 0.0_dp)
                END DO
-            END DO
+            ELSE
+               DO spin = 1, SIZE(kp%cwmat)
+                  CALL cp_cfm_set_all(kp%cwmat(spin), CMPLX(0.0_dp, 0.0_dp, dp))
+               END DO
+            END IF
          END DO
       END IF
       DO spin = 1, SIZE(state%orbitals, 2)

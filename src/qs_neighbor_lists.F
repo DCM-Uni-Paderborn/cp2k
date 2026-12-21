@@ -50,9 +50,10 @@ MODULE qs_neighbor_lists
                                               gth_potential_type,&
                                               sgp_potential_type
    USE input_constants,                 ONLY: &
-        dispersion_uff, do_method_lrigpw, do_method_rigpw, do_potential_id, &
-        do_potential_mix_cl_trunc, do_potential_short, do_potential_truncated, do_se_IS_slater, &
-        uspp_method_direct, uspp_method_inverse_1c, vdw_pairpot_dftd4, xc_vdw_fun_pairpot
+        dispersion_uff, do_method_lrigpw, do_method_rigpw, do_potential_coulomb, do_potential_id, &
+        do_potential_mix_cl, do_potential_mix_cl_trunc, do_potential_short, &
+        do_potential_truncated, do_se_IS_slater, uspp_method_direct, uspp_method_inverse_1c, &
+        vdw_pairpot_dftd4, xc_vdw_fun_pairpot
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
@@ -98,6 +99,7 @@ MODULE qs_neighbor_lists
    USE upf_radial_fields,               ONLY: upf_radial_fields_type
    USE util,                            ONLY: locate,&
                                               sort
+   USE xtb_coulomb,                     ONLY: use_xtb_full_ewald
    USE xtb_types,                       ONLY: get_xtb_atom_param,&
                                               xtb_atom_type
 #include "./base/base_uses.f90"
@@ -655,6 +657,12 @@ CONTAINS
                SELECT CASE (potential%potential_type)
                CASE (do_potential_id, do_potential_mix_cl_trunc, do_potential_short, do_potential_truncated)
                   roperator = potential%cutoff_radius
+               CASE (do_potential_coulomb, do_potential_mix_cl)
+                  IF (.NOT. qs_env%x_data(1, 1)%do_hfx_ri_rs) THEN
+                     CALL cp_abort(__LOCATION__, "DFT%XC%HF with k-points and POTENTIAL_TYPE "// &
+                                   "COULOMB or MIX_CL requires DFT%XC%HF%RI_RS")
+                  END IF
+                  roperator = potential%cutoff_radius
                CASE DEFAULT
                   CPABORT("HFX potential not available for K-points (NYI)")
                END SELECT
@@ -898,16 +906,18 @@ CONTAINS
          CALL build_neighbor_lists(sab_xtb_pp, particle_set, atom2d, cell, pair_radius, &
                                    subcells=subcells, nlname="sab_xtb_pp")
          CALL set_ks_env(ks_env=ks_env, sab_xtb_pp=sab_xtb_pp)
-         ! SR part of Coulomb interaction
-         DO ikind = 1, nkind
-            CALL get_qs_kind(qs_kind_set(ikind), xtb_parameter=xtb_atom)
-            CALL get_xtb_atom_param(xtb_parameter=xtb_atom, rcut=c_radius(ikind))
-         END DO
-         default_present = .TRUE.
-         CALL pair_radius_setup(default_present, default_present, c_radius, c_radius, pair_radius)
-         CALL build_neighbor_lists(sab_xtbe, particle_set, atom2d, cell, pair_radius, &
-                                   subcells=subcells, nlname="sab_xtbe")
-         CALL set_ks_env(ks_env=ks_env, sab_xtbe=sab_xtbe)
+         ! Only the truncated short-range kernel uses sab_xtbe.
+         IF (.NOT. use_xtb_full_ewald(dft_control%qs_control%xtb_control, cell)) THEN
+            DO ikind = 1, nkind
+               CALL get_qs_kind(qs_kind_set(ikind), xtb_parameter=xtb_atom)
+               CALL get_xtb_atom_param(xtb_parameter=xtb_atom, rcut=c_radius(ikind))
+            END DO
+            default_present = .TRUE.
+            CALL pair_radius_setup(default_present, default_present, c_radius, c_radius, pair_radius)
+            CALL build_neighbor_lists(sab_xtbe, particle_set, atom2d, cell, pair_radius, &
+                                      subcells=subcells, nlname="sab_xtbe")
+            CALL set_ks_env(ks_env=ks_env, sab_xtbe=sab_xtbe)
+         END IF
          ! XB list
          ALLOCATE (xb1_atom(nkind), xb2_atom(nkind))
          c_radius = 0.5_dp*dft_control%qs_control%xtb_control%xb_radius

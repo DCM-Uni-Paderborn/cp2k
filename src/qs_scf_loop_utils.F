@@ -745,9 +745,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'qs_scf_loop_do_ot_kp'
 
-      INTEGER :: energy_spin, energy_start, first_channel, handle, homo, ikpoint, ispin, &
-         local_channel, local_kpoint, nactive, nao, nkpoint, nlocal_channels, nmo, nocc, &
-         nspin_energy, nspin_ot
+      INTEGER :: energy_spin, energy_start, first_channel, handle, ikpoint, ispin, local_channel, &
+         local_kpoint, nactive, nao, nkpoint, nlocal_channels, nmo, nocc, nspin_energy, nspin_ot
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL :: local_orbitals, need_gradient, need_mo_coeff, ot_gradient_prepared, &
          physical_base_state, restart_history, restricted_roks, unweighted_search, use_real_wfn
@@ -1873,10 +1872,10 @@ CONTAINS
                   action_re, action_im, 1.0_dp, 0.0_dp)
                ! The Hubbard response uses the AO density layout.
                CALL cp_fm_create(density_kp(local_kpoint, 1, ispin), &
-                                 kp%pmat(1, ispin)%matrix_struct, &
+                                 kp%density_struct, &
                                  name="hxc_density_k_re", set_zero=.TRUE.)
                CALL cp_fm_create(density_kp(local_kpoint, 2, ispin), &
-                                 kp%pmat(1, ispin)%matrix_struct, &
+                                 kp%density_struct, &
                                  name="hxc_density_k_im", set_zero=.TRUE.)
                CALL multiply_complex_fm_right_adjoint( &
                   action_re, action_im, local_ot_env(local_channel)%mermin_physical(1)%c0, &
@@ -3478,7 +3477,7 @@ CONTAINS
                   RETURN
                END IF
                IF (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr) THEN
-                  CPABORT("Native k-point densities require direct or no mixing")
+                  CPABORT("Native k-point densities require direct, Broyden or no mixing")
                END IF
                alpha = 1.0_dp
                IF (scf_env%mixing_method == direct_mixing_nr) THEN

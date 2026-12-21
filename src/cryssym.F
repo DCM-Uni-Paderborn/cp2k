@@ -36,6 +36,7 @@ MODULE cryssym
    PUBLIC :: crys_sym_gen, kpoint_gen, kpoint_gen_general, crys_sym_cartesian_halfturn
    PUBLIC :: crys_sym_grid_compatible, crys_sym_grid_type
    PUBLIC :: crys_sym_lattice_rotations
+   PUBLIC :: full_grid_gen
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cryssym'
 
@@ -2021,7 +2022,7 @@ CONTAINS
    SUBROUTINE full_grid_gen(nk, xkp, wkp, shift, gamma_centered)
       INTEGER, INTENT(IN)                                :: nk(3)
       REAL(KIND=dp), DIMENSION(:, :)                     :: xkp
-      REAL(KIND=dp), DIMENSION(:)                        :: wkp
+      REAL(KIND=dp), DIMENSION(:), OPTIONAL              :: wkp
       REAL(KIND=dp), INTENT(IN)                          :: shift(3)
       LOGICAL, INTENT(IN), OPTIONAL                      :: gamma_centered
 
@@ -2036,7 +2037,7 @@ CONTAINS
          gamma_mesh = .FALSE.
       END IF
 
-      wkp = 0.0_dp
+      IF (PRESENT(wkp)) wkp = 0.0_dp
       i = 0
       DO ix = 1, nk(1)
          DO iy = 1, nk(2)
@@ -2055,7 +2056,7 @@ CONTAINS
                   END IF
                END DO
                xkp(1:3, i) = kpt_latt(1:3)
-               wkp(i) = 1.0_dp
+               IF (PRESENT(wkp)) wkp(i) = 1.0_dp
             END DO
          END DO
       END DO

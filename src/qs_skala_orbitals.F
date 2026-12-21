@@ -741,22 +741,26 @@ CONTAINS
       CALL write_native_mos(state)
       CALL orbital_density(state, matrix)
       CALL cp_cfm_set_submatrix(kpoints%native_density(local, spin), matrix)
-      CALL cp_fm_set_submatrix(kp%pmat(1, spin), REAL(matrix, dp))
       IF (kpoints%use_real_wfn) THEN
+         CALL cp_fm_set_submatrix(kp%pmat(spin), REAL(matrix, dp))
          defect = MAXVAL(ABS(AIMAG(matrix)))
          tolerance = 128.0_dp*EPSILON(1.0_dp)*MAX(1.0_dp, MAXVAL(ABS(matrix)))
          CPASSERT(defect <= tolerance)
       ELSE
-         CALL cp_fm_set_submatrix(kp%pmat(2, spin), AIMAG(matrix))
+         CALL cp_cfm_set_submatrix(kp%cpmat(spin), matrix)
       END IF
       kpoints%native_density_seeded = .TRUE.
       kpoints%native_trial_valid = .FALSE.
       IF (PRESENT(energy_weighted)) THEN
          IF (energy_weighted) THEN
-            CPASSERT(ASSOCIATED(kp%wmat))
             CALL orbital_density(state, matrix, energy_weighted=.TRUE.)
-            CALL cp_fm_set_submatrix(kp%wmat(1, spin), REAL(matrix, dp))
-            IF (.NOT. kpoints%use_real_wfn) CALL cp_fm_set_submatrix(kp%wmat(2, spin), AIMAG(matrix))
+            IF (kpoints%use_real_wfn) THEN
+               CPASSERT(ASSOCIATED(kp%wmat))
+               CALL cp_fm_set_submatrix(kp%wmat(spin), REAL(matrix, dp))
+            ELSE
+               CPASSERT(ASSOCIATED(kp%cwmat))
+               CALL cp_cfm_set_submatrix(kp%cwmat(spin), matrix)
+            END IF
          END IF
       END IF
    END SUBROUTINE qs_skala_orbitals_install_kpoint
@@ -805,11 +809,15 @@ CONTAINS
       kp => kpoints%kp_env(local)
       CPASSERT(spin >= 1 .AND. spin <= SIZE(kp%mos))
       CPASSERT(ASSOCIATED(state%native, kp%mos(spin)))
-      CPASSERT(ASSOCIATED(kp%wmat))
       CALL write_native_mos(state)
       CALL orbital_density(state, matrix, energy_weighted=.TRUE.)
-      CALL cp_fm_set_submatrix(kp%wmat(1, spin), REAL(matrix, dp))
-      IF (.NOT. kpoints%use_real_wfn) CALL cp_fm_set_submatrix(kp%wmat(2, spin), AIMAG(matrix))
+      IF (kpoints%use_real_wfn) THEN
+         CPASSERT(ASSOCIATED(kp%wmat))
+         CALL cp_fm_set_submatrix(kp%wmat(spin), REAL(matrix, dp))
+      ELSE
+         CPASSERT(ASSOCIATED(kp%cwmat))
+         CALL cp_cfm_set_submatrix(kp%cwmat(spin), matrix)
+      END IF
       kpoints%native_trial_valid = .FALSE.
    END SUBROUTINE qs_skala_orbitals_canonical_kpoint
 

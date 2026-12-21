@@ -49,7 +49,6 @@ MODULE rpa_gw_kpoints_util
                                               cp_fm_release,&
                                               cp_fm_set_all,&
                                               cp_fm_type
-   USE gw_utils_fm,                     ONLY: cfm_contract_ABA
    USE hfx_types,                       ONLY: hfx_release
    USE input_constants,                 ONLY: cholesky_off,&
                                               kp_weights_W_auto,&
@@ -69,7 +68,8 @@ MODULE rpa_gw_kpoints_util
                                               z_zero
    USE mathlib,                         ONLY: invmat
    USE message_passing,                 ONLY: mp_para_env_type
-   USE parallel_gemm_api,               ONLY: parallel_gemm
+   USE parallel_gemm_api,               ONLY: cfm_contract_ABA,&
+                                              parallel_gemm
    USE particle_types,                  ONLY: particle_type
    USE qs_band_structure,               ONLY: calculate_kpoints_for_bs
    USE qs_environment_types,            ONLY: get_qs_env,&
@@ -533,8 +533,9 @@ CONTAINS
       CALL dbcsr_iterator_start(iter, mat_P_omega(1)%matrix)
       DO WHILE (dbcsr_iterator_blocks_left(iter))
          CALL dbcsr_iterator_next_block(iter, row, col, data_block)
+         ! Keep the same images as compute_v_transl and compute_weight_re_im.
          CALL minimum_image_weights(particle_set(row)%r, particle_set(col)%r, &
-                                    cell, index_to_cell_P, weights)
+                                    cell, index_to_cell_P, weights, use_stable_pbc=.FALSE.)
          ! Keep the Gamma block unchanged until its contributions to all other images are copied.
          DO i_cell = num_cells_P, 1, -1
             CALL dbcsr_get_block_p(matrix=mat_P_omega(i_cell)%matrix, row=row, col=col, &
@@ -1294,7 +1295,7 @@ CONTAINS
 
       CALL get_kpoint_info(kpoints, nkp=nkp)
 
-      matrix_struct => kpoints%kp_env(1)%wmat(1, 1)%matrix_struct
+      matrix_struct => kpoints%kp_env(1)%density_struct
 
       CALL cp_cfm_create(cksmat, matrix_struct)
       CALL cp_cfm_create(csmat, matrix_struct)
@@ -1316,11 +1317,10 @@ CONTAINS
 
          DO ikp = 1, nkp
 
-            CALL copy_dbcsr_to_fm(mat_ks_kp(ikp, 1)%matrix, kpoints%kp_env(ikp)%wmat(1, ispin))
-            CALL cp_cfm_scale_and_add_fm(z_zero, cksmat, z_one, kpoints%kp_env(ikp)%wmat(1, ispin))
-
-            CALL copy_dbcsr_to_fm(mat_ks_kp(ikp, 2)%matrix, kpoints%kp_env(ikp)%wmat(2, ispin))
-            CALL cp_cfm_scale_and_add_fm(z_one, cksmat, gaussi, kpoints%kp_env(ikp)%wmat(2, ispin))
+            CALL copy_dbcsr_to_fm(mat_ks_kp(ikp, 1)%matrix, fm_work)
+            CALL cp_cfm_scale_and_add_fm(z_zero, cksmat, z_one, fm_work)
+            CALL copy_dbcsr_to_fm(mat_ks_kp(ikp, 2)%matrix, fm_work)
+            CALL cp_cfm_scale_and_add_fm(z_one, cksmat, gaussi, fm_work)
 
             CALL copy_dbcsr_to_fm(mat_s_kp(ikp, 1)%matrix, fm_work)
             CALL cp_cfm_scale_and_add_fm(z_zero, csmat, z_one, fm_work)
@@ -1329,7 +1329,8 @@ CONTAINS
             CALL cp_cfm_scale_and_add_fm(z_one, csmat, gaussi, fm_work)
 
             kp => kpoints%kp_env(ikp)
-
+            ! Keep the operator for the self-energy projection before the eigensolver overwrites it.
+            CALL cp_cfm_to_cfm(cksmat, kp%cwmat(ispin))
             CALL get_mo_set(kp%mos(ispin), eigenvalues=eigenvalues)
 
             IF (scf_env%cholesky_method == cholesky_off .OR. &

@@ -139,11 +139,11 @@ CONTAINS
             CPASSERT(ASSOCIATED(matrices(ik, row)%matrix_struct))
             compatible = ASSOCIATED(matrices(ik, row)%matrix_struct%para_env, kpoints%para_env_kp)
             compatible = compatible .AND. matrices(ik, row)%matrix_struct%nrow_global == &
-               kpoints%kp_env(ik)%pmat(1, 1)%matrix_struct%nrow_global
+               kpoints%kp_env(ik)%density_struct%nrow_global
             compatible = compatible .AND. matrices(ik, row)%matrix_struct%ncol_global == &
-               kpoints%kp_env(ik)%pmat(1, 1)%matrix_struct%ncol_global
+               kpoints%kp_env(ik)%density_struct%ncol_global
             compatible = compatible .AND. native_layout(matrices(ik, row)%matrix_struct, &
-                                                        kpoints%kp_env(ik)%pmat(1, 1)%matrix_struct)
+                                                        kpoints%kp_env(ik)%density_struct)
             CPASSERT(compatible)
             IF (kpoints%use_real_wfn) THEN
                imaginary = MAXVAL(ABS(AIMAG(matrices(ik, row)%local_data)))
@@ -1302,7 +1302,7 @@ CONTAINS
       ALLOCATE (matrices(SIZE(target_mesh%kp_env), SIZE(rsmat, 1)))
       DO row = 1, SIZE(matrices, 2)
          DO dst = 1, SIZE(matrices, 1)
-            layout => target_mesh%kp_env(dst)%pmat(1, row)%matrix_struct
+            layout => target_mesh%kp_env(dst)%density_struct
             CALL cp_cfm_create(matrices(dst, row), layout)
          END DO
          DO ik = 1, SIZE(source_indices)

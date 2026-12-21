@@ -250,9 +250,8 @@ CONTAINS
 
       COMPLEX(dp) :: actual(n, n), density(n, n), expected(n, n), metric(n, n), &
          relative_root(n, n), transformed_metric(n, n), transport(n, n), upper(n, n), vector(n)
-      INTEGER                                            :: direction, i, j, part, spin, unit
-      REAL(dp)                                           :: error, imaginary_part(n, n), &
-                                                            real_part(n, n)
+      INTEGER                                            :: direction, i, j, spin, unit
+      REAL(dp)                                           :: error
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct
       TYPE(kpoint_type)                                  :: points
@@ -269,11 +268,10 @@ CONTAINS
       ALLOCATE (points%xkp(3, 1), points%wkp(1), points%kp_env(1))
       points%xkp(:, 1) = [0.17_dp, -0.09_dp, 0.03_dp]
       points%wkp = 1.0_dp
-      ALLOCATE (points%kp_env(1)%pmat(2, 2))
+      points%kp_env(1)%density_struct => matrix_struct
+      ALLOCATE (points%kp_env(1)%mos(2), points%kp_env(1)%cpmat(2))
       DO spin = 1, 2
-         DO part = 1, 2
-            CALL cp_fm_create(points%kp_env(1)%pmat(part, spin), matrix_struct)
-         END DO
+         CALL cp_cfm_create(points%kp_env(1)%cpmat(spin), matrix_struct)
       END DO
       ALLOCATE (points%native_operators(kpoint_slot_s)%matrices(1, 1))
       CALL cp_cfm_create(points%native_operators(kpoint_slot_s)%matrices(1, 1), matrix_struct)
@@ -332,9 +330,8 @@ CONTAINS
          IF (.NOT. points%native_density_seeded .OR. points%native_trial_valid) nfail = nfail + 1
          CALL cp_cfm_get_submatrix(points%native_density(1, 1), actual)
          error = MAX(error, MAXVAL(ABS(actual - expected)))
-         CALL cp_fm_get_submatrix(points%kp_env(1)%pmat(1, 1), real_part)
-         CALL cp_fm_get_submatrix(points%kp_env(1)%pmat(2, 1), imaginary_part)
-         error = MAX(error, MAXVAL(ABS(CMPLX(real_part, imaginary_part, dp) - expected)))
+         CALL cp_cfm_get_submatrix(points%kp_env(1)%cpmat(1), actual)
+         error = MAX(error, MAXVAL(ABS(actual - expected)))
          CALL cp_cfm_get_submatrix(points%native_density(1, 2), actual)
          error = MAX(error, MAXVAL(ABS(actual)))
       END DO
@@ -342,12 +339,11 @@ CONTAINS
       DO spin = 1, 2
          CALL cp_cfm_release(points%native_density(1, spin))
          CALL cp_cfm_release(points%native_trial(1, spin))
-         DO part = 1, 2
-            CALL cp_fm_release(points%kp_env(1)%pmat(part, spin))
-         END DO
+         CALL cp_cfm_release(points%kp_env(1)%cpmat(spin))
       END DO
       CALL cp_cfm_release(points%native_operators(kpoint_slot_s)%matrices(1, 1))
-      DEALLOCATE (points%kp_env(1)%pmat)
+      DEALLOCATE (points%kp_env(1)%cpmat, points%kp_env(1)%mos)
+      NULLIFY (points%kp_env(1)%density_struct)
       DEALLOCATE (points%kp_env, points%xkp, points%wkp)
       CALL cp_fm_struct_release(matrix_struct)
       CALL cp_blacs_env_release(blacs_env)

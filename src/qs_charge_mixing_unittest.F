@@ -14,8 +14,8 @@ PROGRAM qs_charge_mixing_unittest
    USE qs_charge_mixing, ONLY: broyden_vector_mixing, charge_mixing
    USE qs_density_mixing_types, ONLY: broyden_mixing_nr, &
                                       mixing_storage_release, &
-                                      mixing_storage_type
-   USE qs_density_mixing_types, ONLY: modified_broyden_mixing_nr
+                                      mixing_storage_type, &
+                                      modified_broyden_mixing_nr
 #if defined(__TBLITE)
    USE mctc_env, ONLY: error_type
    USE tblite_scf_mixer_type, ONLY: mixer_type

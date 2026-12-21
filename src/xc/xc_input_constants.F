@@ -40,6 +40,10 @@ MODULE xc_input_constants
                                                skala_gpw_atom_partition_smooth = 2
 
    REAL(dp), PARAMETER, PUBLIC              :: skala_default_context_radius = 20.0_dp
+   INTEGER, PARAMETER, PUBLIC               :: skala_gapw_density_partition_hard_minus_soft = 1, &
+                                               skala_gapw_density_partition_hard_only = 2, &
+                                               skala_gapw_density_partition_soft_only = 3, &
+                                               skala_gapw_density_partition_none = 4
 
    !VWN xc functional flavours
    INTEGER, PARAMETER, PUBLIC               :: do_vwn5 = 1, &

@@ -100,13 +100,13 @@ MODULE qs_scf
         atomic_guess, broyden_type_1, broyden_type_1_explicit, broyden_type_1_explicit_ls, &
         broyden_type_1_ls, broyden_type_2, broyden_type_2_explicit, broyden_type_2_explicit_ls, &
         broyden_type_2_ls, cdft2ot, cholesky_dbcsr, cholesky_off, diag_update_method_adiis, &
+        do_admm_basis_projection, do_admm_charge_constrained_projection, do_admm_purify_none, &
         history_guess, ot2cdft, ot_precond_fermi_low_rank, ot_precond_full_all, &
         ot_precond_full_all_covariant, ot_precond_full_kinetic, ot_precond_full_single, &
         ot_precond_full_single_inverse, ot_precond_none, ot_precond_s_inverse, &
         outer_scf_becke_constraint, outer_scf_hirshfeld_constraint, outer_scf_optimizer_broyden, &
         outer_scf_optimizer_newton_ls, plus_u_lowdin, plus_u_tensorial, restart_guess, sic_eo, &
-        smear_fermi_dirac, smear_gaussian, smear_mp, smear_mv, soc_method_self_consistent, &
-        tblite_scc_mixer_tblite
+        smear_fermi_dirac, smear_gaussian, smear_mp, smear_mv, tblite_scc_mixer_tblite
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type
@@ -909,7 +909,7 @@ CONTAINS
             END IF
 
             ! DFT%SOC: spin-traced density matrix of the spinors in p_mix_new
-            IF (dft_control%soc_method == soc_method_self_consistent) THEN
+            IF (dft_control%soc_self_consistent) THEN
                CALL spinor_density_matrix_in_scf_step(qs_env, scf_env)
             END IF
 
@@ -1082,7 +1082,7 @@ CONTAINS
             IF (do_kpoints) THEN
                CALL write_kpoints_restart(rho_ao_kp, kpoints, scf_env, dft_section, particle_set, qs_kind_set)
             ELSE
-               IF (.NOT. dft_control%mtlr_dft_with_perturbation) THEN
+               IF (dft_control%mtlr%ikind == 0) THEN
                   ! Write wavefunction restart file
                   ! A low-spin ROKS state is not invariant under separate occupied-space
                   ! rotations of the two spins. Preserve its shared orbitals in GAPW restarts.
@@ -1948,8 +1948,7 @@ CONTAINS
             DEALLOCATE (kp%mos)
             NULLIFY (kp%mos)
          END IF
-         CALL cp_fm_release(kp%pmat)
-         CALL cp_fm_release(kp%wmat)
+         CALL kp%release_density()
       END DO
       CALL mpools_release(kpoints%mpools)
       CALL kpoint_initialize_mos(kpoints, mos)
@@ -2050,7 +2049,7 @@ CONTAINS
                IF (scf_control%diagonalization%update_method == diag_update_method_adiis .OR. &
                    (scf_env%mixing_method /= direct_mixing_nr .AND. scf_env%mixing_method /= no_mixing_nr .AND. &
                     scf_env%mixing_method /= broyden_mixing_nr .AND. scf_env%mixing_method /= modified_broyden_mixing_nr)) THEN
-                  CPABORT("Inverse Bloch SCF requires STANDARD and direct or Broyden mixing")
+                  CPABORT("Augmented Bloch SCF requires STANDARD and direct, Broyden or no mixing")
                END IF
             CASE (ot_method_nr)
                IF (scf_env%mixing_method /= no_mixing_nr) THEN
@@ -2278,6 +2277,16 @@ CONTAINS
       CASE (block_davidson_diag_method_nr)
          ! Preconditioner initialized within the loop, when required
       CASE (ot_method_nr)
+         IF (has_fixed_ot_virtuals(scf_control, dft_control%smear)) THEN
+            IF (dft_control%restricted) CPABORT("Fixed-occupation OT with ADDED_MOS does not support ROKS.")
+            IF (dft_control%do_admm_mo) THEN
+               IF (dft_control%admm_control%purification_method /= do_admm_purify_none .OR. &
+                   (dft_control%admm_control%method /= do_admm_basis_projection .AND. &
+                    dft_control%admm_control%method /= do_admm_charge_constrained_projection)) THEN
+                  CPABORT("OT with ADDED_MOS does not support MO purification or blocked ADMM.")
+               END IF
+            END IF
+         END IF
          IF (do_kpoints) THEN
             IF (.NOT. ASSOCIATED(scf_env%qs_ot_env)) THEN
                CALL get_qs_env(qs_env, matrix_metric_kp=matrix_s_kp, &
@@ -2615,13 +2624,8 @@ CONTAINS
       CALL ot_scf_read_input(scf_env%qs_ot_env, scf_section, do_kpoints)
 
       do_smear = dft_control%smear .OR. scf_control%smear%do_smear
-      IF (ANY(scf_control%added_mos > 0)) THEN
-         IF (.NOT. do_kpoints .AND. do_smear) THEN
-            CPABORT("Gamma-point OT with ADDED_MOS requires fixed occupations.")
-         END IF
-         IF (.NOT. do_smear .AND. (dft_control%restricted .OR. dft_control%do_admm_mo)) THEN
-            CPABORT("Fixed-occupation OT with ADDED_MOS does not support ROKS or MO-based ADMM.")
-         END IF
+      IF (.NOT. do_kpoints .AND. do_smear .AND. ANY(scf_control%added_mos > 0)) THEN
+         CPABORT("Gamma-point OT with ADDED_MOS requires fixed occupations.")
       END IF
 
       IF (dft_control%restricted .AND. .NOT. do_kpoints .AND. &

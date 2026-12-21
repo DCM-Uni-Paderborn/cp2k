@@ -675,7 +675,7 @@ CONTAINS
                              "y, z; spinors with the same energy (Kramers pairs) are written "// &
                              "as their sum. The MO cubes are the same as without DFT%SOC: none "// &
                              "with k points; without k points the orbitals without spin-orbit "// &
-                             "coupling (SOC%METHOD SELF_CONSISTENT: the orbitals of the "// &
+                             "coupling (SOC%SELF_CONSISTENT: the orbitals of the "// &
                              "Kohn-Sham matrix built from the spin-summed density of the "// &
                              "spinors).")
       CALL keyword_create(keyword, __LOCATION__, name="APPEND", &
@@ -2799,8 +2799,11 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="DELTA_E", &
-                          description="Energy spacing of the DOS/PDOS output grid.", &
-                          usage="DELTA_E 0.0005", type_of_var=real_t, default_r_val=0.001_dp)
+                          description="Energy spacing of the DOS/PDOS output grid. "// &
+                          "Values without an explicit unit are in Hartree, "// &
+                          "also when the energy axis of the DOS is printed in eV.", &
+                          usage="DELTA_E [eV] 0.01", type_of_var=real_t, unit_str="hartree", &
+                          default_r_val=0.001_dp)
       CALL section_add_keyword(print_key, keyword)
       CALL keyword_release(keyword)
 

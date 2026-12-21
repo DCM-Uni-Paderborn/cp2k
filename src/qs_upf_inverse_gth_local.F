@@ -39,6 +39,8 @@ MODULE qs_upf_inverse_gth_local
                                               qs_upf_inverse_background_type,&
                                               qs_upf_inverse_grid_type,&
                                               qs_upf_inverse_type
+   USE semilocal_ecp,                   ONLY: ecp_cache,&
+                                              ecp_rule_cache
    USE virial_types,                    ONLY: virial_type
 #include "./base/base_uses.f90"
 
@@ -404,6 +406,8 @@ CONTAINS
       LOGICAL, ALLOCATABLE                               :: selected(:)
       TYPE(atomic_kind_type), POINTER                    :: atomic_kinds(:)
       TYPE(dbcsr_p_type), POINTER                        :: density(:, :), potential(:, :)
+      TYPE(ecp_cache), ALLOCATABLE                       :: cache(:)
+      TYPE(ecp_rule_cache), ALLOCATABLE                  :: rules(:)
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(neighbor_list_set_p_type), POINTER            :: centers(:), overlap(:)
       TYPE(particle_type), POINTER                       :: atoms(:)
@@ -452,6 +456,7 @@ CONTAINS
       use_virial = calculate_forces
       CALL build_core_ppl(potential, density, force, virial, calculate_forces, use_virial, nder, &
                           kinds, atomic_kinds, atoms, overlap, centers, nimages, cell_to_index, "ORB", &
+                          cache=cache, rules=rules, &
                           kind_mask=selected, force_response=gradients, virial_response=local_virial)
       IF (PRESENT(operators)) CALL qs_upf_inverse_background_operator(map, map%potential, operators)
       IF (calculate_forces) THEN

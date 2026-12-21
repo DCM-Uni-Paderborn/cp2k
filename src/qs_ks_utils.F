@@ -21,6 +21,7 @@
 
 MODULE qs_ks_utils
    USE admm_types,                      ONLY: admm_type,&
+                                              admm_xc_factors,&
                                               get_admm_env
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind
@@ -137,8 +138,8 @@ MODULE qs_ks_utils
                                               qs_upf_inverse_scf_integrate_kinetic
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom
-   USE skala_gpw_functional,            ONLY: native_skala_gapw_composite_direct_ao,&
-                                              native_skala_gapw_composite_reference
+   USE skala_model_selection,           ONLY: skala_model_for_section,&
+                                              skala_model_info_type
    USE task_list_types,                 ONLY: task_list_type
    USE virial_types,                    ONLY: virial_type
    USE xc,                              ONLY: xc_exc_calc,&
@@ -1565,7 +1566,7 @@ CONTAINS
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
       LOGICAL :: do_ppl, gapw, gapw_composite_direct_ao, gapw_composite_reference, gapw_xc, &
          inverse_coulomb, inverse_scf, lrigpw, rigpw, use_work_v_rspace
-      REAL(KIND=dp)                                      :: csign, dvol, external_energy, fadm
+      REAL(KIND=dp)                                      :: csign, dvol, external_energy, fadm(2)
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: ksmat, rho_ao, rho_ao_nokp, smat
@@ -1588,6 +1589,7 @@ CONTAINS
       TYPE(qs_rho_type), POINTER                         :: rho_aux_fit
       TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(section_vals_type), POINTER                   :: input, xc_section
+      TYPE(skala_model_info_type)                        :: model_info
       TYPE(task_list_type), POINTER                      :: task_list
 
       CALL timeset(routineN, handle)
@@ -1613,10 +1615,11 @@ CONTAINS
       gapw = dft_control%qs_control%gapw
       gapw_xc = dft_control%qs_control%gapw_xc
       xc_section => section_vals_get_subs_vals(input, "DFT%XC")
-      gapw_composite_reference = native_skala_gapw_composite_reference(xc_section) .AND. &
+      model_info = skala_model_for_section(xc_section, qs_env%skala)
+      gapw_composite_reference = model_info%gapw_composite_reference .AND. &
                                  (gapw .OR. gapw_xc)
       gapw_composite_direct_ao = gapw_composite_reference .AND. &
-                                 native_skala_gapw_composite_direct_ao(xc_section)
+                                 model_info%gapw_composite_direct_ao
       do_ppl = dft_control%qs_control%do_ppl_method == do_ppl_grid
 
       rigpw = dft_control%qs_control%rigpw
@@ -2001,6 +2004,7 @@ CONTAINS
                            matrix_ks_aux_fit_dft_kp=matrix_ks_aux_fit_dft)
          CALL qs_rho_get(rho_aux_fit, rho_ao_kp=rho_ao_aux)
          IF (ASSOCIATED(v_rspace_new_aux_fit)) THEN
+            fadm = admm_xc_factors(admm_env)
             DO ispin = 1, nspins
                ! Calculate the xc potential
                CALL pw_scale(v_rspace_new_aux_fit(ispin), v_rspace_new_aux_fit(ispin)%pw_grid%dvol)
@@ -2022,13 +2026,6 @@ CONTAINS
                      task_list => admm_env%admm_gapw_env%task_list
                      basis_type = "AUX_FIT_SOFT"
                   END IF
-                  fadm = 1.0_dp
-                  ! Calculate bare scaling of force according to Merlot, 1. IF: ADMMP, 2. IF: ADMMS,
-                  IF (admm_env%do_admmp) THEN
-                     fadm = admm_env%gsi(ispin)**2
-                  ELSE IF (admm_env%do_admms) THEN
-                     fadm = (admm_env%gsi(ispin))**(2.0_dp/3.0_dp)
-                  END IF
 
                   rho_ao => rho_ao_aux(ispin, :)
                   ksmat => matrix_ks_aux_fit(ispin, :)
@@ -2038,7 +2035,7 @@ CONTAINS
                                           hmat_kp=ksmat, &
                                           qs_env=qs_env, &
                                           calculate_forces=calculate_forces, &
-                                          force_adm=fadm, &
+                                          force_adm=fadm(ispin), &
                                           gapw=.FALSE., & !even if actual GAPW calculation, want to use AUX_FIT_SOFT
                                           basis_type=basis_type, &
                                           task_list_external=task_list)

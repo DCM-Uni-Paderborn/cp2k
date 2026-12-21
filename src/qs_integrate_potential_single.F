@@ -301,9 +301,10 @@ CONTAINS
 !> \param kind_mask Optional selection matching the collocated core field.
 !> \param force_response Optional local atomic energy gradients, leaving native forces unchanged.
 !> \param virial_response Optional local source virial, leaving native virials unchanged.
+!> \param force_scale spin factor for the auxiliary exchange contribution
 ! **************************************************************************************************
    SUBROUTINE integrate_rho_nlcc(rho_rspace, qs_env, debug_forces, debug_stress, iotag, kind_mask, &
-                                 force_response, virial_response)
+                                 force_response, virial_response, force_scale)
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: rho_rspace
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN), OPTIONAL                      :: debug_forces, debug_stress
@@ -311,6 +312,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: kind_mask(:)
       REAL(dp), INTENT(OUT), OPTIONAL                    :: force_response(:, :), &
                                                             virial_response(3, 3)
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: force_scale
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'integrate_rho_nlcc'
 
@@ -482,6 +484,7 @@ CONTAINS
                END SELECT
             END DO
             IF (dft_control%nspins == 2) pab = pab*0.5_dp
+            IF (PRESENT(force_scale)) pab = pab*force_scale
 
             DO iatom = 1, natom
                atom_a = atom_list(iatom)
