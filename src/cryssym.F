@@ -2033,7 +2033,7 @@ CONTAINS
    SUBROUTINE full_grid_gen(nk, xkp, wkp, shift, gamma_centered)
       INTEGER, INTENT(IN)                                :: nk(3)
       REAL(KIND=dp), DIMENSION(:, :)                     :: xkp
-      REAL(KIND=dp), DIMENSION(:)                        :: wkp
+      REAL(KIND=dp), DIMENSION(:), OPTIONAL              :: wkp
       REAL(KIND=dp), INTENT(IN)                          :: shift(3)
       LOGICAL, INTENT(IN), OPTIONAL                      :: gamma_centered
 
@@ -2048,7 +2048,7 @@ CONTAINS
          gamma_mesh = .FALSE.
       END IF
 
-      wkp = 0.0_dp
+      IF (PRESENT(wkp)) wkp = 0.0_dp
       i = 0
       DO ix = 1, nk(1)
          DO iy = 1, nk(2)
@@ -2067,7 +2067,7 @@ CONTAINS
                   END IF
                END DO
                xkp(1:3, i) = kpt_latt(1:3)
-               wkp(i) = 1.0_dp
+               IF (PRESENT(wkp)) wkp(i) = 1.0_dp
             END DO
          END DO
       END DO

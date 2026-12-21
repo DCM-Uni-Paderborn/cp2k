@@ -172,7 +172,7 @@ MODULE tblite_interface
    USE cp_fm_types, ONLY: copy_info_type, cp_fm_cleanup_copy_general, &
                           cp_fm_create, cp_fm_finish_copy_general, cp_fm_get_info, &
                           cp_fm_release, cp_fm_start_copy_general, cp_fm_type
-   USE cp_cfm_types, ONLY: cp_cfm_set_submatrix, cp_cfm_type
+   USE cp_cfm_types, ONLY: cp_cfm_set_submatrix, cp_cfm_to_fm, cp_cfm_type
    USE cp_fm_pool_types, ONLY: cp_fm_pool_type, &
                                fm_pool_create_fm, fm_pool_give_back_fm
    USE cp_log_handling, ONLY: cp_get_default_logger, &
@@ -1756,6 +1756,7 @@ CONTAINS
                                                             nspin
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL                                            :: my_kpgrp, use_real_wfn
+      TYPE(cp_fm_type), DIMENSION(2) :: parts
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_part
       TYPE(copy_info_type), ALLOCATABLE, &
          DIMENSION(:, :, :)                              :: info
@@ -1796,13 +1797,25 @@ CONTAINS
             ELSE
                NULLIFY (kp)
             END IF
+            IF (my_kpgrp .AND. .NOT. use_real_wfn) THEN
+               CALL cp_fm_create(parts(1), kp%density_struct)
+               CALL cp_fm_create(parts(2), kp%density_struct)
+               CALL cp_cfm_to_fm(kp%cpmat(ispin), parts(1), parts(2))
+            END IF
             DO ic = 1, nc
-               IF (my_kpgrp) THEN
-                  CALL cp_fm_start_copy_general(kp%pmat(ic, ispin), fmwork(ic), para_env, info(ic, ik, ispin))
-               ELSE
+               IF (.NOT. my_kpgrp) THEN
                   CALL cp_fm_start_copy_general(fmdummy, fmwork(ic), para_env, info(ic, ik, ispin))
+               ELSE IF (use_real_wfn) THEN
+                  CALL cp_fm_start_copy_general(kp%pmat(ispin), fmwork(ic), para_env, info(ic, ik, ispin))
+               ELSE
+                  CALL cp_fm_start_copy_general(parts(ic), fmwork(ic), para_env, info(ic, ik, ispin))
                END IF
             END DO
+            ! Transfers use the packed send buffers owned by info.
+            IF (my_kpgrp .AND. .NOT. use_real_wfn) THEN
+               CALL cp_fm_release(parts(1))
+               CALL cp_fm_release(parts(2))
+            END IF
          END DO
       END DO
 
@@ -1864,6 +1877,7 @@ CONTAINS
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL                                            :: use_real_wfn
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_part
+      TYPE(cp_fm_type), DIMENSION(2) :: parts
       TYPE(kpoint_env_type), POINTER                     :: kp
       TYPE(mp_para_env_type), POINTER                    :: para_env_kp
 
@@ -1885,8 +1899,17 @@ CONTAINS
          CPASSERT(ASSOCIATED(kp))
          CPASSERT(kp%nkpoint == kp_range(1) + ik_local - 1)
          DO ispin = 1, nspin
+            IF (.NOT. use_real_wfn) THEN
+               CALL cp_fm_create(parts(1), kp%density_struct)
+               CALL cp_fm_create(parts(2), kp%density_struct)
+               CALL cp_cfm_to_fm(kp%cpmat(ispin), parts(1), parts(2))
+            END IF
             DO ic = 1, nc
-               CALL tb_fm_to_dense(kp%pmat(ic, ispin), dense_part, para_env_kp)
+               IF (use_real_wfn) THEN
+                  CALL tb_fm_to_dense(kp%pmat(ispin), dense_part, para_env_kp)
+               ELSE
+                  CALL tb_fm_to_dense(parts(ic), dense_part, para_env_kp)
+               END IF
                IF (ic == 1) THEN
                   density_local(:, :, ispin, ik_local) = &
                      CMPLX(dense_part, 0.0_dp, KIND=dp)
@@ -1896,6 +1919,10 @@ CONTAINS
                      CMPLX(0.0_dp, dense_part, KIND=dp)
                END IF
             END DO
+            IF (.NOT. use_real_wfn) THEN
+               CALL cp_fm_release(parts(1))
+               CALL cp_fm_release(parts(2))
+            END IF
          END DO
       END DO
       DEALLOCATE (dense_part)
@@ -4242,14 +4269,13 @@ CONTAINS
             IF (hermitian_error > 1.0E-10_dp) THEN
                CPABORT("CP2K g-xTB density mixing produced a non-Hermitian P(k)")
             END IF
-            CALL tb_dense_to_fm(REAL(mixed_density(:, :, ispin, ik), KIND=dp), &
-                                kp%pmat(1, ispin))
             IF (use_real_wfn) THEN
                IF (MAXVAL(ABS(AIMAG(mixed_density(:, :, ispin, ik)))) > 1.0E-10_dp) THEN
                   CPABORT("Complex mixed g-xTB P(k) cannot use real k-point wavefunctions")
                END IF
+               CALL tb_dense_to_fm(REAL(mixed_density(:, :, ispin, ik), KIND=dp), kp%pmat(ispin))
             ELSE
-               CALL tb_dense_to_fm(AIMAG(mixed_density(:, :, ispin, ik)), kp%pmat(2, ispin))
+               CALL cp_cfm_set_submatrix(kp%cpmat(ispin), mixed_density(:, :, ispin, ik))
             END IF
          END DO
       END DO
@@ -8800,10 +8826,15 @@ CONTAINS
       DO ikk = 1, kplocal
          kp => kpoints%kp_env(ikk)
          CPASSERT(ASSOCIATED(kp))
-         CPASSERT(SIZE(kp%pmat, 1) >= nc .AND. SIZE(kp%pmat, 2) >= nspin)
+         CPASSERT(ASSOCIATED(kp%density_struct))
+         IF (nc == 1) THEN
+            CPASSERT(SIZE(kp%pmat) >= nspin)
+         ELSE
+            CPASSERT(SIZE(kp%cpmat) >= nspin)
+         END IF
          DO ispin = 1, nspin
             DO ic = 1, nc
-               CALL cp_fm_get_info(kp%pmat(ic, ispin), matrix_struct=matrix_struct)
+               matrix_struct => kp%density_struct
                CPASSERT(ASSOCIATED(matrix_struct))
                CALL cp_fm_create(pmat_ext(ikk, ic, ispin), matrix_struct, set_zero=.TRUE.)
             END DO
@@ -9143,10 +9174,15 @@ CONTAINS
       DO ikk = 1, kplocal
          kp => kpoints%kp_env(ikk)
          CPASSERT(ASSOCIATED(kp))
-         CPASSERT(SIZE(kp%pmat, 1) >= nc .AND. SIZE(kp%pmat, 2) >= nspin)
+         CPASSERT(ASSOCIATED(kp%density_struct))
+         IF (nc == 1) THEN
+            CPASSERT(SIZE(kp%pmat) >= nspin)
+         ELSE
+            CPASSERT(SIZE(kp%cpmat) >= nspin)
+         END IF
          DO ispin = 1, nspin
             DO ic = 1, nc
-               CALL cp_fm_get_info(kp%pmat(ic, ispin), matrix_struct=matrix_struct)
+               matrix_struct => kp%density_struct
                CPASSERT(ASSOCIATED(matrix_struct))
                CALL cp_fm_create(pmat_ext(ikk, ic, ispin), matrix_struct, set_zero=.TRUE.)
             END DO
@@ -10191,7 +10227,7 @@ CONTAINS
          CPASSERT(ASSOCIATED(kp))
          DO ispin = 1, nspin
             DO ic = 1, nc
-               CALL cp_fm_get_info(kp%pmat(ic, ispin), matrix_struct=matrix_struct)
+               matrix_struct => kp%density_struct
                CPASSERT(ASSOCIATED(matrix_struct))
                CALL cp_fm_create(pmat_ext(ikk, ic, ispin), matrix_struct, set_zero=.TRUE.)
             END DO
@@ -12170,12 +12206,14 @@ CONTAINS
 !> \param qs_env ...
 !> \param tb ...
 !> \param dft_control ...
+!> \param ks_matrix target Hamiltonian matrices
 ! **************************************************************************************************
-   SUBROUTINE tb_ham_add_coulomb(qs_env, tb, dft_control)
+   SUBROUTINE tb_ham_add_coulomb(qs_env, tb, dft_control, ks_matrix)
 
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(tblite_type), POINTER                         :: tb
       TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: ks_matrix
 
 #if defined(__TBLITE)
       INTEGER                                           :: i, im, ispin, ikind, iatom, jatom, irow, icol, img, slot
@@ -12193,7 +12231,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :, :), ALLOCATABLE     :: vsh, vmp
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_iterator_type)                          :: iter
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s, ks_matrix
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(neighbor_list_set_p_type), DIMENSION(:), POINTER :: n_list
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
@@ -12205,7 +12243,7 @@ CONTAINS
 
       nimg = dft_control%nimages
       CALL get_qs_env(qs_env=qs_env, atomic_kind_set=atomic_kind_set, qs_kind_set=qs_kind_set, &
-                      matrix_s_kp=matrix_s, matrix_ks_kp=ks_matrix)
+                      matrix_s_kp=matrix_s)
       nspin = SIZE(ks_matrix, 1)
       ndip = MERGE(dip_n, 0, ASSOCIATED(tb%dipbra))
       nquad = MERGE(quad_n, 0, ASSOCIATED(tb%quadbra))
@@ -12305,6 +12343,7 @@ CONTAINS
       MARK_USED(qs_env)
       MARK_USED(tb)
       MARK_USED(dft_control)
+      MARK_USED(ks_matrix)
       CPABORT("Built without TBLITE")
 #endif
 

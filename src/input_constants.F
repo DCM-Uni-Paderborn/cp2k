@@ -501,8 +501,7 @@ MODULE input_constants
                                                do_loc_direct = 3, &
                                                do_loc_l1_norm_sd = 4, &
                                                do_loc_scdm = 5, &
-                                               do_loc_gapo = 6, &
-                                               do_loc_cs = 7
+                                               do_loc_gapo = 6
 
    INTEGER, PARAMETER, PUBLIC               :: do_loc_cpo_atomic = 0, &
                                                do_loc_cpo_restart = 1, &
@@ -675,7 +674,8 @@ MODULE input_constants
    ! Input constants for relativistic calculations
    INTEGER, PARAMETER, PUBLIC               :: rel_none = 0, &
                                                rel_dkh = 1, &
-                                               rel_zora = 2
+                                               rel_zora = 2, &
+                                               rel_x2c = 3
    INTEGER, PARAMETER, PUBLIC               :: rel_zora_mp = 101, &
                                                rel_sczora_mp = 102
 
@@ -1205,8 +1205,6 @@ MODULE input_constants
                                                kp_weights_W_auto = 11, &
                                                kp_weights_W_uniform = 12, &
                                                kp_weights_W_tailored = 13, &
-                                               gw_gf_mic = 14, &
-                                               gw_gf_gamma = 15, &
                                                soc_none = 16, &
                                                soc_lda = 17, &
                                                soc_pbe = 18, &
@@ -1371,7 +1369,9 @@ MODULE input_constants
    INTEGER, PARAMETER, PUBLIC               :: casci_canonical = 100, &
                                                wannier_projection = 101, &
                                                mao_projection = 102, &
-                                               manual_selection = 103
+                                               manual_selection = 103, &
+                                               avas_selection = 104, &
+                                               iao_projection = 105
    INTEGER, PARAMETER, PUBLIC               :: eri_method_full_gpw = 1, &
                                                eri_method_gpw_ht = 2
    INTEGER, PARAMETER, PUBLIC               :: eri_operator_coulomb = 1, &
@@ -1572,9 +1572,9 @@ MODULE input_constants
    INTEGER, PARAMETER, PUBLIC               :: smeagol_runtype_bulktransport = 0, &
                                                smeagol_runtype_emtransport = 1
 
-   ! DFT%SOC%METHOD: spin-orbit coupling once after the SCF or in every SCF step
+   ! DFT%SOC%METHOD: source of the spin-orbit matrices
    INTEGER, PARAMETER, PUBLIC               :: soc_method_none = 0, &
-                                               soc_method_perturbative = 1, &
-                                               soc_method_self_consistent = 2
+                                               soc_method_gth = 1, &
+                                               soc_method_x2c = 2
 
 END MODULE input_constants

@@ -29,6 +29,7 @@ MODULE kpoint_restart_transfer
    USE cp_dbcsr_contrib,                ONLY: dbcsr_dot
    USE cp_fm_basic_linalg,              ONLY: cp_fm_scale
    USE cp_fm_struct,                    ONLY: cp_fm_struct_type
+   USE cp_cfm_types, ONLY: cp_fm_to_cfm
    USE cp_fm_types,                     ONLY: cp_fm_create,&
                                               cp_fm_get_info,&
                                               cp_fm_get_submatrix,&
@@ -2385,19 +2386,27 @@ CONTAINS
 
       kplocal = SIZE(kpoints%kp_env)
       kp => kpoints%kp_env(1)
-      CPASSERT(ASSOCIATED(kp%pmat))
-      nc = SIZE(kp%pmat, 1)
-      IF (nc < 1 .OR. nc > 2 .OR. SIZE(kp%pmat, 2) /= nspin) THEN
+      nc = MERGE(1, 2, kpoints%use_real_wfn)
+      DO ikp = 1, kplocal
+         kp => kpoints%kp_env(ikp)
          reason = "target P(k) storage is incompatible with the restart"
-         GOTO 800
-      END IF
+         IF (.NOT. ASSOCIATED(kp%density_struct)) GOTO 800
+         IF (nc == 1) THEN
+            IF (.NOT. ASSOCIATED(kp%pmat)) GOTO 800
+            IF (SIZE(kp%pmat) /= nspin) GOTO 800
+         ELSE
+            IF (.NOT. ASSOCIATED(kp%cpmat)) GOTO 800
+            IF (SIZE(kp%cpmat) /= nspin) GOTO 800
+         END IF
+      END DO
+      reason = ""
 
       ALLOCATE (pmat_tmp(kplocal, nc, nspin))
       DO ikp = 1, kplocal
          kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
             DO ic = 1, nc
-               CALL cp_fm_get_info(kp%pmat(ic, ispin), matrix_struct=matrix_struct)
+               matrix_struct => kp%density_struct
                CALL cp_fm_create(pmat_tmp(ikp, ic, ispin), matrix_struct, set_zero=.TRUE.)
             END DO
          END DO
@@ -2583,9 +2592,11 @@ CONTAINS
       DO ikp = 1, kplocal
          kp => kpoints%kp_env(ikp)
          DO ispin = 1, nspin
-            DO ic = 1, nc
-               CALL cp_fm_to_fm(pmat_tmp(ikp, ic, ispin), kp%pmat(ic, ispin))
-            END DO
+            IF (nc == 1) THEN
+               CALL cp_fm_to_fm(pmat_tmp(ikp, 1, ispin), kp%pmat(ispin))
+            ELSE
+               CALL cp_fm_to_cfm(pmat_tmp(ikp, 1, ispin), pmat_tmp(ikp, 2, ispin), kp%cpmat(ispin))
+            END IF
          END DO
       END DO
       DO ispin = 1, nspin

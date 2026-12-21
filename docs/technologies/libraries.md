@@ -28,7 +28,7 @@ type of BLAS and SCALAPACK and then use the right configuration to ensure the co
 however, if detection is ambiguous, `-DCP2K_BLAS_VENDOR=MKL` and `-DCP2K_SCALAPACK_VENDOR=MKL` can
 be used for a oneMKL installation.
 
-On the Mac, BLAS and LAPACK can be provided by either OpenBLAS or Apple's Accelerate framework.
+On the Mac, BLAS and LAPACK are provided by OpenBLAS. Apple's Accelerate framework is not supported.
 
 ## FFTW (required, FFT implementation)
 
@@ -408,8 +408,6 @@ Green Functions (NEGF) method. The library can be downloaded from
 <https://github.com/StefanoSanvitoGroup/libsmeagol>.
 
 - libsmeagol depends on an MPI library and can only be linked with MPI parallel CP2K binaries.
-- During the installation, the directories `$(LIBSMEAGOL_DIR)/lib` and `$(LIBGRPP_DIR)/obj` are
-  created.
 - See also [&FORCE_EVAL/&DFT/&SMEAGOL](#CP2K_INPUT.FORCE_EVAL.DFT.SMEAGOL) input section.
 - Pass `-DCP2K_USE_LIBSMEAGOL=ON` to CMake.
 
