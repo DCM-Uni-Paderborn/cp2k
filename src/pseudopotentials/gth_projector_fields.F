@@ -34,7 +34,7 @@ MODULE gth_projector_fields
       REAL(dp), ALLOCATABLE :: coupling(:, :)
       INTEGER, PRIVATE :: nset = 0
       INTEGER, ALLOCATABLE, PRIVATE :: lmax(:), npgf(:), nshell(:), l(:, :), first(:, :), last(:, :)
-      REAL(dp), ALLOCATABLE, PRIVATE :: zet(:, :), sphi(:, :)
+      REAL(dp), ALLOCATABLE, PRIVATE :: zet(:, :), sphi(:, :), set_radius(:)
    END TYPE gth_projector_fields_type
 CONTAINS
 ! **************************************************************************************************
@@ -81,8 +81,8 @@ CONTAINS
       n = MAXVAL(potential%nprj_ppnl)
       ALLOCATE (fields%lmax(fields%nset), fields%npgf(fields%nset), fields%nshell(fields%nset), &
                 fields%zet(1, fields%nset), fields%sphi(ncoset(maximum), fields%nfunction), &
-                fields%coupling(fields%nfunction, fields%nfunction), &
                 fields%l(n, fields%nset), fields%first(n, fields%nset), fields%last(n, fields%nset))
+      ALLOCATE (fields%set_radius(fields%nset), SOURCE=fields%radius)
       fields%coupling(:, :) = potential%vprj_ppnl
       fields%sphi(:, :) = potential%cprj(:ncoset(maximum), :)
       fields%npgf = 1
@@ -121,6 +121,7 @@ CONTAINS
       basis%nset = fields%nset
       basis%nsgf = fields%nfunction
       basis%kind_radius = fields%radius
+      basis%set_radius => fields%set_radius
       basis%lmax => fields%lmax
       basis%npgf => fields%npgf
       basis%nshell => fields%nshell

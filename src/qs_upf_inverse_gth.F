@@ -17,7 +17,6 @@ MODULE qs_upf_inverse_gth
                                               gth_projector_fields_type,&
                                               gth_projector_overlap
    USE kinds,                           ONLY: dp
-   USE libgrpp,                         ONLY: libgrpp_init
    USE particle_types,                  ONLY: particle_type
    USE paw_core_kinetic,                ONLY: paw_core_kinetic_build_ae
    USE paw_types,                       ONLY: qs_upf_inverse_gth_core_type => paw_core_projector_type
@@ -262,7 +261,6 @@ CONTAINS
          angular(j) = pot%paw%gipaw_core_orbitals%angular_momenta(i)
       END DO
       CALL upf_projector_angular_init(angular, degree, core%orbitals)
-      CALL libgrpp_init()
       ALLOCATE (core%orbitals%r, SOURCE=pot%r)
       core%orbitals%radius = MAXVAL(pot%r)
       ALLOCATE (core%orbitals%weighted_beta(nr, nshell), core%occupations(core%orbitals%nproj))
