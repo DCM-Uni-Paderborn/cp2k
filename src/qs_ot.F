@@ -924,7 +924,8 @@ CONTAINS
                           qs_ot_env%matrix_p)
 
       ! A guaranteed spectral bound is required by the Taylor remainder estimate.
-      qs_ot_env%largest_eval_upper_bound = dbcsr_gershgorin_norm(qs_ot_env%matrix_p)
+      qs_ot_env%largest_eval_upper_bound = MIN(dbcsr_frobenius_norm(qs_ot_env%matrix_p), &
+                                               dbcsr_gershgorin_norm(qs_ot_env%matrix_p))
       CALL decide_strategy(qs_ot_env)
       IF (qs_ot_env%do_taylor) THEN
          CALL qs_ot_p2m_taylor(qs_ot_env)
