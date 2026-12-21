@@ -31,7 +31,7 @@ if [[ -n "${GROMACS_VERSION}" ]]; then
     exit 1
   fi
   cd "${GROMACS_ROOT}" || exit 1
-  GROMACS_REVISION="$(git rev-parse --short HEAD)"
+  echo "GROMACS commit $(git rev-parse --short HEAD)"
 
   # Retrieve the GROMACS major version from the source tree, since GROMACS_VERSION
   # is a branch or tag name (e.g. v2026.3, release-2026, main)
@@ -58,6 +58,17 @@ if [[ -n "${GROMACS_VERSION}" ]]; then
   mkdir -p "${GROMACS_BUILD_PATH}"
   echo -e "\n*** Performing CMake configuration for GROMACS ${GROMACS_VERSION} ***\n"
   set_cmake_werror_flags
+  # On macOS, CMake would select Apple Clang instead of the GNU compilers used for CP2K.
+  # The neural network potentials are disabled, because GROMACS would pick up PyTorch from
+  # Homebrew, which is not built with the GNU compilers and adds the include folder of Homebrew
+  # (e.g. with the mpi.h file of another MPI implementation)
+  CMAKE_PLATFORM_ARGS=()
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    CMAKE_PLATFORM_ARGS=(-DCMAKE_C_COMPILER="$(command -v gcc)"
+    -DCMAKE_CXX_COMPILER="$(command -v g++)"
+    -DCMAKE_Fortran_COMPILER="$(command -v gfortran)"
+    -DGMX_NNPOT="OFF")
+  fi
   cmake -S "${GROMACS_ROOT}" -B "${GROMACS_BUILD_PATH}" \
     -DBUILD_SHARED_LIBS="OFF" \
     -DCMAKE_BUILD_TYPE="${CP2K_BUILD_TYPE}" \
@@ -71,6 +82,7 @@ if [[ -n "${GROMACS_VERSION}" ]]; then
     -DGMX_INSTALL_NBLIB_API="OFF" \
     -DGMX_MPI="${USE_MPI}" \
     -DGMXAPI="OFF" \
+    "${CMAKE_PLATFORM_ARGS[@]}" \
     "${CMAKE_WERROR_FLAGS[@]}" \
     &> "${GROMACS_BUILD_PATH}/cmake.log"
   EXIT_CODE=$?
@@ -105,38 +117,19 @@ if [[ -n "${GROMACS_VERSION}" ]]; then
     exit "${EXIT_CODE}"
   fi
 
-  # Suppress GROMACS quote and reminder messages
-  export GMX_NO_QUOTES=1
-
   # Print instructions for testing GROMACS/CP2K
   echo ""
   echo "*** The GROMACS/CP2K installation can be tested with"
   if [[ "${IN_CONTAINER}" == "yes" ]]; then
-    echo "    podman run -it --rm ${IMAGE_TAG} ${LAUNCH_SCRIPT} qmmm_applied_forces-test"
+    echo "    podman run -it --rm ${IMAGE_TAG} qmmm_applied_forces-test"
   else
-    echo "    ${LAUNCH_SCRIPT} qmmm_applied_forces-test"
+    echo "    ${CP2K_ROOT}/tools/make_cp2k/test_gromacs.sh ${LAUNCH_SCRIPT}"
   fi
   echo ""
 
   # Test GROMACS/CP2K installation
-  GROMACS_BINARY="gmx"
-  [[ ${USE_MPI} == "ON" ]] && GROMACS_BINARY+="_mpi"
   if [[ "${TEST_GROMACS}" == "yes" ]]; then
-    if ${LAUNCH_SCRIPT} ${GROMACS_BINARY} --version; then
-      echo -e "\n*** Running GROMACS/CP2K QM/MM unit test ***\n"
-      if ${LAUNCH_SCRIPT} qmmm_applied_forces-test; then
-        echo -e "\nSummary: GROMACS commit ${GROMACS_REVISION} works fine"
-        echo -e "Status: OK\n"
-      else
-        echo -e "\nSummary: Something is wrong with GROMACS commit ${GROMACS_REVISION}"
-        echo -e "Status: FAILED\n"
-        exit 0
-      fi
-    else
-      echo -e "\nSummary: Something is wrong with GROMACS commit ${GROMACS_REVISION}"
-      echo -e "Status: FAILED\n"
-      exit 0
-    fi
+    "$(dirname "$(realpath "${BASH_SOURCE[0]}")")"/test_gromacs.sh "${LAUNCH_SCRIPT}" || exit $?
   fi
 
   # Print usage hint
