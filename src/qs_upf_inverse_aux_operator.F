@@ -57,12 +57,10 @@ MODULE qs_upf_inverse_aux_operator
                                               invmat
    USE message_passing,                 ONLY: mp_para_env_type
    USE particle_types,                  ONLY: particle_type
-   USE paw_types,                       ONLY: paw_potential_type
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r3d_rs_type
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
-   USE qs_kind_types,                   ONLY: qs_kind_type
    USE qs_ks_types,                     ONLY: get_ks_env,&
                                               qs_ks_env_type
    USE qs_mo_types,                     ONLY: mo_set_type
@@ -80,9 +78,6 @@ MODULE qs_upf_inverse_aux_operator
                                               qs_upf_inverse_matrix_scatter
    USE qs_upf_inverse_kpoints,          ONLY: qs_upf_inverse_kpoints_density,&
                                               qs_upf_inverse_kpoints_original_operator
-   USE qs_upf_inverse_paw,              ONLY: qs_upf_inverse_paw_core_prepare,&
-                                              qs_upf_inverse_paw_evaluate,&
-                                              qs_upf_inverse_paw_response
    USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_grid_type,&
                                               qs_upf_inverse_scf_type
 #include "./base/base_uses.f90"
@@ -92,7 +87,7 @@ MODULE qs_upf_inverse_aux_operator
    PUBLIC :: qs_upf_inverse_aux_projection, qs_upf_inverse_aux_operator_evaluate
    PUBLIC :: qs_upf_inverse_aux_metric_response
    PUBLIC :: qs_upf_inverse_ri_response, qs_upf_inverse_aux_electronic_response
-   PUBLIC :: qs_upf_inverse_aux_core_exchange, qs_upf_inverse_aux_response
+   PUBLIC :: qs_upf_inverse_aux_response
    PUBLIC :: qs_upf_inverse_aux_evaluate
    PUBLIC :: qs_upf_inverse_aux_ace_build, qs_upf_inverse_aux_ace_evaluate
    PUBLIC :: qs_upf_inverse_aux_ace_search_begin, qs_upf_inverse_aux_ace_search_end
@@ -502,12 +497,12 @@ CONTAINS
 !> \brief Evaluate the complete auxiliary exchange correction using the actual native RI owners.
 !>        Each HF repetition contributes once, irrespective of its thread replicas. RI uses
 !>        independent temporary output matrices and retains its normal density/integral history.
-!>        Core HF, selected XC, projection and physical charge normalization use that same density.
+!>        Frozen-core exchange uses the primary PAW occupations and is evaluated with the other one-center terms.
 !> \param qs_env Prepared native projection, auxiliary occupations and RI basis owners.
 !> \param xc_section Selected signed auxiliary XC correction.
 !> \param exchange Actual native HF repetitions and their initialized AUX_FIT RI containers.
 !> \param geometry_changed Rebuild each RI geometry when required by the caller.
-!> \param components RI valence HF, PAW core HF, grid XC and atomic XC energies, in that order.
+!> \param components RI valence HF, grid XC and atomic XC energies, in that order.
 !> \param operators Complete primary AO derivative in original physical k/spin order, without weights.
 !> \param atom_response Optional total atomic displacement, including affine cell motion.
 !> \param cell_response Optional lattice derivative at fixed reduced k.
@@ -522,7 +517,7 @@ CONTAINS
       TYPE(section_vals_type), POINTER                   :: xc_section
       TYPE(hfx_type), INTENT(INOUT)                      :: exchange(:, :)
       LOGICAL, INTENT(IN)                                :: geometry_changed
-      REAL(dp), INTENT(OUT)                              :: components(4)
+      REAL(dp), INTENT(OUT)                              :: components(3)
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operators(:, :, :, :)
       REAL(dp), INTENT(IN), OPTIONAL                     :: atom_response(:, :), cell_response(3, 3)
       REAL(dp), INTENT(OUT), OPTIONAL                    :: response, atom_gradient(:, :), &
@@ -608,17 +603,16 @@ CONTAINS
          END IF
       END IF
       IF (PRESENT(response)) THEN
-         CALL qs_upf_inverse_aux_response(qs_env, xc_section, exchange, ri_energy, ri_operator, &
+         CALL qs_upf_inverse_aux_response(qs_env, xc_section, ri_energy, ri_operator, &
                                           ri_gradient, ri_strain, atom_response, cell_response, &
                                           energy, operators, response, components, valence_spin_energy=ri_spin_energy)
       ELSE
          components(1) = ri_energy
          CALL qs_upf_inverse_aux_operator_evaluate(qs_env, xc_section, ri_operator, &
-                                                   components(3), components(4), operators, &
-                                                   exchange=exchange, core_energy=components(2), &
+                                                   components(2), components(3), operators, &
                                                    valence_spin_energy=ri_spin_energy)
          IF (geometry) THEN
-            CALL auxiliary_gradients(qs_env, xc_section, exchange, ri_energy, ri_operator, ri_gradient, ri_strain, &
+            CALL auxiliary_gradients(qs_env, xc_section, ri_energy, ri_operator, ri_gradient, ri_strain, &
                                      atom_gradient, strain_gradient, ri_spin_energy)
          END IF
       END IF
@@ -637,7 +631,6 @@ CONTAINS
 !>        Cartesian variations keep the cell fixed. Affine strain moves atoms and cell together.
 !> \param qs_env ...
 !> \param xc_section ...
-!> \param exchange ...
 !> \param ri_energy ...
 !> \param ri_operator ...
 !> \param ri_gradient ...
@@ -646,11 +639,10 @@ CONTAINS
 !> \param strain_gradient ...
 !> \param ri_spin_energy Physical spin-resolved valence energies, including ADMMP eta**2 and k weights.
 ! **************************************************************************************************
-   SUBROUTINE auxiliary_gradients(qs_env, xc_section, exchange, ri_energy, ri_operator, ri_gradient, ri_strain, &
+   SUBROUTINE auxiliary_gradients(qs_env, xc_section, ri_energy, ri_operator, ri_gradient, ri_strain, &
                                   atom_gradient, strain_gradient, ri_spin_energy)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(section_vals_type), POINTER                   :: xc_section
-      TYPE(hfx_type), INTENT(IN)                         :: exchange(:, :)
       REAL(dp), INTENT(IN)                               :: ri_energy
       COMPLEX(dp), INTENT(IN)                            :: ri_operator(:, :, :, :)
       REAL(dp), INTENT(IN)                               :: ri_gradient(:, :), ri_strain(3, 3)
@@ -685,7 +677,7 @@ CONTAINS
             DO axis = 1, 3
                motion = 0.0_dp
                motion(axis, atom) = 1.0_dp
-               CALL compose_auxiliary_response(qs_env, exchange, ri_energy, ri_operator, ri_gradient, ri_strain, &
+               CALL compose_auxiliary_response(qs_env, ri_energy, ri_operator, ri_gradient, ri_strain, &
                                                motion, 0.0_dp*cell%hmat, grid_energy, atom_energy, xc_operator, &
                                                eta_derivative, xc_gradient(axis, atom), energy, operators, response, &
                                                valence_spin_energy=ri_spin_energy)
@@ -699,7 +691,7 @@ CONTAINS
                strain = 0.0_dp
                strain(axis, other) = 1.0_dp
                motion(:, :) = MATMUL(strain, positions)
-               CALL compose_auxiliary_response(qs_env, exchange, ri_energy, ri_operator, ri_gradient, ri_strain, &
+               CALL compose_auxiliary_response(qs_env, ri_energy, ri_operator, ri_gradient, ri_strain, &
                                                motion, MATMUL(strain, cell%hmat), grid_energy, atom_energy, xc_operator, &
                                                eta_derivative, xc_strain(axis, other), energy, operators, response, &
                                                valence_spin_energy=ri_spin_energy)
@@ -1303,14 +1295,11 @@ CONTAINS
 !> \param mixed_covector Optional original-coordinate covectors of G_AO, required with both below.
 !> \param auxiliary_covector Combined projection and normalization covectors of G_AA.
 !> \param primary_covector Normalization covectors of the actual primary solver metric G_OO.
-!> \param exchange Optional actual native HF interactions. The supplied Fock operator excludes PAW core exchange.
-!> \param core_energy Optional PAW core-core and core-valence HF energy, required with exchange.
-!>        These terms use the auxiliary density and contribute once to its transferred operator.
 !> \param valence_spin_energy Optional physical valence energies, including eta**2 and k weights.
 !>        The explicit ADMMP ratio derivative then retains constant affine energy terms.
 ! **************************************************************************************************
    SUBROUTINE qs_upf_inverse_aux_operator_evaluate(qs_env, xc_section, fock, grid_energy, atom_energy, operators, &
-                                                   mixed_covector, auxiliary_covector, primary_covector, exchange, core_energy, &
+                                                   mixed_covector, auxiliary_covector, primary_covector, &
                                                    valence_spin_energy)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(section_vals_type), POINTER                   :: xc_section
@@ -1320,25 +1309,16 @@ CONTAINS
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT), OPTIONAL    :: mixed_covector(:, :, :, :), &
                                                             auxiliary_covector(:, :, :, :), &
                                                             primary_covector(:, :, :, :)
-      TYPE(hfx_type), INTENT(IN), OPTIONAL               :: exchange(:, :)
-      REAL(dp), INTENT(OUT), OPTIONAL                    :: core_energy
       REAL(dp), INTENT(IN), OPTIONAL                     :: valence_spin_energy(:)
 
-      COMPLEX(dp), ALLOCATABLE                           :: auxiliary_operator(:, :, :, :), &
-                                                            core_operator(:, :, :, :)
+      COMPLEX(dp), ALLOCATABLE                           :: auxiliary_operator(:, :, :, :)
       LOGICAL                                            :: valid
-      REAL(dp), ALLOCATABLE                              :: core_derivative(:), eta_derivative(:)
+      REAL(dp), ALLOCATABLE                              :: eta_derivative(:)
 
-      CPASSERT(PRESENT(exchange) .EQV. PRESENT(core_energy))
-      ALLOCATE (eta_derivative(SIZE(fock, 4)), core_derivative(SIZE(fock, 4)))
+      ALLOCATE (eta_derivative(SIZE(fock, 4)))
       CALL qs_upf_inverse_aux_xc_rescale(qs_env, xc_section, grid_energy, atom_energy, auxiliary_operator, eta_derivative)
       valid = ALL(SHAPE(fock) == SHAPE(auxiliary_operator))
       CPASSERT(valid)
-      IF (PRESENT(exchange)) THEN
-         CALL qs_upf_inverse_aux_core_exchange(qs_env, exchange, core_energy, core_operator, eta_derivative=core_derivative)
-         eta_derivative(:) = eta_derivative + core_derivative
-         auxiliary_operator(:, :, :, :) = auxiliary_operator + core_operator
-      END IF
       auxiliary_operator(:, :, :, :) = auxiliary_operator + fock
       CALL hf_ratio_response(qs_env, fock, eta_derivative, valence_spin_energy)
       CALL transfer_operator(qs_env, auxiliary_operator, operators, mixed_covector, auxiliary_covector, primary_covector, &
@@ -1346,7 +1326,7 @@ CONTAINS
    END SUBROUTINE qs_upf_inverse_aux_operator_evaluate
 
 ! **************************************************************************************************
-!> \brief Add the explicit ADMMP valence-HF ratio derivative without differentiating core or XC twice.
+!> \brief Add the explicit ADMMP valence-HF ratio derivative separately from XC.
 !> \param qs_env Actual native auxiliary density and full physical-k weights.
 !> \param fock Valence RI operator, including eta**2 for ADMMP and no mesh weights.
 !> \param derivative Accumulated partial_eta F at fixed native auxiliary density.
@@ -1662,121 +1642,7 @@ CONTAINS
    END SUBROUTINE transfer_purified
 
 ! **************************************************************************************************
-!> \brief Original PAW closed-core HF energy and its auxiliary AO and geometry derivatives.
-!>        Core-core exchange is constant. Core-valence exchange is linear in the original
-!>        projector occupations, without a further factor one half. Sum native HF repetitions
-!>        once and ignore thread replicas. Valence-valence exchange remains in the RI producer.
-!>        No PAW Hartree, semilocal XC or fixed dataset reference energy is added here.
-!> \param qs_env Valid current auxiliary occupations and their independent original-UPF representation.
-!> \param exchange The same native HF interactions, fractions and physical range parameters as RI.
-!> \param energy Selected frozen-core HF energy, including each actual PAW atom once.
-!> \param operators Original physical-k/spin auxiliary AO derivative, without mesh weights.
-!> \param atom_response Optional total atomic motion, including affine cell motion.
-!> \param cell_response Optional physical lattice derivative at fixed reduced k coordinates.
-!> \param response Optional fixed-auxiliary-occupation directional derivative. Supply all three geometry arguments.
-!> \param eta_derivative Optional explicit ADMMP core-valence ratio derivative at fixed native density.
-!>        Core-core energy remains unscaled. Other variants return zero explicit ratio response.
-! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_aux_core_exchange(qs_env, exchange, energy, operators, &
-                                               atom_response, cell_response, response, eta_derivative)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(hfx_type), INTENT(IN)                         :: exchange(:, :)
-      REAL(dp), INTENT(OUT)                              :: energy
-      COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operators(:, :, :, :)
-      REAL(dp), INTENT(IN), OPTIONAL                     :: atom_response(:, :), cell_response(3, 3)
-      REAL(dp), INTENT(OUT), OPTIONAL                    :: response, eta_derivative(:)
-
-      COMPLEX(dp), ALLOCATABLE, TARGET                   :: scaled_matrices(:, :, :, :)
-      COMPLEX(dp), POINTER                               :: matrices(:, :, :, :)
-      INTEGER                                            :: ik, kind, nk, ns, spin
-      LOGICAL                                            :: geometry
-      REAL(dp)                                           :: energies(3)
-      REAL(dp), ALLOCATABLE                              :: core_energy(:), reduced_k_response(:, :)
-      TYPE(admm_type), POINTER                           :: admm
-      TYPE(mp_para_env_type), POINTER                    :: para_env
-      TYPE(paw_potential_type), ALLOCATABLE              :: core_potential(:), potential(:)
-      TYPE(qs_kind_type), POINTER                        :: kinds(:)
-      TYPE(qs_upf_inverse_scf_type), POINTER             :: state
-      TYPE(section_vals_type), POINTER                   :: no_functional
-
-      CALL get_qs_env(qs_env, admm_env=admm, qs_kind_set=kinds, para_env=para_env)
-      CPASSERT(ASSOCIATED(admm))
-      CPASSERT(admm%upf_density%valid)
-      state => admm%upf_inverse
-      CPASSERT(ASSOCIATED(state))
-      CPASSERT(state%basis_type == 'AUX_FIT')
-      CPASSERT(SIZE(exchange, 2) > 0)
-      geometry = PRESENT(response)
-      CPASSERT(geometry .EQV. PRESENT(atom_response))
-      CPASSERT(geometry .EQV. PRESENT(cell_response))
-      energy = 0.0_dp
-      ALLOCATE (operators, MOLD=admm%upf_density%matrices)
-      operators = CMPLX(0.0_dp, 0.0_dp, dp)
-      IF (geometry) response = 0.0_dp
-      ns = SIZE(admm%upf_density%matrices, 4)
-      IF (PRESENT(eta_derivative)) THEN
-         CPASSERT(SIZE(eta_derivative) == ns)
-         eta_derivative = 0.0_dp
-      END IF
-      IF (.NOT. ANY(state%paw%active)) RETURN
-      nk = SIZE(admm%upf_density%matrices, 3)
-      ALLOCATE (core_energy(SIZE(kinds)), SOURCE=0.0_dp)
-      ALLOCATE (core_potential(SIZE(kinds)))
-      DO kind = 1, SIZE(kinds)
-         IF (.NOT. state%paw(kind)%active) CYCLE
-         ASSOCIATE (source => kinds(kind)%sgp_potential)
-            ALLOCATE (core_potential(kind)%matrix(source%upf_projectors%nproj, source%upf_projectors%nproj, 1))
-            CALL qs_upf_inverse_paw_core_prepare(source, state%paw(kind), exchange, ns, &
-                                                 core_energy(kind), core_potential(kind)%matrix(:, :, 1), para_env, &
-                                                 ASSOCIATED(state%bloch%kpoints))
-         END ASSOCIATE
-      END DO
-      matrices => admm%upf_density%matrices
-      IF (admm%do_admmp) THEN
-         ALLOCATE (scaled_matrices, SOURCE=admm%upf_density%matrices)
-         matrices => scaled_matrices
-         DO spin = 1, ns
-            CPASSERT(admm%gsi(spin) > 0.0_dp)
-            matrices(:, :, :, spin) = admm%gsi(spin)*admm%upf_density%matrices(:, :, :, spin)
-         END DO
-      END IF
-      NULLIFY (no_functional)
-      IF (ASSOCIATED(state%bloch%kpoints)) THEN
-         CALL qs_upf_inverse_paw_evaluate(state%paw, state%bloch%frames, matrices, state%bloch%weights, &
-                                          no_functional, 0.0_dp, 0.0_dp, energies, operators, potential, &
-                                      semilocal_xc=.FALSE., core_energy=core_energy, core_potential=core_potential, hartree=.FALSE.)
-      ELSE
-         CPASSERT(nk == 1)
-         CALL qs_upf_inverse_paw_evaluate(state%paw, [state%frame], matrices, [1.0_dp], &
-                                          no_functional, 0.0_dp, 0.0_dp, energies, operators, potential, &
-                                      semilocal_xc=.FALSE., core_energy=core_energy, core_potential=core_potential, hartree=.FALSE.)
-      END IF
-      energy = energies(2)
-      IF (geometry) THEN
-         ALLOCATE (reduced_k_response(3, nk), SOURCE=0.0_dp)
-         IF (ASSOCIATED(state%bloch%kpoints)) THEN
-            CALL qs_upf_inverse_paw_response(state%bloch%frames, matrices, state%bloch%weights, potential, &
-                                             atom_response, cell_response, reduced_k_response, response)
-         ELSE
-            CALL qs_upf_inverse_paw_response([state%frame], matrices, [1.0_dp], potential, &
-                                             atom_response, cell_response, reduced_k_response, response)
-         END IF
-      END IF
-      IF (admm%do_admmp) THEN
-         DO spin = 1, ns
-            IF (PRESENT(eta_derivative)) THEN
-               DO ik = 1, nk
-                  eta_derivative(spin) = eta_derivative(spin) + admm%upf_aux_metric%weights(ik)* &
-                                         REAL(SUM(CONJG(operators(:, :, ik, spin))*admm%upf_density%matrices(:, :, ik, spin)), dp)
-               END DO
-            END IF
-            operators(:, :, :, spin) = admm%gsi(spin)*operators(:, :, :, spin)
-         END DO
-      END IF
-   END SUBROUTINE qs_upf_inverse_aux_core_exchange
-
-! **************************************************************************************************
-!> \brief Compose auxiliary RI, original PAW core, XC and projection/normalization geometry.
+!> \brief Compose auxiliary RI, XC and projection/normalization geometry.
 !>        Native RI supplies energy, its auxiliary AO derivative and globally reduced Cartesian
 !>        and affine-strain derivatives at the current fixed auxiliary occupation matrices.
 !>        All RI quantities include their HF fractions. Energy and geometry include physical
@@ -1786,25 +1652,23 @@ CONTAINS
 !>        This component does not activate the complete native ADMM SCF calculation.
 !> \param qs_env The actual native primary and auxiliary density/projection owners.
 !> \param xc_section The selected auxiliary XC correction with its actual exchange scaling.
-!> \param exchange The same native HF interactions as the supplied RI contribution.
 !> \param ri_energy Native valence-valence RI exchange energy at the current auxiliary density.
 !> \param ri_operator Its unweighted original-coordinate auxiliary AO derivative (AO,AO,k,spin).
 !> \param ri_atom_gradient Globally reduced positive Cartesian RI energy gradients (3,atom).
 !> \param ri_strain_gradient Globally reduced positive dE_RI/dstrain, including affine atomic motion.
 !> \param atom_response Total physical atomic motion, including affine cell motion.
 !> \param cell_response Physical lattice derivative, keeping reduced k coordinates fixed.
-!> \param energy Complete auxiliary RI plus core-HF and XC correction energy.
+!> \param energy Auxiliary valence RI and XC correction energy.
 !> \param operators Complete primary AO derivative through the actual projection and charge constraint.
 !> \param response Complete directional derivative at fixed original-coordinate primary occupations.
-!> \param components Optional RI valence HF, PAW core HF, grid XC and atomic XC energies.
+!> \param components Optional RI valence HF, grid XC and atomic XC energies.
 !> \param valence_spin_energy Optional physical valence energies with eta**2 and k weights, as supplied by RI.
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_aux_response(qs_env, xc_section, exchange, ri_energy, ri_operator, &
+   SUBROUTINE qs_upf_inverse_aux_response(qs_env, xc_section, ri_energy, ri_operator, &
                                           ri_atom_gradient, ri_strain_gradient, atom_response, cell_response, &
                                           energy, operators, response, components, valence_spin_energy)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(section_vals_type), POINTER                   :: xc_section
-      TYPE(hfx_type), INTENT(IN)                         :: exchange(:, :)
       REAL(dp), INTENT(IN)                               :: ri_energy
       COMPLEX(dp), INTENT(IN)                            :: ri_operator(:, :, :, :)
       REAL(dp), INTENT(IN)                               :: ri_atom_gradient(:, :), &
@@ -1814,7 +1678,7 @@ CONTAINS
       REAL(dp), INTENT(OUT)                              :: energy
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operators(:, :, :, :)
       REAL(dp), INTENT(OUT)                              :: response
-      REAL(dp), INTENT(OUT), OPTIONAL                    :: components(4)
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: components(3)
       REAL(dp), INTENT(IN), OPTIONAL                     :: valence_spin_energy(:)
 
       COMPLEX(dp), ALLOCATABLE                           :: xc_operator(:, :, :, :)
@@ -1824,7 +1688,7 @@ CONTAINS
       ALLOCATE (eta_derivative(SIZE(ri_operator, 4)))
       CALL qs_upf_inverse_aux_xc_rescale(qs_env, xc_section, grid_energy, atom_energy, xc_operator, eta_derivative, &
                                          atom_response=atom_response, cell_response=cell_response, response=xc_response)
-      CALL compose_auxiliary_response(qs_env, exchange, ri_energy, ri_operator, ri_atom_gradient, ri_strain_gradient, &
+      CALL compose_auxiliary_response(qs_env, ri_energy, ri_operator, ri_atom_gradient, ri_strain_gradient, &
                                       atom_response, cell_response, grid_energy, atom_energy, xc_operator, eta_derivative, &
                                       xc_response, energy, operators, response, components, valence_spin_energy)
    END SUBROUTINE qs_upf_inverse_aux_response
@@ -1832,9 +1696,8 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Compose one analytic geometry direction from already evaluated auxiliary XC quantities.
 !>        The XC energy, operator and ratio derivative are independent of this direction.
-!>        RI, original core, projection and normalization responses keep their original meanings.
+!>        RI, projection and normalization responses keep their original meanings.
 !> \param qs_env ...
-!> \param exchange ...
 !> \param ri_energy ...
 !> \param ri_operator ...
 !> \param ri_atom_gradient ...
@@ -1852,12 +1715,11 @@ CONTAINS
 !> \param components ...
 !> \param valence_spin_energy ...
 ! **************************************************************************************************
-   SUBROUTINE compose_auxiliary_response(qs_env, exchange, ri_energy, ri_operator, &
+   SUBROUTINE compose_auxiliary_response(qs_env, ri_energy, ri_operator, &
                                          ri_atom_gradient, ri_strain_gradient, atom_response, cell_response, &
                                          grid_energy, atom_energy, xc_operator, xc_eta, xc_response, &
                                          energy, operators, response, components, valence_spin_energy)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(hfx_type), INTENT(IN)                         :: exchange(:, :)
       REAL(dp), INTENT(IN)                               :: ri_energy
       COMPLEX(dp), INTENT(IN)                            :: ri_operator(:, :, :, :)
       REAL(dp), INTENT(IN) :: ri_atom_gradient(:, :), ri_strain_gradient(3, 3), &
@@ -1867,17 +1729,16 @@ CONTAINS
       REAL(dp), INTENT(OUT)                              :: energy
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operators(:, :, :, :)
       REAL(dp), INTENT(OUT)                              :: response
-      REAL(dp), INTENT(OUT), OPTIONAL                    :: components(4)
+      REAL(dp), INTENT(OUT), OPTIONAL                    :: components(3)
       REAL(dp), INTENT(IN), OPTIONAL                     :: valence_spin_energy(:)
 
       COMPLEX(dp), ALLOCATABLE :: auxiliary_covector(:, :, :, :), auxiliary_operator(:, :, :, :), &
-         core_operator(:, :, :, :), mixed_covector(:, :, :, :), primary_covector(:, :, :, :)
+         mixed_covector(:, :, :, :), primary_covector(:, :, :, :)
       INTEGER                                            :: atom
       LOGICAL                                            :: valid
-      REAL(dp)                                           :: core_energy, core_response, &
-                                                            projection_response, ri_response, &
+      REAL(dp)                                           :: projection_response, ri_response, &
                                                             strain(3, 3)
-      REAL(dp), ALLOCATABLE                              :: core_derivative(:), eta_derivative(:)
+      REAL(dp), ALLOCATABLE                              :: eta_derivative(:)
       TYPE(cell_type), POINTER                           :: cell
       TYPE(particle_type), POINTER                       :: atoms(:)
 
@@ -1888,16 +1749,12 @@ CONTAINS
       valid = ieee_is_finite(ri_energy) .AND. ALL(ieee_is_finite(ri_atom_gradient)) .AND. &
               ALL(ieee_is_finite(ri_strain_gradient))
       CPASSERT(valid)
-      ALLOCATE (eta_derivative(SIZE(ri_operator, 4)), core_derivative(SIZE(ri_operator, 4)))
+      ALLOCATE (eta_derivative(SIZE(ri_operator, 4)))
       valid = ALL(SHAPE(ri_operator) == SHAPE(xc_operator))
       CPASSERT(valid .AND. SIZE(xc_eta) == SIZE(eta_derivative))
       ALLOCATE (auxiliary_operator, SOURCE=xc_operator)
       eta_derivative(:) = xc_eta
-      CALL qs_upf_inverse_aux_core_exchange(qs_env, exchange, core_energy, core_operator, &
-                                            atom_response, cell_response, core_response, eta_derivative=core_derivative)
-      eta_derivative(:) = eta_derivative + core_derivative
       CALL hf_ratio_response(qs_env, ri_operator, eta_derivative, valence_spin_energy)
-      auxiliary_operator(:, :, :, :) = auxiliary_operator + core_operator
       auxiliary_operator(:, :, :, :) = auxiliary_operator + ri_operator
       CALL transfer_operator(qs_env, auxiliary_operator, operators, mixed_covector, auxiliary_covector, primary_covector, &
                              eta_derivative)
@@ -1909,9 +1766,9 @@ CONTAINS
          ri_response = ri_response + SUM(ri_atom_gradient(:, atom)* &
                                          (atom_response(:, atom) - MATMUL(strain, atoms(atom)%r)))
       END DO
-      energy = ri_energy + core_energy + grid_energy + atom_energy
-      IF (PRESENT(components)) components = [ri_energy, core_energy, grid_energy, atom_energy]
-      response = ri_response + core_response + xc_response + projection_response
+      energy = ri_energy + grid_energy + atom_energy
+      IF (PRESENT(components)) components = [ri_energy, grid_energy, atom_energy]
+      response = ri_response + xc_response + projection_response
    END SUBROUTINE compose_auxiliary_response
 
 ! **************************************************************************************************
@@ -2164,7 +2021,7 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Electronic ADMM response at fixed projection, metrics and geometry.
-!>        Combine auxiliary RI and XC kernels, original PAW core exchange, explicit
+!>        Combine auxiliary RI and XC kernels, explicit
 !>        charge-ratio powers and the complete normalization derivative. Unsupported
 !>        purification or exchange kernels retain the caller's numerical response.
 !> \param qs_env Accepted primary and auxiliary densities and projection.
@@ -2179,15 +2036,15 @@ CONTAINS
       LOGICAL, INTENT(OUT)                               :: available
 
       COMPLEX(dp), ALLOCATABLE :: auxiliary_direction(:, :, :, :), auxiliary_operator(:, :, :, :), &
-         auxiliary_response(:, :, :, :), core_operator(:, :, :, :), corrected(:, :, :), &
-         dense(:, :), fock(:, :, :, :), fock_direction(:, :, :, :), matrix(:, :, :), &
-         primary_density(:, :, :, :), primary_metric(:, :, :), projection(:, :, :)
+         auxiliary_response(:, :, :, :), corrected(:, :, :), dense(:, :), fock(:, :, :, :), &
+         fock_direction(:, :, :, :), matrix(:, :, :), primary_density(:, :, :, :), &
+         primary_metric(:, :, :), projection(:, :, :)
       INTEGER                                            :: ik, na, nk, no, ns, spin
       LOGICAL                                            :: normalized, ratio_dependent, valid
-      REAL(dp) :: auxiliary_charge, auxiliary_charge_direction, core_energy, eta, fock_pairing, &
+      REAL(dp) :: auxiliary_charge, auxiliary_charge_direction, eta, fock_pairing, &
          lambda_direction, primary_charge, primary_charge_direction, response_pairing, scale, &
          tolerance
-      REAL(dp), ALLOCATABLE                              :: core_derivative(:), eta_direction(:), &
+      REAL(dp), ALLOCATABLE                              :: eta_direction(:), &
                                                             explicit_derivative(:), &
                                                             explicit_direction(:)
       TYPE(admm_type), POINTER                           :: admm
@@ -2236,7 +2093,7 @@ CONTAINS
          END DO
       END IF
       ALLOCATE (auxiliary_direction, MOLD=admm%upf_density%matrices)
-      ALLOCATE (eta_direction(ns), explicit_derivative(ns), explicit_direction(ns), core_derivative(ns))
+      ALLOCATE (eta_direction(ns), explicit_derivative(ns), explicit_direction(ns))
       eta_direction = 0.0_dp
       DO spin = 1, ns
          DO ik = 1, nk
@@ -2302,20 +2159,6 @@ CONTAINS
             auxiliary_operator(:, :, :, spin) = auxiliary_operator(:, :, :, spin) + fock(:, :, :, spin)
          END IF
       END DO
-      CALL qs_upf_inverse_aux_core_exchange(qs_env, exchange, core_energy, core_operator, eta_derivative=core_derivative)
-      auxiliary_operator(:, :, :, :) = auxiliary_operator + core_operator
-      explicit_derivative(:) = explicit_derivative + core_derivative
-      IF (admm%do_admmp) THEN
-         DO spin = 1, ns
-            eta = admm%gsi(spin)
-            auxiliary_response(:, :, :, spin) = auxiliary_response(:, :, :, spin) + &
-                                                eta_direction(spin)/eta*core_operator(:, :, :, spin)
-            DO ik = 1, nk
-               explicit_direction(spin) = explicit_direction(spin) + admm%upf_aux_metric%weights(ik)* &
-                                         REAL(SUM(CONJG(core_operator(:, :, ik, spin))*auxiliary_direction(:, :, ik, spin)), dp)/eta
-            END DO
-         END DO
-      END IF
       ALLOCATE (operators, MOLD=direction)
       ALLOCATE (corrected(na, na, nk))
       DO spin = 1, ns

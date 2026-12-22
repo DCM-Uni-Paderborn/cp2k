@@ -238,17 +238,18 @@ CONTAINS
       INTEGER :: ace_rebuild_frequency, atom_a, gapw_representation, handle, iatom, ikind, img, &
          ispin, natom, nimages, nspins, output_unit
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of
-      LOGICAL :: ace_active, do_adiabatic_rescaling, do_ddapc, do_hfx, do_kpoints, do_ppl, &
-         gapw, gapw_all_all_electron, gapw_all_pseudopotentials, gapw_mixed_core_representations, &
+      LOGICAL :: ace_active, do_adiabatic_rescaling, do_ddapc, do_hfx, do_kpoints, do_ppl, gapw, &
+         gapw_all_all_electron, gapw_all_pseudopotentials, gapw_mixed_core_representations, &
          gapw_xc, gauxc_model_none, inverse_admm, inverse_coulomb, just_energy_xc, lrigpw, &
          my_print, native_direct_valence_atom_composite, native_gapw_all_electron_atom_composite, &
          native_gapw_atom_composite_reference, native_gapw_atom_composite_requested, &
          native_gapw_composite_direct_ao, native_gapw_composite_reference, &
-         native_gapw_periodic_atom_composite, native_grid_diagnostics, native_grid_use_cuda
-      LOGICAL :: native_skala_evaluator, native_skala_restore_exc, paw_composite_representation, &
-         rigpw, skala_fields_only, use_gauxc_matrix, use_virial
+         native_gapw_periodic_atom_composite, native_grid_diagnostics, native_grid_use_cuda, &
+         native_skala_evaluator
+      LOGICAL :: native_skala_restore_exc, paw_composite_representation, rigpw, skala_fields_only, &
+         use_gauxc_matrix, use_virial
       LOGICAL, SAVE :: native_grid_cpu_kpoints_warned = .FALSE.
-      REAL(dp)                                           :: auxiliary_energies(4), paw_energies(3)
+      REAL(dp)                                           :: auxiliary_energies(3), paw_energies(3)
       REAL(KIND=dp) :: ecore_ppl, edisp, ee_ener, ekin_mol, mulliken_order_p, &
          native_skala_composite_contraction, native_skala_composite_rho_contraction, &
          native_skala_composite_tau_contraction, native_skala_exc_scf, native_skala_total_scf, &
@@ -1087,7 +1088,8 @@ CONTAINS
          END IF
       END IF
 
-      IF (do_hfx .AND. .NOT. inverse_admm) THEN
+      ! Core-valence exchange is linear in the primary PAW occupations, also with ADMM.
+      IF (do_hfx) THEN
          CALL get_qs_env(qs_env, x_data=exchange)
          CPASSERT(ASSOCIATED(exchange))
          CALL qs_upf_inverse_scf_paw_evaluate(ks_env, xc_section, paw_energies, exchange=exchange)
@@ -1205,9 +1207,9 @@ CONTAINS
       IF (do_hfx .AND. .NOT. skala_fields_only) THEN
          IF (inverse_admm) THEN
             CALL upf_admm_exchange(qs_env, calculate_forces, use_virial, just_energy, auxiliary_energies, auxiliary_operator)
-            energy%ex = auxiliary_energies(1) + auxiliary_energies(2)
-            energy%exc_aux_fit = auxiliary_energies(3)
-            energy%exc1_aux_fit = auxiliary_energies(4)
+            energy%ex = auxiliary_energies(1)
+            energy%exc_aux_fit = auxiliary_energies(2)
+            energy%exc1_aux_fit = auxiliary_energies(3)
             ! A Bloch UPF state can use a single AO image and still require k-point exchange.
          ELSE IF (do_kpoints) THEN
             IF (ace_active) THEN
@@ -2093,7 +2095,7 @@ CONTAINS
    SUBROUTINE upf_admm_exchange(qs_env, calculate_forces, use_virial, just_energy, components, operators)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL, INTENT(IN)                                :: calculate_forces, use_virial, just_energy
-      REAL(dp), INTENT(OUT)                              :: components(4)
+      REAL(dp), INTENT(OUT)                              :: components(3)
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: operators(:, :, :, :)
 
       INTEGER                                            :: atom, contribution, natom
