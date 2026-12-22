@@ -783,10 +783,11 @@ CONTAINS
       DO contribution = 1, SIZE(exchange, 1)
          fraction = exchange(contribution, 1)%general_parameter%fraction
          CPASSERT(ieee_is_finite(fraction))
-         IF (fraction < 0.0_dp) THEN
-            CPABORT('Auxiliary RI needs nonnegative HF fractions')
+         IF (.NOT. bloch .AND. fraction < 0.0_dp) THEN
+            CPABORT('Gamma auxiliary RI needs nonnegative HF fractions')
          END IF
-         IF (.NOT. MERGE(0.5_dp*fraction, fraction, ns == 1) > EPSILON(0.0_dp)) CYCLE
+         IF (fraction == 0.0_dp) CYCLE
+         IF (.NOT. bloch .AND. MERGE(0.5_dp*fraction, fraction, ns == 1) <= EPSILON(0.0_dp)) CYCLE
          IF (.NOT. exchange(contribution, 1)%do_hfx_ri .OR. (exchange(contribution, 1)%use_ace .AND. .NOT. permitted)) THEN
             CPABORT('Original-UPF auxiliary exchange requires uncompressed RI')
          END IF
@@ -820,7 +821,8 @@ CONTAINS
       IF (bloch) CALL MOVE_ALLOC(state%exchange_k, saved_exchange)
       DO contribution = 1, SIZE(exchange, 1)
          fraction = exchange(contribution, 1)%general_parameter%fraction
-         IF (.NOT. MERGE(0.5_dp*fraction, fraction, ns == 1) > EPSILON(0.0_dp)) CYCLE
+         IF (fraction == 0.0_dp) CYCLE
+         IF (.NOT. bloch .AND. MERGE(0.5_dp*fraction, fraction, ns == 1) <= EPSILON(0.0_dp)) CYCLE
          term_spin_energy = 0.0_dp
          DO image = 1, SIZE(term_ks, 2)
             DO spin = 1, ns
@@ -1725,7 +1727,8 @@ CONTAINS
          ASSOCIATE (source => kinds(kind)%sgp_potential)
             ALLOCATE (core_potential(kind)%matrix(source%upf_projectors%nproj, source%upf_projectors%nproj, 1))
             CALL qs_upf_inverse_paw_core_prepare(source, state%paw(kind), exchange, ns, &
-                                                 core_energy(kind), core_potential(kind)%matrix(:, :, 1), para_env)
+                                                 core_energy(kind), core_potential(kind)%matrix(:, :, 1), para_env, &
+                                                 ASSOCIATED(state%bloch%kpoints))
          END ASSOCIATE
       END DO
       matrices => admm%upf_density%matrices

@@ -467,7 +467,8 @@ CONTAINS
             ASSOCIATE (source => kinds(ikind)%sgp_potential)
                ALLOCATE (core_potential(ikind)%matrix(source%upf_projectors%nproj, source%upf_projectors%nproj, 1))
                CALL qs_upf_inverse_paw_core_prepare(source, state%paw(ikind), exchange, ns, &
-                                                    core_energy(ikind), core_potential(ikind)%matrix(:, :, 1), para_env)
+                                                    core_energy(ikind), core_potential(ikind)%matrix(:, :, 1), para_env, &
+                                                    ASSOCIATED(state%bloch%kpoints))
             END ASSOCIATE
          END DO
       END IF

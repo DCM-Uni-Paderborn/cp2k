@@ -2539,8 +2539,8 @@ CONTAINS
          "The large-cell Gamma-point GW (periodic cell without k-points in the SCF; "// &
          "PERIODIC X, Y, Z, XY, XZ, YZ or XYZ, a wire with its cell vector along the Cartesian "// &
          "axis, a slab with its two periodic cell vectors perpendicular to the non-periodic "// &
-         "axis) computes W at the single point q = 0 plus the analytic Gamma-point "// &
-         "head-and-wing correction, with the erfc RI metric (RI_CUTOFF_ATTENUATION) and the "// &
+         "axis) computes W at the single point q = 0 plus an analytic Gamma-point "// &
+         "correction, with the erfc RI metric (RI_CUTOFF_ATTENUATION) and the "// &
          "smooth regularized inverse of the RI metric (REGULARIZATION_RI). It requires "// &
          "KPOINTS_W 1 1 1, which is its default; any other mesh is rejected. RI-RS GW with "// &
          "k-points in the SCF uses the SCF k-point mesh.", &
@@ -3279,7 +3279,9 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="INVARIANT", type_of_var=enum_t, &
-                          description="CHERN evaluates the 2D class A half-signature. Z2 evaluates the "// &
+                          description="CHERN evaluates the 2D class A half-signature with E*S-H in the upper "// &
+                          "diagonal block and X-iY for the ordered plane. This reverses the sign relative "// &
+                          "to the former H-E*S convention. Z2 evaluates the "// &
                           "class AII Pfaffian sign (2D) or chiral-block determinant sign (3D); "// &
                           "requires SOC and TIME_REVERSAL.", &
                           enum_c_vals=s2a("CHERN", "Z2"), enum_i_vals=[0, 1], default_i_val=0)
