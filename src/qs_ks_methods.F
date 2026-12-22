@@ -150,6 +150,7 @@ MODULE qs_ks_methods
                                               qs_upf_inverse_scf_add_paw,&
                                               qs_upf_inverse_scf_paw_evaluate,&
                                               qs_upf_inverse_scf_traces
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE qs_vxc,                          ONLY: qs_vxc_create
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom,&
                                               gapw_cdft_one_center
@@ -286,6 +287,7 @@ CONTAINS
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho, rho1, rho_struct, rho_xc
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: upf_state
       TYPE(section_vals_type), POINTER                   :: ace_section, &
                                                             adiabatic_rescaling_section, &
                                                             gauxc_section, hfx_sections, input, &
@@ -637,7 +639,8 @@ CONTAINS
                CALL rtp_admm_calc_rho_aux(qs_env)
             ELSE
                IF (do_kpoints) THEN
-                  CALL admm_mo_calc_rho_aux_kp(qs_env)
+                  ! The UPF exchange path projects the expanded Bloch density directly.
+                  IF (.NOT. qs_upf_inverse_scf_active(ks_env)) CALL admm_mo_calc_rho_aux_kp(qs_env)
                ELSE
                   CALL admm_mo_calc_rho_aux(qs_env)
                END IF
@@ -1100,14 +1103,19 @@ CONTAINS
       hfx_sections => section_vals_get_subs_vals(xc_section, "HF")
       CALL section_vals_get(hfx_sections, explicit=do_hfx)
       IF (do_hfx .AND. qs_upf_inverse_scf_active(ks_env)) THEN
-         IF (do_kpoints) CPABORT("USPP and PAW exchange with k-points is not implemented yet")
+         IF (do_kpoints) THEN
+            ! All HF contributions accumulate in the same Bloch operator for this SCF step.
+            CALL get_ks_env(ks_env, upf_inverse=upf_state)
+            IF (ALLOCATED(upf_state%exchange_k)) upf_state%exchange_k = CMPLX(0.0_dp, 0.0_dp, dp)
+         END IF
          CALL get_qs_env(qs_env, x_data=exchange)
          CPASSERT(ASSOCIATED(exchange))
          DO contribution = 1, SIZE(exchange, 1)
             IF (.NOT. exchange(contribution, 1)%do_hfx_ri) CPABORT("USPP and PAW exchange requires RI")
             ASSOCIATE (ri => exchange(contribution, 1)%ri_data)
-               IF (ri%input_flavor /= ri_pmat .OR. ri%orb_basis_type /= 'ORB') THEN
-                  CPABORT("USPP and PAW exchange requires RI-RHO in the orbital basis")
+               IF (ri%input_flavor /= ri_pmat .OR. &
+                   ri%orb_basis_type /= MERGE('AUX_FIT', 'ORB    ', dft_control%do_admm)) THEN
+                  CPABORT("USPP and PAW exchange requires RI-RHO with the selected exchange basis")
                END IF
                IF (ri%ri_metric%potential_type /= do_potential_id) THEN
                   CPABORT("USPP and PAW exchange requires RI_METRIC IDENTITY")
@@ -1476,7 +1484,7 @@ CONTAINS
          IF (qs_env%run_rtp) THEN
             CALL rtp_admm_merge_ks_matrix(qs_env)
          ELSE
-            CALL admm_mo_merge_ks_matrix(qs_env)
+            IF (.NOT. (do_kpoints .AND. qs_upf_inverse_scf_active(ks_env))) CALL admm_mo_merge_ks_matrix(qs_env)
          END IF
       ELSE IF (dft_control%do_admm_dm) THEN
          CALL admm_dm_merge_ks_matrix(qs_env)
