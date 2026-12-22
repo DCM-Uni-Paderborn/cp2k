@@ -6,6 +6,9 @@
     @ENDIF
     BASIS_SET_FILE_NAME BASIS_ccGRB_UZH
     BASIS_SET_FILE_NAME BASIS_ADMM_UZH
+    @IF ( ${RI} == T )
+    BASIS_SET_FILE_NAME BASIS_O_RI
+    @ENDIF
     @IF ( ${SYSTEM} == O2 )
     LSD
     MULTIPLICITY 3
@@ -38,7 +41,7 @@
         &END INTERACTION_POTENTIAL
         @IF ( ${RI} == T )
         &RI
-          CUTOFF_RADIUS 1.5
+          CUTOFF_RADIUS ${RI_RADIUS}
         &END RI
         @ENDIF
         &SCREENING
@@ -82,7 +85,12 @@
     &END KIND
     &KIND O
       BASIS_SET ccGRB-D-q6
+      @IF ( ${RI} == T )
+      BASIS_SET AUX_FIT ${O_AUX}
+      @ENDIF
+      @IF ( ${RI} == F )
       BASIS_SET AUX_FIT admm-dz-q6
+      @ENDIF
       POTENTIAL ${O_POTENTIAL}
     &END KIND
     &TOPOLOGY
