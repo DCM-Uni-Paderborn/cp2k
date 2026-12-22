@@ -59,13 +59,9 @@ MODULE admm_methods
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
-   USE cp_fm_types,                     ONLY: cp_fm_create,&
-                                              cp_fm_get_info,&
-                                              cp_fm_release,&
-                                              cp_fm_set_all,&
-                                              cp_fm_set_element,&
-                                              cp_fm_to_fm,&
-                                              cp_fm_type
+   USE cp_fm_types,                     ONLY: &
+        cp_fm_create, cp_fm_get_info, cp_fm_get_submatrix, cp_fm_release, cp_fm_set_all, &
+        cp_fm_set_element, cp_fm_set_submatrix, cp_fm_to_fm, cp_fm_type
    USE cp_log_handling,                 ONLY: cp_get_default_logger,&
                                               cp_logger_type
    USE cp_output_handling,              ONLY: cp_p_file,&
@@ -92,6 +88,7 @@ MODULE admm_methods
                                               get_kpoint_info,&
                                               kpoint_env_type,&
                                               kpoint_type
+   USE local_gemm_api,                  ONLY: local_gemm_pool_type
    USE mathconstants,                   ONLY: z_one,&
                                               z_zero
    USE message_passing,                 ONLY: mp_para_env_type
@@ -105,8 +102,17 @@ MODULE admm_methods
    USE qs_force_types,                  ONLY: add_qs_force,&
                                               qs_force_type
    USE qs_gapw_densities,               ONLY: prepare_gapw_den
+   USE qs_kpoint_operators,             ONLY: kpoint_operator_batch_size,&
+                                              kpoint_operator_context_create,&
+                                              kpoint_operator_context_release,&
+                                              kpoint_operator_context_type,&
+                                              kpoint_operator_evaluate,&
+                                              kpoint_operator_evaluate_batch,&
+                                              kpoint_operator_prepare,&
+                                              kpoint_slot_ks
    USE qs_ks_atom,                      ONLY: update_ks_atom
-   USE qs_ks_types,                     ONLY: qs_ks_env_type
+   USE qs_ks_types,                     ONLY: get_ks_env,&
+                                              qs_ks_env_type
    USE qs_local_rho_types,              ONLY: local_rho_set_create,&
                                               local_rho_set_release,&
                                               local_rho_type
@@ -125,10 +131,16 @@ MODULE admm_methods
                                               qs_rho_set,&
                                               qs_rho_type
    USE qs_scf_types,                    ONLY: qs_scf_env_type
+   USE qs_upf_inverse_admm,             ONLY: qs_upf_admm_force,&
+                                              qs_upf_admm_force_kp
+   USE qs_upf_inverse_grid,             ONLY: qs_upf_inverse_grid_metric_dense
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE qs_vxc,                          ONLY: qs_vxc_create
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom
    USE task_list_types,                 ONLY: task_list_type
    USE util,                            ONLY: sort
+
+!$ USE omp_lib, ONLY: omp_get_max_threads, omp_get_thread_num
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -178,6 +190,7 @@ CONTAINS
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r_aux
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho, rho_aux_fit
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: upf
       TYPE(task_list_type), POINTER                      :: task_list
 
       CALL timeset(routineN, handle)
@@ -195,6 +208,7 @@ CONTAINS
                       para_env=para_env, &
                       s_mstruct_changed=s_mstruct_changed, &
                       rho=rho)
+      CALL get_ks_env(ks_env, upf_inverse=upf)
       CALL get_admm_env(admm_env, mos_aux_fit=mos_aux_fit, matrix_s_aux_fit=matrix_s_aux_fit, &
                         matrix_s_aux_fit_vs_orb=matrix_s_aux_fit_vs_orb, rho_aux_fit=rho_aux_fit)
 
@@ -216,7 +230,7 @@ CONTAINS
 
       ! fit mo coeffcients
       CALL admm_fit_mo_coeffs(admm_env, matrix_s_aux_fit, matrix_s_aux_fit_vs_orb, &
-                              mos, mos_aux_fit, s_mstruct_changed)
+                              mos, mos_aux_fit, s_mstruct_changed, upf)
 
       DO ispin = 1, dft_control%nspins
          IF (admm_env%block_dm) THEN
@@ -870,14 +884,17 @@ CONTAINS
 !> \param mos ...
 !> \param mos_aux_fit ...
 !> \param geometry_did_change ...
+!> \param upf Optional USPP or PAW state for the charge metric.
 ! **************************************************************************************************
    SUBROUTINE admm_fit_mo_coeffs(admm_env, matrix_s_aux_fit, matrix_s_mixed, &
-                                 mos, mos_aux_fit, geometry_did_change)
+                                 mos, mos_aux_fit, geometry_did_change, upf)
 
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_s_aux_fit, matrix_s_mixed
       TYPE(mo_set_type), DIMENSION(:), INTENT(IN)        :: mos, mos_aux_fit
       LOGICAL, INTENT(IN)                                :: geometry_did_change
+      TYPE(qs_upf_inverse_scf_type), INTENT(IN), &
+         OPTIONAL                                        :: upf
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'admm_fit_mo_coeffs'
 
@@ -886,7 +903,7 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       IF (geometry_did_change) THEN
-         CALL fit_mo_coeffs(admm_env, matrix_s_aux_fit, matrix_s_mixed)
+         CALL fit_mo_coeffs(admm_env, matrix_s_aux_fit, matrix_s_mixed, upf)
       END IF
 
       SELECT CASE (admm_env%purification_method)
@@ -906,13 +923,17 @@ CONTAINS
 !> \param admm_env ...
 !> \param matrix_s_aux_fit ...
 !> \param matrix_s_mixed ...
+!> \param upf Optional USPP or PAW state for the charge metric.
 ! **************************************************************************************************
-   SUBROUTINE fit_mo_coeffs(admm_env, matrix_s_aux_fit, matrix_s_mixed)
+   SUBROUTINE fit_mo_coeffs(admm_env, matrix_s_aux_fit, matrix_s_mixed, upf)
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_s_aux_fit, matrix_s_mixed
+      TYPE(qs_upf_inverse_scf_type), INTENT(IN), &
+         OPTIONAL                                        :: upf
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'fit_mo_coeffs'
 
+      COMPLEX(dp), ALLOCATABLE                           :: metric(:, :)
       INTEGER                                            :: handle, iatom, jatom, nao_aux_fit, &
                                                             nao_orb
       REAL(dp), DIMENSION(:, :), POINTER                 :: sparse_block
@@ -926,7 +947,14 @@ CONTAINS
 
       ! *** This part only depends on overlap matrices ==> needs only to be calculated if the geometry changed
 
-      IF (.NOT. admm_env%block_fit) THEN
+      IF (PRESENT(upf)) THEN
+         ASSOCIATE (aux => upf%auxiliary)
+            CALL qs_upf_inverse_grid_metric_dense(aux, aux%ao%radial_q, metric)
+            CALL cp_fm_set_submatrix(admm_env%S_inv, REAL(metric, dp))
+            CALL qs_upf_inverse_grid_metric_dense(aux, aux%ao%radial_q, metric, right_frame=upf%frame)
+            CALL cp_fm_set_submatrix(admm_env%Q, REAL(metric, dp))
+         END ASSOCIATE
+      ELSE IF (.NOT. admm_env%block_fit) THEN
          CALL copy_dbcsr_to_fm(matrix_s_aux_fit(1)%matrix, admm_env%S_inv)
       ELSE
          NULLIFY (matrix_s_tilde)
@@ -952,7 +980,7 @@ CONTAINS
       CALL cp_fm_uplo_to_full(admm_env%S_inv, admm_env%work_aux_aux)
       CALL cp_fm_to_fm(admm_env%S_inv, admm_env%S)
 
-      CALL copy_dbcsr_to_fm(matrix_s_mixed(1)%matrix, admm_env%Q)
+      IF (.NOT. PRESENT(upf)) CALL copy_dbcsr_to_fm(matrix_s_mixed(1)%matrix, admm_env%Q)
 
       !! Calculate S'_inverse
       CALL cp_fm_cholesky_decompose(admm_env%S_inv)
@@ -2030,7 +2058,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'admm_orbital_ks_images_kp'
 
-      INTEGER                                            :: handle, ik, ikp, img, irow, ispin, &
+      INTEGER                                            :: handle, ik, ikp, img, ispin, &
                                                             kplocal, nao_aux_fit, nao_orb, nspins
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL                                            :: use_real_wfn
@@ -2050,7 +2078,7 @@ CONTAINS
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_aux_fit, sab_kp
-      TYPE(rskp_prepared_transform_type)                 :: transform
+      TYPE(kpoint_operator_context_type)                 :: ctx
 
       CALL timeset(routineN, handle)
       NULLIFY (admm_env, dft_control, kpoints, matrix_s, sab_aux_fit, sab_kp, &
@@ -2078,64 +2106,58 @@ CONTAINS
       CALL cp_fm_struct_create(struct_orb_orb, context=kpoints%blacs_env, para_env=kpoints%para_env_kp, &
                                nrow_global=nao_orb, ncol_global=nao_orb)
 
+      CALL kpoint_operator_context_create(ctx, kpoints, nspin=nspins)
+      CALL kpoint_operator_prepare(ctx, matrix_ks_aux_fit, kpoint_slot_ks, target_struct=struct_aux_aux, sab_nl=sab_aux_fit)
       IF (use_real_wfn) THEN
          CALL cp_fm_create(work_aux_aux, struct_aux_aux)
          CALL cp_fm_create(work_aux_orb, struct_aux_orb)
          ALLOCATE (fm_ks(kplocal, 1, nspins))
-      ELSE
-         CALL cp_cfm_create(cwork_aux_orb, struct_aux_orb)
-         CALL cp_cfm_create(cK, struct_aux_aux)
-         ALLOCATE (cfm_ks(kplocal, nspins))
-      END IF
-
-      CALL rskp_transform_prepare(transform, matrix_ks_aux_fit, [(irow, irow=1, nspins)], sab_aux_fit, &
-                                  kpoints%cell_to_index, struct_aux_aux, &
-                                  kpoints%blacs_env_all%para_env, kpoints%para_env_kp, &
-                                  kpoints%para_env_inter_kp, kpoints%rskp_transform, kpoints%xkp, &
-                                  kpoints%nkp_grid, kpoints%kp_dist)
-
-      DO ik = kp_range(1), kp_range(2)
-         ikp = ik - kp_range(1) + 1
-         kp => kpoints%kp_aux_env(ikp)
-         DO ispin = 1, nspins
-            IF (use_real_wfn) THEN
+         DO ikp = 1, kplocal
+            kp => kpoints%kp_aux_env(ikp)
+            ik = kp_range(1) + ikp - 1
+            DO ispin = 1, nspins
                CALL cp_fm_create(fm_ks(ikp, 1, ispin), struct_orb_orb)
-               CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, fm_re=work_aux_aux)
-
-               !! K*A
+               CALL kpoint_operator_evaluate(ctx, ispin, kpoint_slot_ks, ik, fm_re=work_aux_aux)
                CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, &
-                                  1.0_dp, work_aux_aux, kp%amat, 0.0_dp, &
-                                  work_aux_orb)
-               !! A^T*K*A
+                                  1.0_dp, work_aux_aux, kp%amat, 0.0_dp, work_aux_orb)
                CALL parallel_gemm('T', 'N', nao_orb, nao_orb, nao_aux_fit, &
-                                  factor, kp%amat, work_aux_orb, 0.0_dp, &
-                                  fm_ks(ikp, 1, ispin))
-            ELSE
-               CALL cp_cfm_create(cfm_ks(ikp, ispin), struct_orb_orb)
-               CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, cfm=cK)
-               CALL add_admm_overlap_terms_at_k(admm_env, ispin, cK, kp%csmat)
-
-               CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, &
-                                  z_one, cK, kp%camat, z_zero, cwork_aux_orb)
-
-               CALL parallel_gemm('C', 'N', nao_orb, nao_orb, nao_aux_fit, &
-                                  factor*z_one, kp%camat, cwork_aux_orb, z_zero, cfm_ks(ikp, ispin))
-            END IF
+                                  factor, kp%amat, work_aux_orb, 0.0_dp, fm_ks(ikp, 1, ispin))
+            END DO
          END DO
-      END DO
-
-      CALL rskp_transform_release(transform)
-      CALL cp_fm_struct_release(struct_aux_aux)
-      CALL cp_fm_struct_release(struct_aux_orb)
-      CALL cp_fm_struct_release(struct_orb_orb)
-
-      IF (use_real_wfn) THEN
          CALL cp_fm_release(work_aux_aux)
          CALL cp_fm_release(work_aux_orb)
       ELSE
-         CALL cp_cfm_release(cK)
-         CALL cp_cfm_release(cwork_aux_orb)
+         ALLOCATE (cfm_ks(kplocal, nspins))
+         DO ispin = 1, nspins
+            DO ikp = 1, kplocal
+               CALL cp_cfm_create(cfm_ks(ikp, ispin), struct_orb_orb)
+            END DO
+         END DO
+         IF (kpoints%para_env_kp%num_pe == 1 .AND. kplocal > 1) THEN
+            CALL project_local_ks()
+         ELSE
+            CALL cp_cfm_create(cwork_aux_orb, struct_aux_orb)
+            CALL cp_cfm_create(cK, struct_aux_aux)
+            DO ikp = 1, kplocal
+               kp => kpoints%kp_aux_env(ikp)
+               ik = kp_range(1) + ikp - 1
+               DO ispin = 1, nspins
+                  CALL kpoint_operator_evaluate(ctx, ispin, kpoint_slot_ks, ik, cK)
+                  CALL add_admm_overlap_terms_at_k(admm_env, ispin, cK, kp%csmat)
+                  CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, &
+                                     z_one, cK, kp%camat, z_zero, cwork_aux_orb)
+                  CALL parallel_gemm('C', 'N', nao_orb, nao_orb, nao_aux_fit, &
+                                     factor*z_one, kp%camat, cwork_aux_orb, z_zero, cfm_ks(ikp, ispin))
+               END DO
+            END DO
+            CALL cp_cfm_release(cK)
+            CALL cp_cfm_release(cwork_aux_orb)
+         END IF
       END IF
+      CALL kpoint_operator_context_release(ctx)
+      CALL cp_fm_struct_release(struct_aux_aux)
+      CALL cp_fm_struct_release(struct_aux_orb)
+      CALL cp_fm_struct_release(struct_orb_orb)
 
       ! Filtering may have removed KS blocks. Reserve missing blocks without clearing existing ones.
       DO ispin = 1, nspins
@@ -2160,6 +2182,60 @@ CONTAINS
       CALL cp_cfm_release(cfm_ks)
 
       CALL timestop(handle)
+
+   CONTAINS
+
+! **************************************************************************************************
+!> \brief Project independent k tiles as A(k)† X'(k) A(k) within a single-rank k-point group.
+! **************************************************************************************************
+      SUBROUTINE project_local_ks()
+         COMPLEX(KIND=dp), ALLOCATABLE                      :: work(:, :)
+         COMPLEX(KIND=dp), ALLOCATABLE, TARGET              :: tile(:, :, :)
+         INTEGER                                            :: first, j, k, lda, nbatch, nworkers, &
+                                                               spin, t, width
+         INTEGER(KIND=int_8)                                :: work_size
+         REAL(KIND=dp), ALLOCATABLE                         :: scratch(:)
+         TYPE(cp_cfm_type)                                  :: aux
+         TYPE(kpoint_env_type), POINTER                     :: point
+         TYPE(local_gemm_pool_type)                         :: pool
+
+         nworkers = 1
+!$       nworkers = omp_get_max_threads()
+         CALL kpoint_operator_batch_size(ctx, nworkers, 1, width, work_size)
+         CALL pool%prepare(nworkers)
+!$OMP PARALLEL DEFAULT(NONE) NUM_THREADS(nworkers) IF(nworkers > 1) &
+!$OMP SHARED(ctx,kpoints,kplocal,kp_range,nspins,admm_env,struct_aux_aux,cfm_ks,nao_aux_fit,nao_orb, &
+!$OMP        factor,pool,width,work_size) &
+!$OMP PRIVATE(aux,point,tile,work,scratch,first,spin,nbatch,j,k,t,lda)
+         t = 1
+!$       t = omp_get_thread_num() + 1
+         aux%matrix_struct => struct_aux_aux
+         ALLOCATE (tile(nao_aux_fit, nao_aux_fit, width), work(nao_aux_fit, nao_orb), scratch(work_size))
+!$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 1)
+         DO first = 1, kplocal, width
+            DO spin = 1, nspins
+               nbatch = MIN(width, kplocal - first + 1)
+               CALL kpoint_operator_evaluate_batch(ctx, spin, kpoint_slot_ks, kp_range(1) + first - 1, &
+                                                   tile(:, :, :nbatch), scratch)
+               DO j = 1, nbatch
+                  k = first + j - 1
+                  point => kpoints%kp_aux_env(k)
+                  aux%local_data => tile(:, :, j)
+                  CALL add_admm_overlap_terms_at_k(admm_env, spin, aux, point%csmat)
+                  lda = SIZE(point%camat%local_data, 1)
+                  CALL pool%worker(t)%gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, z_one, &
+                                           aux%local_data, nao_aux_fit, point%camat%local_data, lda, z_zero, work, nao_aux_fit)
+                  CALL pool%worker(t)%gemm('C', 'N', nao_orb, nao_orb, nao_aux_fit, factor*z_one, &
+                                           point%camat%local_data, lda, work, nao_aux_fit, &
+                                           z_zero, cfm_ks(k, spin)%local_data, nao_orb)
+               END DO
+            END DO
+         END DO
+!$OMP END DO
+         DEALLOCATE (tile, work, scratch)
+!$OMP END PARALLEL
+         CALL pool%release()
+      END SUBROUTINE project_local_ks
 
    END SUBROUTINE admm_orbital_ks_images_kp
 
@@ -2823,6 +2899,7 @@ CONTAINS
                                                             sab_aux_fit_vs_orb, sab_kp
       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: upf
       TYPE(rskp_prepared_transform_type)                 :: transform
 
       CALL timeset(routineN, handle)
@@ -2847,6 +2924,14 @@ CONTAINS
                       natom=natom, &
                       atomic_kind_set=atomic_kind_set, &
                       force=force)
+      CALL get_ks_env(ks_env, upf_inverse=upf)
+      IF (ASSOCIATED(upf)) THEN
+         ALLOCATE (admm_force(3, natom), SOURCE=0.0_dp)
+         CALL qs_upf_admm_force_kp(ks_env, upf, admm_force)
+         CALL add_qs_force(admm_force, force, "overlap_admm", atomic_kind_set)
+         CALL timestop(handle)
+         RETURN
+      END IF
       nimg = dft_control%nimages
       CALL get_admm_env(admm_env, &
                         matrix_s_aux_fit_kp=matrix_s_aux_fit, &
@@ -3177,6 +3262,7 @@ CONTAINS
       INTEGER                                            :: handle, ispin, iw, nao_aux_fit, nao_orb, &
                                                             natom, nmo
       LOGICAL                                            :: omit_headers
+      REAL(dp), ALLOCATABLE                              :: w_aux(:, :), w_mixed(:, :), work(:, :)
       REAL(KIND=dp)                                      :: gsi
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: admm_force
       TYPE(admm_type), POINTER                           :: admm_env
@@ -3195,6 +3281,7 @@ CONTAINS
       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
       TYPE(qs_rho_type), POINTER                         :: rho_aux_fit
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: upf
 
       CALL timeset(routineN, handle)
 
@@ -3208,6 +3295,7 @@ CONTAINS
                       sab_orb=sab_orb, natom=natom, atomic_kind_set=atomic_kind_set, force=force, &
                       mos=mos, &
                       para_env=para_env)
+      CALL get_ks_env(ks_env, upf_inverse=upf)
       CALL get_admm_env(admm_env, matrix_s_aux_fit=matrix_s_aux_fit, rho_aux_fit=rho_aux_fit, &
                         matrix_s_aux_fit_vs_orb=matrix_s_aux_fit_vs_orb)
 
@@ -3229,6 +3317,10 @@ CONTAINS
          CPABORT("ADMM Forces only implemented without purification or for MO_DIAG.")
       END IF
 
+      IF (ASSOCIATED(upf)) THEN
+         ALLOCATE (w_aux(nao_aux_fit, nao_aux_fit), w_mixed(nao_aux_fit, nao_orb), SOURCE=0.0_dp)
+         ALLOCATE (work(nao_aux_fit, MAX(nao_aux_fit, nao_orb)))
+      END IF
       DO ispin = 1, dft_control%nspins
          CALL dbcsr_create(matrix_w_s(ispin), template=matrix_s_aux_fit(1)%matrix, &
                            name='W MATRIX AUX S', matrix_type=dbcsr_type_no_symmetry)
@@ -3302,6 +3394,13 @@ CONTAINS
          END IF
 
          ! *** copy to sparse matrix
+         ! The charge metric can couple distant centers. Retain the full projection derivatives.
+         IF (ALLOCATED(w_aux)) THEN
+            CALL cp_fm_get_submatrix(admm_env%work_aux_orb, work(:, :nao_orb))
+            w_mixed(:, :) = w_mixed - work(:, :nao_orb)
+            CALL cp_fm_get_submatrix(admm_env%work_aux_aux, work(:, :nao_aux_fit))
+            w_aux(:, :) = w_aux - work(:, :nao_aux_fit)
+         END IF
          CALL copy_fm_to_dbcsr(admm_env%work_aux_orb, matrix_w_q(ispin), keep_sparsity=.TRUE.)
 
          IF (.NOT. (admm_env%purification_method == do_admm_purify_none)) THEN
@@ -3361,10 +3460,14 @@ CONTAINS
 
       ALLOCATE (admm_force(3, natom))
       admm_force = 0.0_dp
-      CALL build_overlap_force(ks_env, admm_force, basis_type_a="AUX_FIT", basis_type_b="AUX_FIT", &
-                               sab_nl=admm_env%sab_aux_fit_asymm, matrix_p=matrix_w_s(1))
-      CALL build_overlap_force(ks_env, admm_force, basis_type_a="AUX_FIT", basis_type_b="ORB", &
-                               sab_nl=admm_env%sab_aux_fit_vs_orb, matrix_p=matrix_w_q(1))
+      IF (ALLOCATED(w_aux)) THEN
+         CALL qs_upf_admm_force(ks_env, w_aux, w_mixed, admm_force)
+      ELSE
+         CALL build_overlap_force(ks_env, admm_force, basis_type_a="AUX_FIT", basis_type_b="AUX_FIT", &
+                                  sab_nl=admm_env%sab_aux_fit_asymm, matrix_p=matrix_w_s(1))
+         CALL build_overlap_force(ks_env, admm_force, basis_type_a="AUX_FIT", basis_type_b="ORB", &
+                                  sab_nl=admm_env%sab_aux_fit_vs_orb, matrix_p=matrix_w_q(1))
+      END IF
       CALL dbcsr_release(matrix_w_s(1))
       CALL dbcsr_release(matrix_w_q(1))
 
@@ -3653,8 +3756,13 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env_local
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_aux_fit, sab_aux_fit_vs_orb
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: upf
       TYPE(rskp_prepared_transform_type)                 :: transform_aux_fit, &
                                                             transform_aux_fit_vs_orb
+
+      ! USPP and PAW already factor the augmented metric for every member of each star.
+      CALL get_ks_env(qs_env%ks_env, upf_inverse=upf)
+      IF (ASSOCIATED(upf)) RETURN
 
       NULLIFY (kp_dist, para_env_local, admm_env, kp, &
                kpoints, matrix_s_aux_fit, matrix_s_aux_fit_vs_orb, &
