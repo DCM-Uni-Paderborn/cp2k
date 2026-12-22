@@ -97,7 +97,7 @@ CONTAINS
       CALL qwz_model(7, -1.0_dp, h, s, r)
       n = SIZE(h, 1)
       CALL evaluate(h, s, r, [0.0_dp, 0.0_dp], 0.0_dp, 0.25_dp, .FALSE., reference, gap_reference, status)
-      IF (status /= 0 .OR. reference /= -1 .OR. ABS(gap_reference - 0.740327333453389_dp) > 1.e-11_dp) THEN
+      IF (status /= 0 .OR. reference /= 1 .OR. ABS(gap_reference - 0.740327333453389_dp) > 1.e-11_dp) THEN
          ERROR STOP 'Nontrivial open QWZ model failed'
       END IF
       CALL evaluate(h, s, r(:, :, [2, 1]), [0.0_dp, 0.0_dp], 0.0_dp, 0.25_dp, .FALSE., index, gap, status)
@@ -309,10 +309,10 @@ CONTAINS
          two_pi = 8.0_dp*ATAN(1.0_dp)
          DO phase = 1, 3
             mass = -1.0_dp
-            expected = -1
+            expected = 1
             IF (phase == 2) THEN
                mass = 1.0_dp
-               expected = 1
+               expected = -1
             ELSE IF (phase == 3) THEN
                mass = -3.0_dp
                expected = 0

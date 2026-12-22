@@ -88,10 +88,10 @@ PROGRAM spectral_localizer_sparse_unittest
          END IF
       END DO
    END DO
-   matrix(:n, :n) = h
-   matrix(n + 1:, n + 1:) = -h
+   matrix(:n, :n) = -h
+   matrix(n + 1:, n + 1:) = h
    matrix(n + 1:, :n) = CONJG(TRANSPOSE(matrix(:n, n + 1:)))
-   CALL compare(matrix, metric, -1, 'QWZ')
+   CALL compare(matrix, metric, 1, 'QWZ')
    CALL aii_tests(h, matrix, metric)
    DO i = 1, n
       factor = 0.7_dp + 0.1_dp*MOD(i, 5)
@@ -101,7 +101,7 @@ PROGRAM spectral_localizer_sparse_unittest
       matrix(:, n + i) = factor*matrix(:, n + i)
       metric(i, i) = factor**2
    END DO
-   CALL compare(matrix, metric, -1, 'QWZ nonorthogonal')
+   CALL compare(matrix, metric, 1, 'QWZ nonorthogonal')
    DEALLOCATE (h, metric, matrix)
    ALLOCATE (matrix(4, 4), metric(2, 2))
    metric = 0.0_dp
@@ -660,20 +660,20 @@ CONTAINS
          spin_h(i + 1, n + i) = -spin_h(i, n + i + 1)
       END DO
       spin_h(n + 1:, :n) = CONJG(TRANSPOSE(spin_h(:n, n + 1:)))
-      a(:2*n, :2*n) = spin_h
-      a(2*n + 1:, 2*n + 1:) = -spin_h
+      a(:2*n, :2*n) = -spin_h
+      a(2*n + 1:, 2*n + 1:) = spin_h
       a(:n, 2*n + 1:3*n) = local(:n, n + 1:)
       a(n + 1:2*n, 3*n + 1:) = local(:n, n + 1:)
       a(2*n + 1:, :2*n) = CONJG(TRANSPOSE(a(:2*n, 2*n + 1:)))
       CALL compare(a, spin_s, 1, 'AII spin-mixed', .TRUE.)
       DO i = 1, 2*n, 2
-         a(i, i) = a(i, i) - 2.0_dp
-         a(i + 1, i + 1) = a(i + 1, i + 1) + 2.0_dp
+         a(i, i) = a(i, i) + 2.0_dp
+         a(i + 1, i + 1) = a(i + 1, i + 1) - 2.0_dp
       END DO
       a(2*n + 1:, 2*n + 1:) = -a(:2*n, :2*n)
       CALL compare(a, spin_s, 0, 'AII trivial QWZ pair', .TRUE.)
-      a(:2*n, :2*n) = spin_h
-      a(2*n + 1:, 2*n + 1:) = -spin_h
+      a(:2*n, :2*n) = -spin_h
+      a(2*n + 1:, 2*n + 1:) = spin_h
       change = 0.0_dp
       DO i = 1, n
          change(i, i) = CMPLX(0.8_dp + 0.02_dp*MOD(i, 5), 0.1_dp, dp)
@@ -694,8 +694,8 @@ CONTAINS
       a(1, 1) = a(1, 1) + 0.1_dp
       CALL compare(a, spin_s, 0, 'AII broken TR', .TRUE.)
       a = 0.0_dp
-      a(:2*n, :2*n) = spin_s
-      a(2*n + 1:, 2*n + 1:) = -spin_s
+      a(:2*n, :2*n) = -spin_s
+      a(2*n + 1:, 2*n + 1:) = spin_s
       CALL compare(a, spin_s, 0, 'AII atomic reference', .TRUE.)
       CALL compare(1.e-10_dp*a, spin_s, 0, 'AII unresolved', .TRUE.)
       CALL compare(0.0_dp*a, spin_s, 0, 'AII singular', .TRUE.)

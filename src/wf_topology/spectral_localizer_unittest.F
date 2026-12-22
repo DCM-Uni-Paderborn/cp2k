@@ -35,8 +35,8 @@ CONTAINS
       s0(1, 1) = 4.0_dp
       s0(2, 2) = 1.0_dp
       block = 0.0_dp
-      block(1, 1) = 4.0_dp
-      block(2, 2) = -1.0_dp
+      block(1, 1) = -4.0_dp
+      block(2, 2) = 1.0_dp
       block(3:4, 3:4) = -block(:2, :2)
       block(1, 4) = (0.0_dp, 4.0_dp)
       block(4, 1) = CONJG(block(1, 4))
@@ -138,12 +138,12 @@ CONTAINS
       CALL qwz_model(5, -1.0_dp, .FALSE., h, s, r)
       CALL localizer_evaluate(h, s, r, [0.0_dp, 0.0_dp], 0.0_dp, 0.25_dp, .FALSE., &
                               1.e-10_dp, 1.e-10_dp, 1.e-9_dp, index, reference, ratio, status)
-      IF (status /= 0 .OR. index /= -1 .OR. ABS(reference - 0.448472312212568_dp) > 1.e-11_dp) THEN
+      IF (status /= 0 .OR. index /= 1 .OR. ABS(reference - 0.448472312212568_dp) > 1.e-11_dp) THEN
          ERROR STOP 'Nontrivial open QWZ model failed'
       END IF
       CALL localizer_evaluate(h, s, r(:, :, [2, 1]), [0.0_dp, 0.0_dp], 0.0_dp, 0.25_dp, .FALSE., &
                               1.e-10_dp, 1.e-10_dp, 1.e-9_dp, index, gap, ratio, status)
-      IF (status /= 0 .OR. index /= 1 .OR. ABS(gap - reference) > 1.e-11_dp) ERROR STOP 'Oriented-plane reversal failed'
+      IF (status /= 0 .OR. index /= -1 .OR. ABS(gap - reference) > 1.e-11_dp) ERROR STOP 'Oriented-plane reversal failed'
 
       ! Time-reversed Chern copies with TR-preserving, spin-nonconserving mixing.
       n = SIZE(h, 1)
@@ -179,7 +179,7 @@ CONTAINS
       END DO
       CALL localizer_periodic_evaluate(h, s, cosine, sine, [0.0_dp, 0.0_dp], 0.0_dp, 1.0_dp, .FALSE., &
                                        1.e-10_dp, 1.e-10_dp, 1.e-9_dp, index, gap, ratio, status)
-      IF (status /= 0 .OR. index /= -1) ERROR STOP 'Periodic QWZ Chern phase failed'
+      IF (status /= 0 .OR. index /= 1) ERROR STOP 'Periodic QWZ Chern phase failed'
    CONTAINS
 
 ! **************************************************************************************************
