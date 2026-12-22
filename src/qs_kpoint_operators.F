@@ -592,7 +592,7 @@ CONTAINS
 
       TYPE(kpoint_operator_context_type), INTENT(OUT)    :: ctx
       TYPE(kpoint_type), POINTER                         :: kpoints
-      TYPE(cp_fm_type), INTENT(IN)                       :: ao_ao_fm
+      TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: ao_ao_fm
       INTEGER, INTENT(IN)                                :: nspin
       LOGICAL, INTENT(IN), OPTIONAL                      :: imaginary_operator
 
@@ -608,12 +608,14 @@ CONTAINS
       IF (PRESENT(imaginary_operator)) ctx%imaginary_operator = imaginary_operator
       CPASSERT(.NOT. (ctx%imaginary_operator .AND. kpoints%use_real_wfn))
       ctx%kpoints => kpoints
-      CALL cp_fm_get_info(ao_ao_fm, matrix_struct=ctx%ao_ao_fmstruct)
-      CPASSERT(ASSOCIATED(ctx%ao_ao_fmstruct))
-      ! The template must live on the transfer world. A template from
-      ! another communicator fails during the transfers, far from this call.
-      IF (.NOT. ASSOCIATED(ctx%ao_ao_fmstruct%para_env, kpoints%blacs_env_all%para_env)) THEN
-         CALL cp_abort(__LOCATION__, "Operator context requires the global parallel environment")
+      IF (PRESENT(ao_ao_fm)) THEN
+         CALL cp_fm_get_info(ao_ao_fm, matrix_struct=ctx%ao_ao_fmstruct)
+         CPASSERT(ASSOCIATED(ctx%ao_ao_fmstruct))
+         ! The template must live on the transfer world. A template from
+         ! another communicator fails during the transfers, far from this call.
+         IF (.NOT. ASSOCIATED(ctx%ao_ao_fmstruct%para_env, kpoints%blacs_env_all%para_env)) THEN
+            CALL cp_abort(__LOCATION__, "Operator context requires the global parallel environment")
+         END IF
       END IF
 
       CALL timestop(handle)
@@ -776,8 +778,9 @@ CONTAINS
 !> \param TARGET optional group-local FM layout for prepared get outputs;
 !>        otherwise use the host AO/AO pool layout. One layout per context
 !> \param target_struct Optional distribution for a complex target matrix
+!> \param sab_nl Optional neighbor lists for a non-orbital source basis.
 ! **************************************************************************************************
-   SUBROUTINE kpoint_operator_prepare(ctx, rsmat, slot, prepared, matrix_row, TARGET, target_struct)
+   SUBROUTINE kpoint_operator_prepare(ctx, rsmat, slot, prepared, matrix_row, TARGET, target_struct, sab_nl)
 
       TYPE(kpoint_operator_context_type), INTENT(INOUT)  :: ctx
       TYPE(dbcsr_p_type), POINTER                        :: rsmat(:, :)
@@ -786,6 +789,8 @@ CONTAINS
       INTEGER, INTENT(IN), OPTIONAL                      :: matrix_row
       TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: target
       TYPE(cp_fm_struct_type), OPTIONAL, POINTER         :: target_struct
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         OPTIONAL, POINTER                               :: sab_nl
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'kpoint_operator_prepare'
 
@@ -795,14 +800,18 @@ CONTAINS
       LOGICAL                                            :: ready
       TYPE(cp_fm_struct_type), POINTER                   :: fms
       TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: source_sab
 
       CALL timeset(routineN, handle)
       IF (PRESENT(prepared)) prepared = .FALSE.
       CPASSERT(ASSOCIATED(ctx%kpoints))
       CPASSERT(slot >= kpoint_slot_ks .AND. slot <= kpoint_slot_t)
-      CPASSERT(ASSOCIATED(ctx%kpoints%sab_nl))
+      source_sab => ctx%kpoints%sab_nl
+      IF (PRESENT(sab_nl)) source_sab => sab_nl
+      CPASSERT(ASSOCIATED(source_sab))
       IF (ASSOCIATED(ctx%work_sab)) THEN
-         CPASSERT(ASSOCIATED(ctx%work_sab, ctx%kpoints%sab_nl))
+         CPASSERT(ASSOCIATED(ctx%work_sab, source_sab))
       END IF
       IF (ALLOCATED(ctx%status)) THEN
          CPASSERT(ALL(ctx%status == kpoint_slot_idle))
@@ -857,13 +866,14 @@ CONTAINS
       END IF
       IF (.NOT. ALLOCATED(ctx%rs_route)) THEN
          ALLOCATE (ctx%rs_route)
-         CALL kpoint_operator_rs_plan_create(ctx%kpoints, rsmat, fms, rs_snapshot_bytes, ctx%rs_route, ready)
+         CALL kpoint_operator_rs_plan_create(ctx%kpoints, rsmat, fms, rs_snapshot_bytes, ctx%rs_route, ready, &
+                                             source_sab)
          IF (.NOT. ready) THEN
             DEALLOCATE (ctx%rs_route)
             CALL timestop(handle)
             RETURN
          END IF
-         ctx%work_sab => ctx%kpoints%sab_nl
+         ctx%work_sab => source_sab
       END IF
       compatible = MERGE(1, 0, cp_fm_struct_equivalent(fms, ctx%rs_route%matrix_struct))
       DO ispin = 1, nrow
@@ -1168,8 +1178,9 @@ CONTAINS
 !> \param max_bytes per-rank budget for routing and capture buffers
 !> \param route context-owned structural route
 !> \param ready false collectively if unsupported or over budget
+!> \param source_sab Neighbor lists matching the source matrices.
 ! **************************************************************************************************
-   SUBROUTINE kpoint_operator_rs_plan_create(kpoints, source, matrix_struct, max_bytes, route, ready)
+   SUBROUTINE kpoint_operator_rs_plan_create(kpoints, source, matrix_struct, max_bytes, route, ready, source_sab)
 
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(dbcsr_p_type), POINTER                        :: source(:, :)
@@ -1177,6 +1188,8 @@ CONTAINS
       INTEGER(KIND=int_8), INTENT(IN)                    :: max_bytes
       TYPE(kpoint_operator_rs_route_type), INTENT(OUT)   :: route
       LOGICAL, INTENT(OUT)                               :: ready
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: source_sab
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'kpoint_operator_rs_plan_create'
 
@@ -1196,7 +1209,7 @@ CONTAINS
       world => kpoints%blacs_env_all%para_env
       inter => kpoints%para_env_inter_kp
       CALL dbcsr_get_info(source(1, 1)%matrix, row_blk_size=row_size, col_blk_size=col_size)
-      CALL kp_transform_plan_create(route%traversal, kpoints%sab_nl, kpoints%cell_to_index, &
+      CALL kp_transform_plan_create(route%traversal, source_sab, kpoints%cell_to_index, &
                                     SIZE(source, 2), block_template=source(1, 1)%matrix)
       compatible = 1
       IF (.NOT. route%traversal%symmetric .AND. &
@@ -1879,8 +1892,8 @@ CONTAINS
    SUBROUTINE kpoint_operator_evaluate(ctx, ispin, slot, ik, phase, TARGET, fm_re, fm_im)
       TYPE(kpoint_operator_context_type), INTENT(IN)     :: ctx
       INTEGER, INTENT(IN)                                :: ispin, slot, ik
+      COMPLEX(KIND=dp), INTENT(INOUT), OPTIONAL, TARGET  :: phase(:, :)
       TYPE(cp_cfm_type), INTENT(INOUT), OPTIONAL         :: target
-      COMPLEX(KIND=dp), INTENT(INOUT), TARGET            :: phase(:, :)
       TYPE(cp_fm_type), INTENT(INOUT), OPTIONAL          :: fm_re, fm_im
 
       INTEGER                                            :: k, row
