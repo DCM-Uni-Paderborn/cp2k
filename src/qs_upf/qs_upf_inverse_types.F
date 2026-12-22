@@ -35,6 +35,7 @@ MODULE qs_upf_inverse_types
    USE upf_inverse,                     ONLY: upf_inverse_atomic_type,&
                                               upf_inverse_kinetic_type,&
                                               upf_inverse_type
+   USE upf_inverse_lattice,             ONLY: upf_inverse_lattice_type
    USE upf_projector_integrals,         ONLY: upf_projector_type
    USE upf_radial_fields,               ONLY: upf_radial_fields_type
    USE uspp_augmentation,               ONLY: uspp_augmentation_type
@@ -66,6 +67,7 @@ MODULE qs_upf_inverse_types
       TYPE(upf_radial_fields_type), ALLOCATABLE :: beta_cache(:), delta_cache(:)
       INTEGER, ALLOCATABLE :: ao_first(:), ao_last(:), projector_first(:), projector_last(:), center_atoms(:), center_kinds(:)
       INTEGER, ALLOCATABLE :: images(:, :)
+      INTEGER :: periodicity(3) = 0
       REAL(dp) :: cell(3, 3) = 0.0_dp, reduced_k(3) = 0.0_dp
       REAL(dp), ALLOCATABLE :: positions(:, :), points(:, :), weights(:)
       ! Supplied PP_Q and the reference metric's radial Q integral are separate data.
@@ -73,6 +75,16 @@ MODULE qs_upf_inverse_types
                                   delta_gradient(:, :, :), gaussian(:, :), gaussian_gradient(:, :, :), &
                                   soft(:, :), soft_gradient(:, :, :)
    END TYPE qs_upf_inverse_type
+
+   TYPE qs_upf_inverse_lattice_type
+      LOGICAL :: ready = .FALSE.
+      TYPE(upf_inverse_lattice_type) :: inverse
+      ! B keeps its complete defining support, independently of the retained W domain.
+      INTEGER, ALLOCATABLE :: overlap_images(:, :)
+      COMPLEX(dp), ALLOCATABLE :: overlaps(:, :, :), coefficients(:, :, :)
+      REAL(dp) :: tolerance = 0.0_dp, solve_tolerance = 0.0_dp, lower_bound = 0.0_dp
+      REAL(dp) :: coefficient_error = HUGE(0.0_dp), bloch_error = HUGE(0.0_dp)
+   END TYPE qs_upf_inverse_lattice_type
 
    TYPE qs_upf_inverse_grid_type
       LOGICAL :: native_gaussian = .FALSE.
@@ -95,7 +107,13 @@ MODULE qs_upf_inverse_types
       INTEGER :: nao = 0
    END TYPE qs_upf_inverse_gaussian_type
 
+   TYPE qs_upf_admm_kpoint_type
+      TYPE(qs_upf_inverse_grid_type) :: auxiliary
+      COMPLEX(dp), ALLOCATABLE :: factor(:, :), projection(:, :)
+   END TYPE qs_upf_admm_kpoint_type
+
    TYPE qs_upf_inverse_kpoints_type
+      TYPE(qs_upf_admm_kpoint_type), ALLOCATABLE :: admm(:)
       ! The live initialized group environment is borrowed; all fields below are owned.
       TYPE(kpoint_type), POINTER :: kpoints => NULL()
       TYPE(kpoint_star_type) :: star
@@ -103,6 +121,7 @@ MODULE qs_upf_inverse_types
       TYPE(qs_upf_inverse_augmentation_type) :: augmentation
       TYPE(qs_upf_inverse_gaussian_type) :: gaussian
       REAL(dp), ALLOCATABLE :: reduced_k(:, :), weights(:)
+      INTEGER, ALLOCATABLE :: native_cell_shifts(:, :)
       INTEGER :: nao = 0, kp_range(2) = 0
    END TYPE qs_upf_inverse_kpoints_type
 
@@ -123,10 +142,13 @@ MODULE qs_upf_inverse_types
       LOGICAL :: enabled = .FALSE.
       INTEGER :: density_evaluations = 0, operator_evaluations = 0
       TYPE(qs_upf_inverse_grid_type) :: frame
+      TYPE(qs_upf_inverse_grid_type), ALLOCATABLE :: auxiliary
       TYPE(qs_upf_inverse_augmentation_type) :: augmentation
       TYPE(kpoint_transitional_type) :: metric
       COMPLEX(dp), ALLOCATABLE :: gaussian_kinetic(:, :)
       TYPE(qs_upf_inverse_kpoints_type) :: bloch
+      TYPE(qs_upf_inverse_lattice_type) :: lattice
+      COMPLEX(dp), ALLOCATABLE :: exchange_k(:, :, :, :)
       COMPLEX(dp), ALLOCATABLE :: metric_k(:, :, :), core_k(:, :, :), kinetic_k(:, :, :), ks_k(:, :, :, :)
       COMPLEX(dp), ALLOCATABLE :: gaussian_kinetic_k(:, :, :)
       TYPE(paw_kind_type), ALLOCATABLE :: paw(:)
@@ -150,10 +172,26 @@ MODULE qs_upf_inverse_types
    PUBLIC :: qs_upf_inverse_xc_type
 
    PUBLIC :: qs_upf_inverse_type, qs_upf_inverse_grid_type, qs_upf_inverse_augmentation_type
+   PUBLIC :: qs_upf_inverse_lattice_type
+   PUBLIC :: qs_upf_exchange_ao
    PUBLIC :: qs_upf_inverse_kpoints_type, qs_upf_inverse_scf_type, qs_upf_inverse_scf_release
    PUBLIC :: qs_upf_inverse_gaussian_type, qs_upf_inverse_gaussian_release
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief First Bloch frame supplies the geometry and Gaussian basis for lattice exchange.
+!> \param bloch Full orbital mesh with optional auxiliary projections.
+!> \return Columns for the exchange integrals and their derivatives.
+! **************************************************************************************************
+   FUNCTION qs_upf_exchange_ao(bloch) RESULT(ao)
+      TYPE(qs_upf_inverse_kpoints_type), INTENT(IN), &
+         TARGET                                          :: bloch
+      TYPE(qs_upf_inverse_type), POINTER                 :: ao
+
+      ao => bloch%frames(1)%ao
+      IF (ALLOCATED(bloch%admm)) ao => bloch%admm(1)%auxiliary%ao
+   END FUNCTION qs_upf_exchange_ao
 
 ! **************************************************************************************************
 !> \brief Release the owned metric and fields before their borrowed KS basis owner is destroyed.
