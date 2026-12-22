@@ -29,7 +29,11 @@ MODULE qs_upf_inverse_scf
    USE gth_local_fields,                ONLY: gth_local_fields_init,&
                                               gth_local_fields_type,&
                                               gth_local_fourier
-   USE input_constants,                 ONLY: sic_none,&
+   USE input_constants,                 ONLY: do_admm_aux_exch_func_none,&
+                                              do_admm_basis_projection,&
+                                              do_admm_exch_scaling_none,&
+                                              do_admm_purify_none,&
+                                              sic_none,&
                                               uspp_method_direct,&
                                               uspp_method_inverse,&
                                               uspp_method_inverse_1c
@@ -76,6 +80,8 @@ MODULE qs_upf_inverse_scf
                                               qs_rho_set,&
                                               qs_rho_type
    USE qs_upf_inverse,                  ONLY: qs_upf_inverse_atomic_operators
+   USE qs_upf_inverse_admm,             ONLY: qs_upf_admm_add_exchange,&
+                                              qs_upf_admm_prepare_kpoints
    USE qs_upf_inverse_augmentation,     ONLY: qs_upf_inverse_augmentation_prepare
    USE qs_upf_inverse_core,             ONLY: qs_upf_inverse_core_collocate
    USE qs_upf_inverse_gaussian,         ONLY: gaussian_images,&
@@ -203,7 +209,23 @@ CONTAINS
       IF (control%drho_by_collocation) THEN
          CPABORT("Inverse SCF needs spectral XC gradients")
       END IF
-      IF (control%do_admm .OR. control%do_sccs .OR. control%qs_control%cdft .OR. &
+      IF (control%do_admm) THEN
+         ASSOCIATE (admm => control%admm_control)
+            IF (.NOT. control%do_admm_mo .OR. admm%method /= do_admm_basis_projection) THEN
+               CPABORT("USPP and PAW ADMM requires BASIS_PROJECTION")
+            END IF
+            IF (admm%purification_method /= do_admm_purify_none) THEN
+               CPABORT("USPP and PAW ADMM requires ADMM_PURIFICATION_METHOD NONE")
+            END IF
+            IF (admm%scaling_model /= do_admm_exch_scaling_none) THEN
+               CPABORT("USPP and PAW ADMM requires EXCH_SCALING_MODEL NONE")
+            END IF
+            IF (admm%aux_exch_func /= do_admm_aux_exch_func_none) THEN
+               CPABORT("USPP and PAW ADMM requires EXCH_CORRECTION_FUNC NONE")
+            END IF
+         END ASSOCIATE
+      END IF
+      IF (control%do_sccs .OR. control%qs_control%cdft .OR. &
         control%qs_control%rigpw .OR. control%qs_control%lrigpw .OR. control%dft_plus_u .OR. control%sic_method_id /= sic_none) THEN
          CPABORT("Unsupported inverse SCF density consumer")
       END IF
@@ -280,6 +302,9 @@ CONTAINS
       END IF
       IF (do_kpoints) THEN
          CALL qs_upf_inverse_kpoints_prepare(ks_env, grid, images, state%bloch, info, atom_local, direct)
+         IF (control%do_admm .AND. info == 0) THEN
+            CALL qs_upf_admm_prepare_kpoints(ks_env, grid, images, state%bloch, info, atom_local, direct)
+         END IF
          IF (info /= 0) THEN
             CALL qs_upf_inverse_scf_release(state)
             RETURN
@@ -321,6 +346,15 @@ CONTAINS
       IF (info /= 0) THEN
          CALL qs_upf_inverse_scf_release(state)
          RETURN
+      END IF
+      IF (control%do_admm) THEN
+         ALLOCATE (state%auxiliary)
+         CALL qs_upf_inverse_grid_prepare(ks_env, grid, images, [0.0_dp, 0.0_dp, 0.0_dp], state%auxiliary, &
+                                          info, atom_local, direct, 'AUX_FIT')
+         IF (info /= 0) THEN
+            CALL qs_upf_inverse_scf_release(state)
+            RETURN
+         END IF
       END IF
       CALL get_ks_env(ks_env, kinetic=kinetic)
       CALL qs_upf_inverse_matrix_gather(state%frame%ao, kinetic(1)%matrix, state%gaussian_kinetic)
@@ -397,6 +431,20 @@ CONTAINS
       functional => section_vals_get_subs_vals(xc_section, "XC_FUNCTIONAL")
       CALL section_vals_val_get(xc_section, "DENSITY_CUTOFF", r_val=density_cutoff)
       CALL section_vals_val_get(xc_section, "GRADIENT_CUTOFF", r_val=gradient_cutoff)
+      IF (PRESENT(exchange)) THEN
+         CALL get_ks_env(ks_env, qs_kind_set=kinds, para_env=para_env)
+         ALLOCATE (core_energy(SIZE(kinds)), SOURCE=0.0_dp)
+         ALLOCATE (core_potential(SIZE(kinds)))
+         DO ikind = 1, SIZE(kinds)
+            IF (.NOT. state%paw(ikind)%active) CYCLE
+            ASSOCIATE (source => kinds(ikind)%sgp_potential)
+               ALLOCATE (core_potential(ikind)%matrix(source%upf_projectors%nproj, source%upf_projectors%nproj, 1))
+               CALL qs_upf_inverse_paw_core_prepare(source, state%paw(ikind), exchange, ns, core_energy(ikind), &
+                                                    core_potential(ikind)%matrix(:, :, 1), para_env, &
+                                                    bloch=ASSOCIATED(state%bloch%kpoints))
+            END ASSOCIATE
+         END DO
+      END IF
       IF (ASSOCIATED(state%bloch%kpoints)) THEN
          DO spin = 1, ns
             CALL qs_upf_inverse_kpoints_density(state%bloch, spin, matrix)
@@ -405,25 +453,13 @@ CONTAINS
          CALL qs_upf_inverse_paw_evaluate(state%paw, state%bloch%frames, state%paw_density, state%bloch%weights, &
                                           functional, density_cutoff, gradient_cutoff, energies, &
                                           state%paw_operator, state%paw_potential, &
-                                          semilocal_xc=.NOT. xc_section_uses_native_skala_grid(xc_section))
+                                          semilocal_xc=.NOT. xc_section_uses_native_skala_grid(xc_section), &
+                                          core_energy=core_energy, core_potential=core_potential)
       ELSE
          DO spin = 1, ns
             CALL qs_upf_inverse_matrix_gather(state%frame%ao, density(spin, 1)%matrix, gamma)
             state%paw_density(:, :, 1, spin) = gamma
          END DO
-         IF (PRESENT(exchange)) THEN
-            CALL get_ks_env(ks_env, qs_kind_set=kinds, para_env=para_env)
-            ALLOCATE (core_energy(SIZE(kinds)), SOURCE=0.0_dp)
-            ALLOCATE (core_potential(SIZE(kinds)))
-            DO ikind = 1, SIZE(kinds)
-               IF (.NOT. state%paw(ikind)%active) CYCLE
-               ASSOCIATE (source => kinds(ikind)%sgp_potential)
-                  ALLOCATE (core_potential(ikind)%matrix(source%upf_projectors%nproj, source%upf_projectors%nproj, 1))
-                  CALL qs_upf_inverse_paw_core_prepare(source, state%paw(ikind), exchange, ns, core_energy(ikind), &
-                                                       core_potential(ikind)%matrix(:, :, 1), para_env)
-               END ASSOCIATE
-            END DO
-         END IF
          CALL qs_upf_inverse_paw_evaluate(state%paw, [state%frame], state%paw_density, [1.0_dp], &
                                           functional, density_cutoff, gradient_cutoff, energies, &
                                           state%paw_operator, state%paw_potential, &
@@ -683,6 +719,9 @@ CONTAINS
             dense(:, :, :) = dense + gaussian
          END IF
          IF (ALLOCATED(state%xc%operators)) dense(:, :, :) = dense + state%xc%operators(:, :, :, spin)
+         IF (ALLOCATED(state%exchange_k)) THEN
+            CALL qs_upf_admm_add_exchange(state%bloch, state%exchange_k(:, :, :, spin), dense)
+         END IF
          state%ks_k(:, :, :, spin) = state%core_k + dense
          CALL get_ks_env(ks_env, matrix_ks_kp=source)
          CALL register_bloch_spin(state, source)
@@ -1469,6 +1508,11 @@ CONTAINS
          ikind = atoms(atom)%atomic_kind%kind_number
          CALL get_qs_kind(kinds(ikind), basis_set=basis, basis_type='ORB')
          radius = basis%kind_radius
+         IF (control%do_admm) THEN
+            CALL get_qs_kind(kinds(ikind), basis_set=basis, basis_type='AUX_FIT')
+            IF (.NOT. ASSOCIATED(basis)) CPABORT("Missing AUX_FIT basis")
+            radius = MAX(radius, basis%kind_radius)
+         END IF
          IF (.NOT. kinds(ikind)%ghost) THEN
             radius = MAX(radius, radial_radius(ikind))
          END IF
