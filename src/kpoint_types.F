@@ -67,7 +67,7 @@ MODULE kpoint_types
    PUBLIC :: kpoint_create, kpoint_release, kpoint_reset_initialization, get_kpoint_info, &
              set_kpoint_info
    PUBLIC :: read_kpoint_section, write_kpoint_info
-   PUBLIC :: read_band_kpoint_set, kpoint_add_band_samples
+   PUBLIC :: bs_build_kpath, kpoint_add_band_samples, same_band_point
    PUBLIC :: kpoint_clear_scf_smat
    PUBLIC :: kpoint_native_operator_type, kpoint_native_operator_clear
    PUBLIC :: kpoint_native_density_clear
@@ -1101,31 +1101,35 @@ CONTAINS
    END SUBROUTINE read_kpoint_section
 
 ! **************************************************************************************************
-!> \brief Read and interpolate one band line in fractional reciprocal coordinates.
-!> \param kpset Band input subsection.
-!> \param i_rep Input line index.
-!> \param cell Simulation cell including the original input orientation.
-!> \param kspecial Endpoints of the line segments.
-!> \param spname Optional labels from the input, or a default label.
-!> \param kpgeneral All points of the line, including both endpoints.
+!> \brief Read one KPOINT_SET, convert its special points to b-vector units and interpolate
+!>        the k-point line between them
+!> \param kpset KPOINT_SET section
+!> \param i_rep repetition of the KPOINT_SET section
+!> \param cart_hmat lattice of the CART_* units (columns are the lattice vectors, Bohr)
+!> \param unit_nr output unit for the k-point set summary
+!> \param kspecial (3, n_ptr) special points in b-vector units
+!> \param spname (n_ptr) special point names
+!> \param kpgeneral (3, npoints) k-points of the line in b-vector units
 ! **************************************************************************************************
-   SUBROUTINE read_band_kpoint_set(kpset, i_rep, cell, kspecial, spname, kpgeneral)
+   SUBROUTINE bs_build_kpath(kpset, i_rep, cart_hmat, unit_nr, kspecial, spname, kpgeneral)
       TYPE(section_vals_type), POINTER                   :: kpset
       INTEGER, INTENT(IN)                                :: i_rep
-      TYPE(cell_type), INTENT(IN)                        :: cell
-      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: kspecial(:, :)
+      REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN)         :: cart_hmat
+      INTEGER, INTENT(IN)                                :: unit_nr
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
+         INTENT(OUT)                                     :: kspecial
       CHARACTER(LEN=default_string_length), &
-         ALLOCATABLE, INTENT(OUT)                        :: spname(:)
-      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: kpgeneral(:, :)
+         ALLOCATABLE, DIMENSION(:), INTENT(OUT)          :: spname
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
+         INTENT(OUT)                                     :: kpgeneral
 
       CHARACTER(LEN=default_string_length)               :: ustr
-      CHARACTER(LEN=default_string_length), POINTER      :: strptr(:)
+      CHARACTER(LEN=default_string_length), &
+         DIMENSION(:), POINTER                           :: strptr
       CHARACTER(LEN=max_line_length)                     :: error_message
       INTEGER                                            :: i, ik, ikk, ip, n_ptr, npline, npoints
-      REAL(dp)                                           :: cart_hmat(3, 3), kpptr(3)
+      REAL(KIND=dp), DIMENSION(3)                        :: kpptr
 
-      cart_hmat(:, :) = cell%hmat(:, :)
-      IF (cell%input_cell_canonicalized) cart_hmat(:, :) = cell%input_hmat(:, :)
       CALL section_vals_val_get(kpset, "NPOINTS", i_rep_section=i_rep, i_val=npline)
       CALL section_vals_val_get(kpset, "UNITS", i_rep_section=i_rep, c_val=ustr)
       CALL uppercase(ustr)
@@ -1179,7 +1183,34 @@ CONTAINS
                                   (kspecial(1:3, ik) - kspecial(1:3, ik - 1))
          END DO
       END DO
-   END SUBROUTINE read_band_kpoint_set
+
+      IF (unit_nr > 0) THEN
+         WRITE (UNIT=unit_nr, FMT="(T2,A,I4,T71,I10)") &
+            "KPOINTS| Number of k-points in set ", i_rep, npoints
+         WRITE (UNIT=unit_nr, FMT="(T2,A)") &
+            "KPOINTS| In units of b-vector [2pi/Bohr]"
+         DO ip = 1, n_ptr
+            WRITE (UNIT=unit_nr, FMT="(T2,A,I5,1X,A11,3(1X,F12.6))") &
+               "KPOINTS| Special point ", ip, ADJUSTL(TRIM(spname(ip))), kspecial(1:3, ip)
+         END DO
+      END IF
+
+   END SUBROUTINE bs_build_kpath
+
+! **************************************************************************************************
+!> \brief Compare reduced coordinates modulo reciprocal lattice vectors.
+!> \param left ...
+!> \param right ...
+!> \return ...
+! **************************************************************************************************
+   PURE LOGICAL FUNCTION same_band_point(left, right) RESULT(same)
+      REAL(dp), INTENT(IN)                               :: left(3), right(3)
+
+      REAL(dp)                                           :: difference(3)
+
+      difference = left - right
+      same = MAXVAL(ABS(difference - ANINT(difference))) <= 128.0_dp*EPSILON(1.0_dp)
+   END FUNCTION same_band_point
 
 ! **************************************************************************************************
 !> \brief Append missing band points to an initialized unreduced mesh with zero SCF weight.
@@ -1194,11 +1225,9 @@ CONTAINS
       TYPE(cell_type), INTENT(IN)                        :: cell
       INTEGER, INTENT(OUT)                               :: nadded
 
-      REAL(dp), PARAMETER :: tolerance = 128.0_dp*EPSILON(1.0_dp)
-
       CHARACTER(LEN=default_string_length), ALLOCATABLE  :: names(:)
       INTEGER                                            :: ik, irep, nold, nrep, nused
-      REAL(dp)                                           :: diff(3)
+      REAL(dp)                                           :: cart_hmat(3, 3)
       REAL(dp), ALLOCATABLE                              :: line(:, :), points(:, :), special(:, :)
       TYPE(kpoint_sym_p_type), POINTER                   :: symmetry(:)
       TYPE(section_vals_type), POINTER                   :: sets
@@ -1206,12 +1235,14 @@ CONTAINS
       CPASSERT(.NOT. ASSOCIATED(kpoints%kp_env))
       sets => section_vals_get_subs_vals(bands, "KPOINT_SET")
       CALL section_vals_get(sets, n_repetition=nrep)
+      cart_hmat = cell%hmat
+      IF (cell%input_cell_canonicalized) cart_hmat = cell%input_hmat
       nold = kpoints%nkp
       nused = MAX(1, nold)
       ALLOCATE (points(3, nused), SOURCE=0.0_dp)
       IF (nold > 0) points(:, :) = kpoints%xkp
       DO irep = 1, nrep
-         CALL read_band_kpoint_set(sets, irep, cell, special, names, line)
+         CALL bs_build_kpath(sets, irep, cart_hmat, -1, special, names, line)
          BLOCK
             REAL(dp), ALLOCATABLE :: work(:, :)
             INTEGER :: j
@@ -1220,8 +1251,7 @@ CONTAINS
             work(:, 1:nused) = points(:, 1:nused)
             DO ik = 1, SIZE(line, 2)
                DO j = 1, nused
-                  diff = line(:, ik) - work(:, j)
-                  IF (MAXVAL(ABS(diff - ANINT(diff))) <= tolerance) EXIT
+                  IF (same_band_point(line(:, ik), work(:, j))) EXIT
                END DO
                IF (j <= nused) CYCLE
                nused = nused + 1
@@ -1258,10 +1288,9 @@ CONTAINS
       END DO
       kpoints%kp_sym => symmetry
       kpoints%nkp = nused
-      IF (nold <= 1) kpoints%kp_scheme = "GENERAL"
+      kpoints%kp_scheme = "GENERAL"
       kpoints%full_grid = .TRUE.
       kpoints%use_real_wfn = .FALSE.
-      kpoints%lattice_fft = lattice_fft_off
       kpoints%rskp_transform = rskp_backend_gemm
    END SUBROUTINE kpoint_add_band_samples
 

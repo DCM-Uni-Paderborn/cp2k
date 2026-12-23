@@ -127,11 +127,12 @@ CONTAINS
 !>        Collective over the QS communicator, including ranks without exchange data.
 !> \param qs_env Current SCF environment and ACE input.
 !> \param candidate Local SCF state is eligible for a convergence refresh.
+!> \param primary_upf UPF exchange is rebuilt on the primary basis near convergence.
 !> \return Whether the next SCF step must rebuild the projector.
 ! **************************************************************************************************
-   FUNCTION hfx_ace_requires_refresh(qs_env, candidate) RESULT(refresh)
+   FUNCTION hfx_ace_requires_refresh(qs_env, candidate, primary_upf) RESULT(refresh)
       TYPE(qs_environment_type), INTENT(IN), POINTER     :: qs_env
-      LOGICAL, INTENT(IN)                                :: candidate
+      LOGICAL, INTENT(IN)                                :: candidate, primary_upf
       LOGICAL                                            :: refresh
 
       INTEGER                                            :: contribution, exchange_state(4)
@@ -148,7 +149,10 @@ CONTAINS
          DO contribution = 1, SIZE(exchange, 1)
             IF (.NOT. exchange(contribution, 1)%use_ace) CYCLE
             IF (exchange(contribution, 1)%ace%convergence_rebuild) exchange_state(1) = 1
-            IF (exchange(contribution, 1)%ace%built) exchange_state(2) = 1
+            IF (exchange(contribution, 1)%ace%built) THEN
+               ! The build step (counter 1) evaluates full exchange. Only later steps reuse it.
+               IF (.NOT. primary_upf .OR. exchange(contribution, 1)%ace%step_counter > 1) exchange_state(2) = 1
+            END IF
          END DO
       END IF
       ! Exchange data and ACE caches need not be present on every rank. All ranks
@@ -156,6 +160,11 @@ CONTAINS
       CALL get_qs_env(qs_env, para_env=para_env)
       CALL para_env%max(exchange_state)
       IF (exchange_state(3) /= 0) RETURN
+      IF (primary_upf) THEN
+         ! Keep the usual rebuild schedule. Never accept a compressed final iteration.
+         refresh = exchange_state(2) /= 0 .AND. exchange_state(4) == 0
+         RETURN
+      END IF
       IF (exchange_state(1) /= 0) THEN
          IF (.NOT. ASSOCIATED(exchange)) RETURN
          IF (exchange_state(4) == 0) THEN

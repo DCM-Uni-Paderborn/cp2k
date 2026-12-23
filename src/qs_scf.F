@@ -981,7 +981,8 @@ CONTAINS
             ! Local convergence and energy-only decisions can differ between k-point groups.
             ! Every rank must enter the collective refresh decision in the same SCF step.
             IF (hfx_ace_requires_refresh(qs_env,.NOT. just_energy .AND. .NOT. should_stop .AND. &
-                                         scf_env%iter_delta < MAX(scf_control%eps_scf, SQRT(scf_control%eps_scf)))) THEN
+                                         scf_env%iter_delta < MAX(scf_control%eps_scf, SQRT(scf_control%eps_scf)), &
+                                         primary_upf=qs_upf_inverse_scf_active(ks_env) .AND. .NOT. dft_control%do_admm)) THEN
                ! Finish a nearly stationary frozen-operator iteration with full exchange.
                ! Keep the original SCF tolerance, iteration limit and external-stop handling.
                scf_env%iter_delta = MAX(scf_env%iter_delta, scf_control%eps_scf)

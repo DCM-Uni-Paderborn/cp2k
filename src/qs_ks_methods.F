@@ -1221,6 +1221,11 @@ CONTAINS
          ELSE
             ! ext_xc_section may contain a hfx section
             IF (ace_active) THEN
+               ! Build the full UPF exchange operator on entry and close to convergence.
+               IF (qs_upf_inverse_scf_active(ks_env) .AND. ASSOCIATED(qs_env%scf_env)) THEN
+                  IF (qs_env%scf_env%iter_count <= 1 .OR. &
+                      qs_env%scf_env%iter_delta < SQRT(qs_env%scf_control%eps_scf)) ace_rebuild_frequency = 1
+               END IF
                CALL hfx_ace_ks_matrix(qs_env, ks_matrix, rho, energy, calculate_forces, &
                                       just_energy, v_rspace_new, v_tau_rspace, &
                                       ace_rebuild_frequency, ext_xc_section=xc_section)

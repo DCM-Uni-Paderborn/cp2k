@@ -22,7 +22,6 @@ MODULE qs_band_structure
    USE cp_files,                        ONLY: close_file,&
                                               open_file
    USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit
-   USE cp_parser_methods,               ONLY: read_float_object
    USE dft_plus_u,                      ONLY: plus_u_kp_prepare,&
                                               tensorial_kp_projectors
    USE hfx_ri_rs_kp,                    ONLY: hfx_matrices_at_band_kpoints
@@ -33,19 +32,14 @@ MODULE qs_band_structure
                                               section_vals_val_get
    USE kinds,                           ONLY: default_string_length,&
                                               dp,&
-                                              int_8,&
-                                              max_line_length
+                                              int_8
    USE kpoint_methods,                  ONLY: kpoint_env_initialize,&
                                               kpoint_init_cell_index,&
                                               kpoint_initialize_mo_set,&
                                               kpoint_initialize_mos
-   USE kpoint_types,                    ONLY: get_kpoint_info,&
-                                              kpoint_create,&
-                                              kpoint_env_type,&
-                                              kpoint_release,&
-                                              kpoint_star_type,&
-                                              kpoint_sym_create,&
-                                              kpoint_type
+   USE kpoint_types,                    ONLY: &
+        bs_build_kpath, get_kpoint_info, kpoint_create, kpoint_env_type, kpoint_release, &
+        kpoint_star_type, kpoint_sym_create, kpoint_type, same_band_point
    USE kpoint_unfolding,                ONLY: unfolding_env_release,&
                                               unfolding_env_type,&
                                               unfolding_finish_set,&
@@ -53,10 +47,8 @@ MODULE qs_band_structure
                                               unfolding_process_batch,&
                                               unfolding_setup
    USE machine,                         ONLY: m_walltime
-   USE mathconstants,                   ONLY: twopi
    USE message_passing,                 ONLY: mp_para_env_type
-   USE physcon,                         ONLY: angstrom,&
-                                              evolt
+   USE physcon,                         ONLY: evolt
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_env_release,&
                                               qs_environment_type
@@ -77,7 +69,6 @@ MODULE qs_band_structure
    USE soc_spinor_output,               ONLY: write_spinor_bands
    USE soc_total_energy,                ONLY: abort_if_soc_settings_not_implemented,&
                                               spinors_of_scf_orbitals
-   USE string_utilities,                ONLY: uppercase
 
 !$ USE omp_lib, ONLY: omp_get_max_threads
 #include "./base/base_uses.f90"
@@ -258,103 +249,6 @@ CONTAINS
       IF (filename /= "" .AND. para_env%is_source()) CALL close_file(bs_data_unit)
 
    END SUBROUTINE do_calculate_band_structure
-
-! **************************************************************************************************
-!> \brief Read one KPOINT_SET, convert its special points to b-vector units and interpolate
-!>        the k-point line between them
-!> \param kpset KPOINT_SET section
-!> \param i_rep repetition of the KPOINT_SET section
-!> \param cart_hmat lattice of the CART_* units (columns are the lattice vectors, Bohr)
-!> \param unit_nr output unit for the k-point set summary
-!> \param kspecial (3, n_ptr) special points in b-vector units
-!> \param spname (n_ptr) special point names
-!> \param kpgeneral (3, npoints) k-points of the line in b-vector units
-! **************************************************************************************************
-   SUBROUTINE bs_build_kpath(kpset, i_rep, cart_hmat, unit_nr, kspecial, spname, kpgeneral)
-      TYPE(section_vals_type), POINTER                   :: kpset
-      INTEGER, INTENT(IN)                                :: i_rep
-      REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN)         :: cart_hmat
-      INTEGER, INTENT(IN)                                :: unit_nr
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
-         INTENT(OUT)                                     :: kspecial
-      CHARACTER(LEN=default_string_length), &
-         ALLOCATABLE, DIMENSION(:), INTENT(OUT)          :: spname
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
-         INTENT(OUT)                                     :: kpgeneral
-
-      CHARACTER(LEN=default_string_length)               :: ustr
-      CHARACTER(LEN=default_string_length), &
-         DIMENSION(:), POINTER                           :: strptr
-      CHARACTER(LEN=max_line_length)                     :: error_message
-      INTEGER                                            :: i, ik, ikk, ip, n_ptr, npline, npoints
-      REAL(KIND=dp), DIMENSION(3)                        :: kpptr
-
-      CALL section_vals_val_get(kpset, "NPOINTS", i_rep_section=i_rep, i_val=npline)
-      CALL section_vals_val_get(kpset, "UNITS", i_rep_section=i_rep, c_val=ustr)
-      CALL uppercase(ustr)
-      CALL section_vals_val_get(kpset, "SPECIAL_POINT", i_rep_section=i_rep, n_rep_val=n_ptr)
-      ALLOCATE (kspecial(3, n_ptr))
-      ALLOCATE (spname(n_ptr))
-      DO ip = 1, n_ptr
-         CALL section_vals_val_get(kpset, "SPECIAL_POINT", i_rep_section=i_rep, i_rep_val=ip, c_vals=strptr)
-         IF (SIZE(strptr(:), 1) == 4) THEN
-            spname(ip) = strptr(1)
-            DO i = 1, 3
-               CALL read_float_object(strptr(i + 1), kpptr(i), error_message)
-               IF (LEN_TRIM(error_message) > 0) CPABORT(TRIM(error_message))
-            END DO
-         ELSE IF (SIZE(strptr(:), 1) == 3) THEN
-            spname(ip) = "not specified"
-            DO i = 1, 3
-               CALL read_float_object(strptr(i), kpptr(i), error_message)
-               IF (LEN_TRIM(error_message) > 0) CPABORT(TRIM(error_message))
-            END DO
-         ELSE
-            CPABORT("Input SPECIAL_POINT invalid")
-         END IF
-         SELECT CASE (ustr)
-         CASE ("B_VECTOR")
-            kspecial(1:3, ip) = kpptr(1:3)
-         CASE ("CART_ANGSTROM")
-            kspecial(1:3, ip) = (kpptr(1)*cart_hmat(1, 1:3) + &
-                                 kpptr(2)*cart_hmat(2, 1:3) + &
-                                 kpptr(3)*cart_hmat(3, 1:3))/twopi*angstrom
-         CASE ("CART_BOHR")
-            kspecial(1:3, ip) = (kpptr(1)*cart_hmat(1, 1:3) + &
-                                 kpptr(2)*cart_hmat(2, 1:3) + &
-                                 kpptr(3)*cart_hmat(3, 1:3))/twopi
-         CASE DEFAULT
-            CPABORT("Unknown unit <"//TRIM(ustr)//"> specified for k-point definition")
-         END SELECT
-      END DO
-      IF (n_ptr < 1 .OR. npline < 0) CPABORT("Invalid band structure k-point set.")
-      npoints = (n_ptr - 1)*npline + 1
-      CPASSERT(npoints >= 1)
-
-      ALLOCATE (kpgeneral(3, npoints))
-      kpgeneral(1:3, 1) = kspecial(1:3, 1)
-      ikk = 1
-      DO ik = 2, n_ptr
-         DO ip = 1, npline
-            ikk = ikk + 1
-            kpgeneral(1:3, ikk) = kspecial(1:3, ik - 1) + &
-                                  REAL(ip, KIND=dp)/REAL(npline, KIND=dp)* &
-                                  (kspecial(1:3, ik) - kspecial(1:3, ik - 1))
-         END DO
-      END DO
-
-      IF (unit_nr > 0) THEN
-         WRITE (UNIT=unit_nr, FMT="(T2,A,I4,T71,I10)") &
-            "KPOINTS| Number of k-points in set ", i_rep, npoints
-         WRITE (UNIT=unit_nr, FMT="(T2,A)") &
-            "KPOINTS| In units of b-vector [2pi/Bohr]"
-         DO ip = 1, n_ptr
-            WRITE (UNIT=unit_nr, FMT="(T2,A,I5,1X,A11,3(1X,F12.6))") &
-               "KPOINTS| Special point ", ip, ADJUSTL(TRIM(spname(ip))), kspecial(1:3, ip)
-         END DO
-      END IF
-
-   END SUBROUTINE bs_build_kpath
 
 ! **************************************************************************************************
 !> \brief Write the header of one k-point set (its special points) to the band structure file
@@ -767,6 +661,7 @@ CONTAINS
       CALL do_general_diag_kp(matrix_ks_bands, matrix_s, kpoint, scf_env, scf_control, .FALSE., &
                               diis_step, &
                               potential=potential, hfx_matrix=hfx_matrix)
+      IF (original_upf) CALL copy_scf_occupations(scf_kpoints, kpoint, source_indices)
       IF (ALLOCATED(hfx_matrix)) THEN
          CALL dbcsr_deallocate_matrix_set(matrix_ks_bands)
          DO ispin = 1, SIZE(hfx_matrix, 2)
@@ -822,21 +717,6 @@ CONTAINS
          IF (indices(ik) == 0) CPABORT("USPP or PAW post-SCF k points must belong to the SCF mesh.")
       END DO
    END SUBROUTINE match_scf_kpoints
-
-! **************************************************************************************************
-!> \brief Compare reduced coordinates modulo reciprocal lattice vectors.
-!> \param left ...
-!> \param right ...
-!> \return ...
-! **************************************************************************************************
-   PURE LOGICAL FUNCTION same_band_point(left, right) RESULT(same)
-      REAL(dp), INTENT(IN)                               :: left(3), right(3)
-
-      REAL(dp)                                           :: difference(3)
-
-      difference = left - right
-      same = MAXVAL(ABS(difference - ANINT(difference))) <= 128.0_dp*EPSILON(1.0_dp)
-   END FUNCTION same_band_point
 
 ! **************************************************************************************************
 !> \brief Preserve SCF occupations and chemical potentials when sampling its eigenstates.
