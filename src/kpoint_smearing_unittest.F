@@ -73,11 +73,11 @@ PROGRAM kpoint_smearing_unittest
       ERROR STOP "Disabled smearing produced an edge status"
    END IF
 
+   CALL test_zero_weight_fermi_level()
+   CALL test_empty_spin()
    CALL test_fixed_n_smearing_response()
    CALL test_fixed_spin_populations()
-   CALL test_empty_spin()
    CALL test_particle_count_precision()
-   CALL test_zero_weight_fermi_level()
    CALL remove_all_references()
 
 CONTAINS

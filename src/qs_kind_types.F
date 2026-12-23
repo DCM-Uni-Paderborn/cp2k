@@ -2010,9 +2010,17 @@ CONTAINS
          END IF
          CALL uppercase(potential_type)
          IF (potential_type == "UPF") THEN
-            upf_file_name = potential_name
-            IF (potential_fn_kind /= "-") upf_file_name = potential_fn_kind
-            IF (upf_file_name == "" .OR. upf_file_name == "UPF") THEN
+            IF (potential_fn_kind /= "-") THEN
+               upf_file_name = potential_fn_kind
+            ELSE IF (explicit) THEN
+               upf_file_name = potential_name
+               IF (SIZE(tmpstringlist) == 1) THEN
+                  tmp = potential_name
+                  CALL uppercase(tmp)
+                  IF (tmp == "UPF") upf_file_name = ""
+               END IF
+            END IF
+            IF (upf_file_name == "") THEN
                CPABORT("UPF needs POTENTIAL_FILE_NAME or POTENTIAL UPF <FILE>")
             END IF
          END IF

@@ -1660,10 +1660,7 @@ CONTAINS
       ! a three point interpolation based on the energy
       qs_ot_env(1)%line_search_count = qs_ot_env(1)%line_search_count + 1
       count = qs_ot_env(1)%line_search_count
-      IF (count > SIZE(qs_ot_env(1)%ot_pos) .OR. &
-          (count == SIZE(qs_ot_env(1)%ot_pos) .AND. .NOT. real_fixed_search)) THEN
-         CPABORT("Mermin derivative line search exceeded its trial limit")
-      END IF
+      CPASSERT(count <= SIZE(qs_ot_env(1)%ot_pos))
       qs_ot_env(1)%ot_energy(count) = qs_ot_env(1)%etotal
       energy_resolution = 16.0_dp*EPSILON(1.0_dp)* &
                           MAX(1.0_dp, ABS(qs_ot_env(1)%ot_energy(1)), ABS(qs_ot_env(1)%etotal))
@@ -1673,6 +1670,9 @@ CONTAINS
          IF (use_three_point_mermin_search(qs_ot_env) .OR. real_fixed_search) THEN
             IF (qs_ot_env(1)%gradient < 0.0_dp .AND. &
                 ABS(qs_ot_env(1)%gradient*qs_ot_env(1)%ds_min*0.8_dp) <= energy_resolution) THEN
+               ! A previous interpolation may have reduced the trial step below numerical resolution.
+               ! Start the derivative search at least at the requested step size.
+               qs_ot_env(1)%ds_min = MAX(qs_ot_env(1)%ds_min, qs_ot_env(1)%settings%ds_min)
                qs_ot_env(1)%ot_grad(1) = qs_ot_env(1)%gradient
             END IF
          END IF
@@ -1687,11 +1687,17 @@ CONTAINS
                                            qs_ot_env(1)%ot_pos(count + 1), derivative_accepted)
             pos = qs_ot_env(1)%ot_pos(count + 1)
          ELSE
+            pos = qs_ot_env(1)%ot_pos(count)
+            derivative_accepted = .FALSE.
+         END IF
+         IF (.NOT. derivative_accepted .AND. ANY(pos == qs_ot_env(1)%ot_pos(1:count))) THEN
             ! Return an evaluated point within the energy resolution if bracketing stalls.
             ! The SCF iteration still has to satisfy its physical convergence criterion.
             best_index = MINLOC(ABS(qs_ot_env(1)%ot_grad(1:count)), DIM=1, &
                                 MASK=qs_ot_env(1)%ot_energy(1:count) <= qs_ot_env(1)%ot_energy(1) + energy_resolution)
             pos = qs_ot_env(1)%ot_pos(best_index)
+            ! The selected point need not satisfy the curvature test. Restart the CG history.
+            qs_ot_env(1)%ot_grad(1) = 0.0_dp
             derivative_accepted = .TRUE.
          END IF
          qs_ot_env(1)%energy_only = .FALSE.
