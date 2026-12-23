@@ -64,6 +64,7 @@ MODULE qs_ks_methods
                                               hfx_ks_matrix_kp
    USE hfx_types,                       ONLY: hfx_type
    USE input_constants,                 ONLY: do_potential_id,&
+                                              do_potential_short,&
                                               do_ppl_grid,&
                                               outer_scf_becke_constraint,&
                                               outer_scf_hirshfeld_constraint,&
@@ -145,6 +146,8 @@ MODULE qs_ks_methods
    USE qs_sccs,                         ONLY: sccs,&
                                               sccs_core_fill_coefficients
    USE qs_scf_types,                    ONLY: qs_scf_env_type
+   USE qs_upf_inverse_admm_charge,      ONLY: qs_upf_admm_finish,&
+                                              qs_upf_admm_project
    USE qs_upf_inverse_core,             ONLY: qs_upf_inverse_core_force
    USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
                                               qs_upf_inverse_scf_add_paw,&
@@ -237,7 +240,7 @@ CONTAINS
          native_gapw_composite_direct_ao, native_gapw_composite_reference, &
          native_gapw_periodic_atom_composite, native_grid_diagnostics, native_grid_use_cuda, &
          native_skala_evaluator, native_skala_restore_exc
-      LOGICAL :: paw_composite_representation, rigpw, use_gauxc_matrix, use_virial
+      LOGICAL :: paw_composite_representation, rigpw, upf_charge_admm, use_gauxc_matrix, use_virial
       LOGICAL, SAVE :: native_grid_cpu_kpoints_warned = .FALSE.
       REAL(KIND=dp) :: ecore_ppl, edisp, ee_ener, ekin_mol, mulliken_order_p, &
          native_skala_composite_contraction, native_skala_composite_rho_contraction, &
@@ -416,7 +419,12 @@ CONTAINS
       gapw = dft_control%qs_control%gapw
       gapw_xc = dft_control%qs_control%gapw_xc
       ! Inverse GAPW_XC has its own density and atom operators, assembled with the native PW XC.
-      IF (qs_upf_inverse_scf_active(ks_env)) gapw_xc = .FALSE.
+      upf_charge_admm = .FALSE.
+      IF (qs_upf_inverse_scf_active(ks_env)) THEN
+         gapw_xc = .FALSE.
+         CALL get_ks_env(ks_env, upf_inverse=upf_state)
+         upf_charge_admm = upf_state%charge_admm
+      END IF
       IF (gapw_xc .AND. gapw) THEN
          CPABORT(" GAPW and GAPW_XC are not compatible")
       END IF
@@ -634,7 +642,9 @@ CONTAINS
             CALL hfx_admm_init(qs_env, calculate_forces)
          END IF
 
-         IF (dft_control%do_admm_mo) THEN
+         IF (upf_charge_admm) THEN
+            CALL qs_upf_admm_project(qs_env, upf_state, nspins)
+         ELSE IF (dft_control%do_admm_mo) THEN
             IF (qs_env%run_rtp) THEN
                CALL rtp_admm_calc_rho_aux(qs_env)
             ELSE
@@ -657,7 +667,12 @@ CONTAINS
       ! *** associates v_rspace_new if the xc potential needs to be computed.
       ! If we do wavefunction fitting, we need the vxc_potential in the auxiliary basis set
       vscale = 1.0_dp
-      IF (dft_control%do_admm) THEN
+      IF (upf_charge_admm) THEN
+         CALL get_qs_env(qs_env, admm_env=admm_env)
+         xc_section => admm_env%xc_section_primary
+         energy%exc_aux_fit = 0.0_dp
+         energy%exc1_aux_fit = 0.0_dp
+      ELSE IF (dft_control%do_admm) THEN
          CALL get_qs_env(qs_env, admm_env=admm_env)
          xc_section => admm_env%xc_section_aux
          CALL get_admm_env(admm_env, rho_aux_fit=rho_struct)
@@ -1117,9 +1132,16 @@ CONTAINS
                    ri%orb_basis_type /= MERGE('AUX_FIT', 'ORB    ', dft_control%do_admm)) THEN
                   CPABORT("USPP and PAW exchange requires RI-RHO with the selected exchange basis")
                END IF
-               IF (ri%ri_metric%potential_type /= do_potential_id) THEN
-                  CPABORT("USPP and PAW exchange requires RI_METRIC IDENTITY")
-               END IF
+               SELECT CASE (ri%ri_metric%potential_type)
+               CASE (do_potential_short)
+                  IF (ri%ri_metric%omega <= 0.0_dp) THEN
+                     CPABORT("RI_METRIC SHORTRANGE requires positive OMEGA")
+                  END IF
+               CASE (do_potential_id)
+                  CONTINUE
+               CASE DEFAULT
+                  CPABORT("USPP and PAW exchange requires RI_METRIC IDENTITY or SHORTRANGE")
+               END SELECT
             END ASSOCIATE
          END DO
          CALL qs_upf_inverse_scf_paw_evaluate(ks_env, xc_section, paw_energies, exchange)
@@ -1150,7 +1172,12 @@ CONTAINS
 
       IF (do_hfx) THEN
          IF (ace_active .AND. qs_upf_inverse_scf_active(ks_env)) THEN
-            CPABORT("ACE for USPP and PAW is not implemented yet")
+            IF (dft_control%do_admm) CPABORT("ACE with ADMM for USPP and PAW is not implemented yet")
+            ! Rebuild on entry and as the density approaches convergence.
+            IF (ASSOCIATED(qs_env%scf_env)) THEN
+               IF (qs_env%scf_env%iter_count <= 1 .OR. &
+                   qs_env%scf_env%iter_delta < SQRT(qs_env%scf_control%eps_scf)) ace_rebuild_frequency = 1
+            END IF
          END IF
          IF (do_kpoints) THEN
             IF (ace_active) THEN
@@ -1162,12 +1189,28 @@ CONTAINS
          ELSE
             ! ext_xc_section may contain a hfx section
             IF (ace_active) THEN
-               CALL hfx_ace_ks_matrix(qs_env, ks_matrix, rho, energy, calculate_forces, &
-                                      just_energy, v_rspace_new, v_tau_rspace, &
-                                      ace_rebuild_frequency, ext_xc_section=xc_section)
+               BLOCK
+                  LOGICAL :: ace_compressed
+
+                  CALL hfx_ace_ks_matrix(qs_env, ks_matrix, rho, energy, calculate_forces, &
+                                         just_energy, v_rspace_new, v_tau_rspace, &
+                                         ace_rebuild_frequency, ext_xc_section=xc_section, compressed=ace_compressed)
+                  IF (qs_upf_inverse_scf_active(ks_env) .AND. ASSOCIATED(qs_env%scf_env)) THEN
+                     qs_env%scf_env%ace_compressed = ace_compressed
+                  END IF
+               END BLOCK
             ELSE
                CALL hfx_ks_matrix(qs_env, ks_matrix, rho, energy, calculate_forces, &
                                   just_energy, v_rspace_new, v_tau_rspace, ext_xc_section=xc_section)
+            END IF
+         END IF
+         IF (upf_charge_admm) THEN
+            CALL qs_upf_admm_finish(qs_env, upf_state, calculate_forces, energy%exc_aux_fit, energy%exc1_aux_fit)
+            IF (calculate_forces .AND. dft_control%qs_control%gapw_xc) THEN
+               CALL get_qs_env(qs_env, rho=rho_struct)
+               NULLIFY (rho1)
+               CALL accint_weight_force(qs_env, rho_struct, rho1, 0, xc_section, model_info=model_info)
+               NULLIFY (rho_struct)
             END IF
          END IF
       END IF !do_hfx
@@ -1484,7 +1527,9 @@ CONTAINS
          IF (qs_env%run_rtp) THEN
             CALL rtp_admm_merge_ks_matrix(qs_env)
          ELSE
-            IF (.NOT. (do_kpoints .AND. qs_upf_inverse_scf_active(ks_env))) CALL admm_mo_merge_ks_matrix(qs_env)
+            IF (.NOT. upf_charge_admm .AND. .NOT. (do_kpoints .AND. qs_upf_inverse_scf_active(ks_env))) THEN
+               CALL admm_mo_merge_ks_matrix(qs_env)
+            END IF
          END IF
       ELSE IF (dft_control%do_admm_dm) THEN
          CALL admm_dm_merge_ks_matrix(qs_env)
@@ -1505,7 +1550,7 @@ CONTAINS
       END IF
 
       ! ADMM overlap forces
-      IF (calculate_forces .AND. dft_control%do_admm) THEN
+      IF (calculate_forces .AND. dft_control%do_admm .AND. .NOT. upf_charge_admm) THEN
          IF (do_kpoints) THEN
             CALL calc_admm_ovlp_forces_kp(qs_env)
          ELSE
