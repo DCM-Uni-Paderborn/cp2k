@@ -1157,6 +1157,12 @@ CONTAINS
       converged = inner_loop_converged .AND. outer_loop_converged
       total_scf_steps = total_steps
 
+      IF (converged .AND. scf_env%relax_multiplicity_failed) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "RELAX_MULTIPLICITY: degenerate orbitals, no common level of both spins gives "// &
+                       "the right number of electrons. Use SCF%SMEAR.")
+      END IF
+
       IF (dft_control%qs_control%cdft) THEN
          dft_control%qs_control%cdft_control%total_steps = &
             dft_control%qs_control%cdft_control%total_steps + total_steps
@@ -2061,7 +2067,10 @@ CONTAINS
                CPABORT("Inverse Bloch SCF requires STANDARD diagonalization or OT")
             END SELECT
             IF (.NOT. kpoints%native_density_seeded) THEN
-               CALL qs_upf_inverse_scf_core(qs_env%ks_env)
+               CALL qs_upf_inverse_scf_core(qs_env%ks_env, symmetrize_guess= &
+                                            scf_env%method == ot_method_nr .AND. scf_control%density_guess == atomic_guess .AND. &
+                                            kpoints%symmetry .AND. .NOT. kpoints%full_grid .AND. &
+                                            .NOT. (dft_control%smear .OR. scf_control%smear%do_smear))
                CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks_kp, matrix_metric_kp=matrix_s_kp)
                DO
                   kp_diis_step = .FALSE.
@@ -2087,7 +2096,8 @@ CONTAINS
                CALL qs_rho_update_rho(rho, qs_env=qs_env)
                CALL qs_ks_did_change(qs_env%ks_env, rho_changed=.TRUE.)
             ELSE
-               native_restart = scf_control%density_guess == restart_guess
+               native_restart = kpoints%native_restart_pending
+               kpoints%native_restart_pending = .FALSE.
                CALL kpoint_density_state_restore(kpoints)
             END IF
          END IF
@@ -2313,6 +2323,7 @@ CONTAINS
                ! Restore the fixed OT ranks before validating or reconstructing the active space.
                IF (.NOT. do_smear) THEN
                   CALL qs_kpoint_set_fixed_occupations(kpoints)
+                  scf_env%relax_multiplicity_failed = .FALSE.
                END IF
                kpoint_mos_initialized = qs_kpoint_mos_initialized( &
                                         kpoints, require_full_space=do_smear)

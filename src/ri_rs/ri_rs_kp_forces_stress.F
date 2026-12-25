@@ -1218,9 +1218,10 @@ CONTAINS
       ALLOCATE (integral_workspace(0:omp_get_max_threads() - 1), &
                 derivative_workspace(0:omp_get_max_threads() - 1))
       !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_context, integral_workspace, &
-      !$OMP        derivative_workspace)
-      CALL three_centre_workspace_create(integral_workspace(omp_get_thread_num()), integral_context)
-      CALL three_centre_workspace_create(derivative_workspace(omp_get_thread_num()), &
+      !$OMP        derivative_workspace) PRIVATE(thread)
+      thread = omp_get_thread_num()
+      CALL three_centre_workspace_create(integral_workspace(thread), integral_context)
+      CALL three_centre_workspace_create(derivative_workspace(thread), &
                                          integral_context, derivative_order=1)
       !$OMP END PARALLEL
       ALLOCATE (dE_dR_thread(3, ri_rs_kp%ri_rs%n_atom, 0:omp_get_max_threads() - 1), &
@@ -1271,9 +1272,10 @@ CONTAINS
                                 INT(n_owned_unique_blocks, int_8), next_progress, start_time)
       dE_dR(:, :) = dE_dR + SUM(dE_dR_thread, DIM=3)
       virial(:, :) = virial + SUM(virial_thread, DIM=3)
-      !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_workspace, derivative_workspace)
-      CALL three_centre_workspace_release(integral_workspace(omp_get_thread_num()))
-      CALL three_centre_workspace_release(derivative_workspace(omp_get_thread_num()))
+      !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_workspace, derivative_workspace) PRIVATE(thread)
+      thread = omp_get_thread_num()
+      CALL three_centre_workspace_release(integral_workspace(thread))
+      CALL three_centre_workspace_release(derivative_workspace(thread))
       !$OMP END PARALLEL
       CALL three_centre_context_release(integral_context)
 
@@ -1634,7 +1636,7 @@ CONTAINS
                                                             virial_thread(:, :, 0:)
 
       INTEGER :: block_functions(2), block_sets(2), exchanged_op, first_column, i_operation, &
-         i_orbit_block, i_shell, j_shell, kind_c, n_der, n_orbit_blocks, unique(9)
+         i_orbit_block, i_shell, j_shell, kind_c, n_der, n_orbit_blocks, thread, unique(9)
       INTEGER, ALLOCATABLE                               :: der_index(:), maps(:, :), &
                                                             orbit_block(:, :)
       LOGICAL                                            :: screened
@@ -1681,14 +1683,15 @@ CONTAINS
          !$OMP TASK DEFAULT(NONE) FIRSTPRIVATE(i_orbit_block, i_operation, block_prefactor) &
          !$OMP SHARED(ri_rs_kp, space_group, orbit_block, grid, first_column, block_sets, &
          !$OMP unique_integrals, deriv, der_index, n_der, block_max, pair_bound, threshold, &
-         !$OMP pair_weight_buffer, dE_dR_thread, virial_thread)
+         !$OMP pair_weight_buffer, dE_dR_thread, virial_thread) PRIVATE(thread)
+         thread = omp_get_thread_num()
          CALL add_forces_stress_of_orbit_block(ri_rs_kp, space_group, i_operation, orbit_block(:, i_orbit_block), &
                                                grid, first_column, block_sets, unique_integrals, &
                                                deriv(:, 1:n_der), der_index(1:n_der), block_max, pair_bound, &
                                                threshold, block_prefactor, &
-                                               pair_weight_buffer(:, omp_get_thread_num()), &
-                                               dE_dR_thread(:, :, omp_get_thread_num()), &
-                                               virial_thread(:, :, omp_get_thread_num()))
+                                               pair_weight_buffer(:, thread), &
+                                               dE_dR_thread(:, :, thread), &
+                                               virial_thread(:, :, thread))
          !$OMP END TASK
       END DO
       !$OMP TASKWAIT
@@ -3087,7 +3090,8 @@ CONTAINS
          max_ri_per_atom, n_active_cells, n_ao, n_cells_d, n_cubes(3), n_images, n_own, n_P, &
          n_points, n_rank_groups, n_ranks_in_rank_group, n_rows, n_selected, next_progress, &
          rank_in_rank_group, rows_per_chunk, selected_points(points_per_cube), thread, value_offset
-      INTEGER(KIND=int_8)                                :: n_done, n_done_now, n_own_cubes
+      INTEGER(KIND=int_8)                                :: n_done, n_done_now, n_own_cubes, &
+                                                            n_total_cubes
       INTEGER, ALLOCATABLE :: cell_entry(:), cell_row(:), cell_start(:, :), col_offset(:), &
          entry_cell(:), entry_start(:, :), image_atom(:), image_cell(:), image_first_k(:), &
          image_n_rows(:), kind_of_atom(:), lattice_value_start(:), n_per_cell(:, :), &
@@ -3249,8 +3253,9 @@ CONTAINS
       IF (ri_rs_kp%ri_rs%cutoff_radius_ri_ao > 0.0_dp) ao_radius(:) = ri_rs_kp%ri_rs%cutoff_radius_ri_ao
 
       n_cubes(:) = (settings%counts + points_per_cube_edge - 1)/points_per_cube_edge
-      n_own_cubes = (PRODUCT(INT(n_cubes, int_8)) - rank_in_rank_group + n_ranks_in_rank_group - &
-                     1)/n_ranks_in_rank_group
+      ! ifort can distribute the PRODUCT reduction instead of the cube loop in an OpenMP DO.
+      n_total_cubes = PRODUCT(INT(n_cubes, int_8))
+      n_own_cubes = (n_total_cubes - rank_in_rank_group + n_ranks_in_rank_group - 1)/n_ranks_in_rank_group
       ALLOCATE (dE_dR_thread(3, ri_rs_kp%ri_rs%n_atom, 0:omp_get_max_threads() - 1), SOURCE=0.0_dp)
       ALLOCATE (virial_thread(3, 3, 0:omp_get_max_threads() - 1), SOURCE=0.0_dp)
       n_done = 0
@@ -3260,7 +3265,7 @@ CONTAINS
       !$OMP PARALLEL DEFAULT(NONE) SHARED(ri_rs_kp, cell, active_cells, row_start, rows_of, &
       !$OMP        value_start, ao_values, ao_gradients, cells_d, settings, aux_potentials, &
       !$OMP        envelopes, threshold, cutoffs, entry_start, cell_start, cell_row, cell_entry, &
-      !$OMP        B_lattice, lattice_value_start, first_l, last_l, n_own, n_cubes, &
+      !$OMP        B_lattice, lattice_value_start, first_l, last_l, n_own, n_cubes, n_total_cubes, &
       !$OMP        n_ranks_in_rank_group, rank_in_rank_group, prefactor, &
       !$OMP        dE_dR_thread, virial_thread, n_done, next_progress, start_time, n_own_cubes, &
       !$OMP        ao_radius, n_active_cells, n_cells_d, kind_of_atom, max_ao_per_atom, &
@@ -3282,7 +3287,7 @@ CONTAINS
                 image_center(3, n_active_cells*ri_rs_kp%ri_rs%n_atom), &
                 val_g(points_per_cube*max_ao_per_atom), grad_g(3*points_per_cube*max_ao_per_atom))
       !$OMP DO SCHEDULE(DYNAMIC)
-      DO cube = rank_in_rank_group, INT(PRODUCT(INT(n_cubes, int_8)) - 1), n_ranks_in_rank_group
+      DO cube = rank_in_rank_group, INT(n_total_cubes - 1), n_ranks_in_rank_group
          !$OMP ATOMIC CAPTURE
          n_done = n_done + 1
          n_done_now = n_done
@@ -3501,6 +3506,7 @@ CONTAINS
       IF (ALLOCATED(B_sub)) DEALLOCATE (B_sub)
       IF (ALLOCATED(X)) DEALLOCATE (X)
       !$OMP END PARALLEL
+      CPASSERT(n_done == n_own_cubes)
       CALL write_ri_rs_progress(ri_rs_kp%ri_rs%unit_nr, 'd_lP quadrature cubes (rank 0)', &
                                 n_own_cubes, n_own_cubes, next_progress, start_time)
       dE_dR(:, :) = dE_dR + SUM(dE_dR_thread, DIM=3)

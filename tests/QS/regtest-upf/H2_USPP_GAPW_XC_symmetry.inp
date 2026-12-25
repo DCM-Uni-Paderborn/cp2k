@@ -33,8 +33,9 @@
     &SCF
       @IF ${MERMIN-0} == 1
       ADDED_MOS AUTO
-      EPS_SCF 1.E-6
-      SCF_GUESS CORE
+      ! The temperature change on restart resolves the first-order error in the occupations.
+      EPS_SCF 1.E-9
+      SCF_GUESS ${MERMIN_GUESS-CORE}
       &OT
         ALGORITHM IRAC
         ENERGIES
@@ -47,7 +48,7 @@
         ROTATION
       &END OT
       &SMEAR
-        ELECTRONIC_TEMPERATURE 8000
+        ELECTRONIC_TEMPERATURE ${MERMIN_T-8000}
         METHOD FERMI_DIRAC
       &END SMEAR
       @ENDIF

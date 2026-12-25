@@ -14,7 +14,8 @@ PROGRAM kpsym_unittest
                                               kpoint_star_density,&
                                               kpoint_star_operator,&
                                               kpoint_star_operator_defect,&
-                                              kpoint_star_orbitals
+                                              kpoint_star_orbitals,&
+                                              kpoint_star_symmetrize_guess
    USE kpoint_mo_symmetry_methods,      ONLY: kpoint_cell_gauge_action,&
                                               kpoint_halfturn_symmetry
    USE kpoint_types,                    ONLY: kpoint_star_type,&
@@ -449,6 +450,14 @@ CONTAINS
             END IF
          END IF
       END DO
+      ! The fourth operation fixes k modulo a reciprocal lattice vector and conjugates H.
+      ! The two other arms of the star do not belong to this average.
+      sym%rotp(4) = -1
+      sym%xkp(1, 4) = kpoint%xkp(1, 1) + 1.0_dp
+      CALL kpoint_star_symmetrize_guess(map, 1, reduced(:, :, 1))
+      IF (MAXVAL(ABS(reduced(:, :, 1) - REAL(reference(:, :, 1), dp))) > 1.e-12_dp) THEN
+         ERROR STOP 'The initial Hamiltonian does not respect the little group'
+      END IF
       CALL check_auxiliary_star(kpoint, .FALSE.)
       CALL check_auxiliary_star(kpoint, .FALSE., original_atom_positions=.TRUE.)
       ! A fixed-point operation is usable independently of Brillouin-zone reduction.

@@ -17,6 +17,7 @@ MODULE hirshfeld_methods
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind
    USE cell_types,                      ONLY: cell_type,&
+                                              image_bounds_from_matrices,&
                                               pbc
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_result_methods,               ONLY: cp_results_erase,&
@@ -66,6 +67,8 @@ MODULE hirshfeld_methods
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hirshfeld_methods'
    REAL(dp), PARAMETER, PRIVATE :: hirshfeld_shape_floor = 1.0e-12_dp
+   ! Bound screening error relative to the smallest promolecule used in the grid division.
+   REAL(dp), PARAMETER, PRIVATE :: gaussian_screen = hirshfeld_shape_floor*EPSILON(1.0_dp)
 
    PUBLIC :: create_shape_function, comp_hirshfeld_charges, &
              comp_hirshfeld_i_charges, write_hirshfeld_charges, &
@@ -443,8 +446,6 @@ CONTAINS
 !> \brief Partition density where the Gaussian promolecule is below the division threshold.
 !>        Scale positive reference Gaussians by their largest logarithm at each point. The
 !>        resulting atomic weights sum to one even when the unscaled references underflow.
-!>        Periodic images are bounded relative to a known reference term at squared machine
-!>        precision. The accepted density and the ordinary resolved-grid partition are unchanged.
 !> \param qs_env Atomic positions and periodic cell.
 !> \param hirshfeld_env Gaussian reference shapes, populations and their normalization grid.
 !> \param density Complete spin densities on that grid.
@@ -456,16 +457,19 @@ CONTAINS
       TYPE(pw_r3d_rs_type), INTENT(IN)                   :: density(:)
       REAL(dp), INTENT(INOUT)                            :: charges(:, :)
 
-      INTEGER                                            :: atom, axis, image(3), ix, iy, iz, jx, &
-                                                            jy, jz, kind, lower(3), natom, spin, &
-                                                            upper(3)
+      REAL(dp), PARAMETER :: relative_cutoff = -2.0_dp*LOG(EPSILON(1.0_dp))
+
+      INTEGER                                            :: atom, image(3), ix, iy, iz, jx, jy, jz, &
+                                                            kind, lower(3), natom, spin, upper(3)
       LOGICAL, ALLOCATABLE                               :: active(:)
-      REAL(dp) :: displacement(3), exponent, fractional(3), inverse_norm(3), largest, point(3), &
-         radius, reference, relative_cutoff, total
+      REAL(dp)                                           :: condition_bound, displacement(3), &
+                                                            exponent, fractional(3), largest, &
+                                                            point(3), radius, reference, total
       REAL(dp), ALLOCATABLE                              :: alpha(:), logarithm(:), tails(:, :), &
-                                                            weights(:)
+                                                            weights(:), wrapped_log(:)
       TYPE(cell_type), POINTER                           :: cell
       TYPE(particle_type), POINTER                       :: atoms(:)
+      REAL(dp)                                           :: rho(SIZE(density))
 
       IF (hirshfeld_env%shape_function_type /= shape_function_gaussian) RETURN
       ! Signed reference populations do not define a positive stockholder partition.
@@ -474,7 +478,7 @@ CONTAINS
       CALL get_qs_env(qs_env, cell=cell, particle_set=atoms)
       natom = SIZE(atoms)
       CPASSERT(ALL(SHAPE(charges) == [natom, SIZE(density)]))
-      ALLOCATE (alpha(natom), logarithm(natom), active(natom), weights(natom), tails(natom, SIZE(density)))
+      ALLOCATE (alpha(natom), logarithm(natom), active(natom), weights(natom), wrapped_log(natom), tails(natom, SIZE(density)))
       active(:) = hirshfeld_env%charges > 0.0_dp
       DO atom = 1, natom
          kind = atoms(atom)%atomic_kind%kind_number
@@ -485,36 +489,37 @@ CONTAINS
          CPASSERT(hirshfeld_env%kind_shape_fn(kind)%coef(1) > 0.0_dp)
          logarithm(atom) = LOG(hirshfeld_env%charges(atom)) + LOG(hirshfeld_env%kind_shape_fn(kind)%coef(1))
       END DO
-      inverse_norm = SQRT(SUM(cell%h_inv**2, DIM=2))
-      relative_cutoff = -2.0_dp*LOG(EPSILON(1.0_dp))
+      condition_bound = MAX(1.0_dp, SUM(ABS(cell%hmat))*SUM(ABS(cell%h_inv)))
       tails = 0.0_dp
       ASSOCIATE (grid => density(1)%pw_grid)
          DO iz = LBOUND(density(1)%array, 3), UBOUND(density(1)%array, 3)
             DO iy = LBOUND(density(1)%array, 2), UBOUND(density(1)%array, 2)
                DO ix = LBOUND(density(1)%array, 1), UBOUND(density(1)%array, 1)
                   IF (hirshfeld_env%fnorm%array(ix, iy, iz) > hirshfeld_shape_floor) CYCLE
+                  DO spin = 1, SIZE(density)
+                     rho(spin) = density(spin)%array(ix, iy, iz)
+                  END DO
+                  IF (ALL(rho == 0.0_dp)) CYCLE
                   point = MATMUL(grid%dh, REAL([ix, iy, iz] - grid%bounds(1, :), dp))
+                  ! A wrapped image bounds the search even if it is not the closest in a skew cell.
                   reference = -HUGE(0.0_dp)
                   DO atom = 1, natom
                      IF (.NOT. active(atom)) CYCLE
                      displacement = pbc(point - atoms(atom)%r, cell)
-                     reference = MAX(reference, logarithm(atom) - alpha(atom)*SUM(displacement**2))
+                     wrapped_log(atom) = logarithm(atom) - alpha(atom)*SUM(displacement**2)
+                     reference = MAX(reference, wrapped_log(atom))
                   END DO
                   largest = reference
                   weights = 0.0_dp
                   DO atom = 1, natom
                      IF (.NOT. active(atom)) CYCLE
+                     IF (cell%orthorhombic .AND. wrapped_log(atom) < reference - relative_cutoff) CYCLE
                      total = logarithm(atom) - reference + relative_cutoff
                      IF (total < 0.0_dp) CYCLE
                      radius = SQRT(total/alpha(atom))
                      fractional = MATMUL(cell%h_inv, point - atoms(atom)%r)
-                     lower = 0
-                     upper = 0
-                     DO axis = 1, 3
-                        IF (cell%perd(axis) == 0) CYCLE
-                        lower(axis) = CEILING(fractional(axis) - radius*inverse_norm(axis))
-                        upper(axis) = FLOOR(fractional(axis) + radius*inverse_norm(axis))
-                     END DO
+                     CALL image_bounds_from_matrices(cell%hmat, cell%h_inv, cell%perd, fractional, radius, &
+                                                     lower=lower, upper=upper, condition_bound=condition_bound)
                      DO jz = lower(3), upper(3)
                         DO jy = lower(2), upper(2)
                            DO jx = lower(1), upper(1)
@@ -535,7 +540,7 @@ CONTAINS
                   CPASSERT(total > 0.0_dp)
                   weights = weights/total
                   DO spin = 1, SIZE(density)
-                     tails(:, spin) = tails(:, spin) + weights*density(spin)%array(ix, iy, iz)*grid%dvol
+                     tails(:, spin) = tails(:, spin) + weights*rho(spin)*grid%dvol
                   END DO
                END DO
             END DO
@@ -584,6 +589,9 @@ CONTAINS
       CALL rs_grid_zero(rs_rho)
 
       eps_rho_rspace = dft_control%qs_control%eps_rho_rspace
+      IF (hirshfeld_env%shape_function_type == shape_function_gaussian) THEN
+         eps_rho_rspace = MIN(eps_rho_rspace, gaussian_screen)
+      END IF
       ALLOCATE (pab(1, 1))
       nthread = 1
       ithread = 0
@@ -704,6 +712,9 @@ CONTAINS
       CALL get_qs_env(qs_env=qs_env, atomic_kind_set=atomic_kind_set, cell=cell, &
                       dft_control=dft_control, particle_set=particle_set)
       eps_rho_rspace = dft_control%qs_control%eps_rho_rspace
+      IF (hirshfeld_env%shape_function_type == shape_function_gaussian) THEN
+         eps_rho_rspace = MIN(eps_rho_rspace, gaussian_screen)
+      END IF
 
       nthread = 1
       ithread = 0

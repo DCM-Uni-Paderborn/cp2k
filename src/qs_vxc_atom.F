@@ -1007,12 +1007,8 @@ CONTAINS
                END IF
 
                ! NLCC for separate hard and soft one-center densities.
-               donlcc = .FALSE.
-               IF (nlcc) THEN
-                  NULLIFY (rho_nlcc)
-                  rho_nlcc => my_kind_set(ikind)%nlcc_pot
-                  IF (ASSOCIATED(rho_nlcc)) donlcc = .TRUE.
-               END IF
+               rho_nlcc => my_kind_set(ikind)%nlcc_pot
+               donlcc = nlcc .AND. ASSOCIATED(rho_nlcc)
             END IF
 
             ! Distribute the atoms of this kind
@@ -4594,12 +4590,8 @@ CONTAINS
             END IF
 
             ! NLCC: prepare rho and drho of the core charge for this KIND
-            donlcc = .FALSE.
-            IF (nlcc) THEN
-               NULLIFY (rho_nlcc)
-               rho_nlcc => my_kind_set(ikind)%nlcc_pot
-               IF (ASSOCIATED(rho_nlcc)) donlcc = .TRUE.
-            END IF
+            rho_nlcc => my_kind_set(ikind)%nlcc_pot
+            donlcc = nlcc .AND. ASSOCIATED(rho_nlcc)
 
             ! Distribute the atoms of this kind
 

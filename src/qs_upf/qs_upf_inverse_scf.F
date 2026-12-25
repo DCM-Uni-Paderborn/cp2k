@@ -33,7 +33,8 @@ MODULE qs_upf_inverse_scf
                                               section_vals_val_get
    USE kinds,                           ONLY: dp
    USE kpoint_methods,                  ONLY: kpoint_star_matrix,&
-                                              kpoint_star_operator
+                                              kpoint_star_operator,&
+                                              kpoint_star_symmetrize_guess
    USE kpoint_transitional,             ONLY: set_1d_pointer,&
                                               set_2d_pointer
    USE kpoint_types,                    ONLY: kpoint_native_operator_clear
@@ -581,9 +582,11 @@ CONTAINS
 !> \brief Build the original short-range local, Dion and transformed kinetic operator.
 !>        The long-range ionic/core Coulomb term remains in native Poisson energy accounting.
 !> \param ks_env ...
+!> \param symmetrize_guess Average the initial fixed-occupation OT Hamiltonian over the little group.
 ! **************************************************************************************************
-   SUBROUTINE qs_upf_inverse_scf_core(ks_env)
+   SUBROUTINE qs_upf_inverse_scf_core(ks_env, symmetrize_guess)
       TYPE(qs_ks_env_type), INTENT(INOUT)                :: ks_env
+      LOGICAL, INTENT(IN), OPTIONAL                      :: symmetrize_guess
 
       COMPLEX(dp), ALLOCATABLE                           :: atomic_t(:, :), gaussian_local(:, :, :), &
                                                             gth_operator(:, :, :), &
@@ -604,7 +607,7 @@ CONTAINS
       CALL get_ks_env(ks_env, upf_inverse=state)
       CPASSERT(ASSOCIATED(state))
       IF (ASSOCIATED(state%bloch%kpoints)) THEN
-         CALL core_bloch(ks_env, state)
+         CALL core_bloch(ks_env, state, symmetrize_guess)
          RETURN
       END IF
       CALL get_ks_env(ks_env, upf_inverse=state, &
@@ -1632,10 +1635,12 @@ CONTAINS
 !> \brief Refresh the complete spin-resolved native KS provider after folding Hartree/XC.
 !> \param state ...
 !> \param source ...
+!> \param symmetrize_guess Average the initial fixed-occupation OT Hamiltonian over the little group.
 ! **************************************************************************************************
-   SUBROUTINE register_bloch_spin(state, source)
+   SUBROUTINE register_bloch_spin(state, source, symmetrize_guess)
       TYPE(qs_upf_inverse_scf_type), INTENT(IN)          :: state
       TYPE(dbcsr_p_type), POINTER                        :: source(:, :)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: symmetrize_guess
 
       COMPLEX(dp), ALLOCATABLE                           :: reduced(:, :, :)
       INTEGER                                            :: col, ik, local, row, spin
@@ -1648,6 +1653,9 @@ CONTAINS
          CALL kpoint_star_operator(state%bloch%star, state%ks_k(:, :, :, spin), reduced)
          DO local = 1, SIZE(native, 1)
             ik = state%bloch%kp_range(1) + local - 1
+            IF (PRESENT(symmetrize_guess)) THEN
+               IF (symmetrize_guess) CALL kpoint_star_symmetrize_guess(state%bloch%star, ik, reduced(:, :, ik))
+            END IF
             layout => state%bloch%kpoints%kp_env(local)%density_struct
             CALL cp_cfm_create(native(local, spin), layout)
             native(local, spin)%local_data = CMPLX(0.0_dp, 0.0_dp, dp)
@@ -1803,10 +1811,12 @@ CONTAINS
 !> \brief Build fixed original core/kinetic Bloch operators on the native physical-cell grid.
 !> \param ks_env ...
 !> \param state ...
+!> \param symmetrize_guess Average the initial fixed-occupation OT Hamiltonian over the little group.
 ! **************************************************************************************************
-   SUBROUTINE core_bloch(ks_env, state)
+   SUBROUTINE core_bloch(ks_env, state, symmetrize_guess)
       TYPE(qs_ks_env_type), INTENT(IN)                   :: ks_env
       TYPE(qs_upf_inverse_scf_type), INTENT(INOUT)       :: state
+      LOGICAL, INTENT(IN), OPTIONAL                      :: symmetrize_guess
 
       COMPLEX(dp), ALLOCATABLE                           :: gaussian_local(:, :, :), &
                                                             gth_operator(:, :, :), &
@@ -1888,7 +1898,7 @@ CONTAINS
          state%ks_k(:, :, :, spin) = state%core_k
       END DO
       CALL register_bloch(state, kinetic, kpoint_slot_t, state%kinetic_k)
-      IF (ASSOCIATED(source)) CALL register_bloch_spin(state, source)
+      IF (ASSOCIATED(source)) CALL register_bloch_spin(state, source, symmetrize_guess)
       IF (state%native_gth_local) CALL gth_r%release()
       CALL local_r%release()
       CALL zero%release()

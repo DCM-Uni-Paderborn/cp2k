@@ -77,6 +77,7 @@
 ]
 # Matched USPP representations with energy, atomic force and analytical stress.
 "H2_USPP_DIRECT.inp"       = [
+  {matcher = "Hirshfeld_total_charge", tol = 1e-8, ref = 0.0},
   {matcher = "M011", tol = 1e-10, ref = -2.125261730493411},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0501239905},
   {matcher = "M031", tol = 1e-7, ref = 262991.167868},
@@ -123,10 +124,18 @@
 "H2_inverse_OT_kpoints.inp"  = [{matcher = "M011", tol = 1e-10, ref = -2.016320547908366}]
 
 # Full periodic Coulomb energy from the smooth grid and atomic density corrections.
-"H2_USPP_GAPW.inp"      = [{matcher = "M011", tol = 1e-10, ref = -1.627944719362284}]
+"H2_USPP_GAPW.inp" = [{matcher = "M011", tol = 1e-10, ref = -1.627944719362284}]
+
 "H2_USPP_GAPW_TPSS.inp" = [
   {matcher = "M011", tol = 1e-10, ref = -1.610998349253944},
   {matcher = "Atomic_force_1_x", tol = 1e-7, ref = 0.358024129},
+]
+
+# Overlapping reconstruction regions require the general inverse.
+"H2_USPP_GAPW_INVERSE.inp" = [
+  {matcher = "M011", tol = 1e-10, ref = -1.679332411700564},
+  {matcher = "Atomic_force_1_x", tol = 1e-7, ref = 0.368009330},
+  {matcher = "M031", tol = 1e-7, ref = 122000.940888},
 ]
 
 # Mixed Fe PAW and H USPP with atom-centered XC on the same initial density.
@@ -148,9 +157,14 @@
   {matcher = "M011", tol = 1e-10, ref = -1218.166924297176593},
 ]
 
+"Fe_PAW_GAPW_kpoints.inp" = [
+  {matcher = "M011", tol = 1e-10, ref = -1230.772032369185126},
+]
+
 # The two symmetry-equivalent zone edges have the same energy and response as the full list.
 "H2_USPP_GAPW_XC_symmetry.inp" = [
   {matcher = "M126", tol = 1e-8, ref = 0.0},
+  {matcher = "Hirshfeld_total_charge", tol = 1e-8, ref = 0.0},
   {matcher = "N_special_kpoints", tol = 0.0, ref = 1},
   {matcher = "M011", tol = 1e-10, ref = -1.689374838716055},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = 0.0433741512},
@@ -164,4 +178,6 @@
 ]
 
 # Thermal OT grows the orbital space. Reference from diagonalization with all bands.
-"H2_USPP_mermin.inp" = [{matcher = "M011", tol = 1e-9, ref = -1.696067973712435}]
+"H2_USPP_mermin.inp"         = [{matcher = "M011", tol = 1e-9, ref = -1.696067973712435}]
+# At fixed density, F(9000 K) = F(8000 K) + E_entropy(8000 K)/8.
+"H2_USPP_mermin_restart.inp" = [{matcher = "OT_SCF_initial_energy", tol = 1e-9, ref = -1.6984506977}]

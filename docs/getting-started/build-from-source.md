@@ -275,6 +275,7 @@ Usage: make_cp2k.sh [-ase ASE_VERSION]
                     [-rc | --rebuild_cp2k]
                     [-si | --system_info]
                     [-sp | --spack_path PATH]
+                    [-target | --spack_target (TARGET | host)]
                     [-t | --test "TESTOPTS"]
                     [-ta | --test_ase]
                     [-tc | --test_coverage]
@@ -316,6 +317,9 @@ Flags:
  --rebuild_cp2k        : Rebuild CP2K: removes the build folder (default: no)
  --spack_path          : Define the path in which the spack folder with the CP2K dependencies is created
                          (default: the path defined by --build_path)
+ --spack_target        : Build all CP2K dependencies for the Spack target TARGET (default: host), e.g. x86_64
+                         for portable binaries (combine with "-preset none" for the CP2K build)
+                         See "spack arch --known-targets" for the available targets
  --system_info         : Print information about the system (OS, hardware, tools) and quit,
                          e.g. to be included in a bug report
  --test                : Perform a regression test run after a successful build
@@ -414,6 +418,23 @@ not built by Spack:
 ```shell
 ./make_cp2k.sh -gpu Mi300
 ```
+
+#### Portable builds
+
+By default, Spack builds all dependencies for the CPU of the host, and the CMake preset compiles
+CP2K with `-march=native` (`-mcpu=native` on Arm64). Such binaries may fail on older CPUs, e.g. on
+another node type of a cluster. The flag `--spack_target` (`-target`) selects another Spack target
+for all dependencies, e.g. the generic target `x86_64`, and `-preset none` builds CP2K without
+architecture-specific flags:
+
+```shell
+./make_cp2k.sh -target x86_64 -preset none
+```
+
+The available targets are listed by `spack arch --known-targets`. All dependencies get a new hash
+for another target and are thus rebuilt, unless a binary cache provides them for that target. The
+target of an existing Spack environment is not changed. Use `--build_deps` (`-bd`) to rebuild the
+dependencies after changing the target.
 
 (native-build-on-macos)=
 
@@ -593,7 +614,8 @@ Here are some other important general options you may want to know:
   convenience, while an install from [package manager distributions](./distributions) respects the
   `GNUInstallDirs` convention.
 - `-DBUILD_SHARED_LIBS` Specifies if shared libraries (e.g. `libcp2k.so`) will be built. Default is
-  `ON`; if set `OFF`, static libraries (e.g. `libcp2k.a`) will be built instead.
+  `ON`, suitable for [pycp2k integration](../technologies/python.md#installation); if set to `OFF`,
+  static libraries (e.g. `libcp2k.a`) will be built instead.
 - `-DCMAKE_POSITION_INDEPENDENT_CODE` Specifies if position-independent code is enabled.
 
 Along with some options with CP2K:
@@ -604,9 +626,11 @@ Along with some options with CP2K:
   directory, which CP2K prioritizes when attempting to retrieve the data. It should *always* be
   specified as an absolute path. It is created by copying over the existing `data` directory to the
   location during installation. Default is `share/cp2k/data` under `-DCMAKE_INSTALL_PREFIX`.
-- `-DCP2K_INSTALL_UNITTESTS` Specifies whether to install unit-test executables. Default is `ON`.
-- `-DCP2K_ENABLE_CONSISTENCY_CHECKS` Only used for
-  [testing](https://dashboard.cp2k.org/archive/misc/index.html).
+- `-DCP2K_INSTALL_UNITTESTS` Specifies whether to build and install unit-test executables. Default
+  is `ON`, which also generates a list `unit_tests_{version}.txt` alongside the executables to be
+  picked up in subsequent [regtesting](../development/regtesting).
+- `-DCP2K_ENABLE_CONSISTENCY_CHECKS` Only used to ensure consistency between existing source files
+  and known filenames in a [dashboard test](https://dashboard.cp2k.org/archive/misc/index.html).
 - `-DCP2K_USE_CRAY_PM_ENERGY` Enables power monitoring on Cray systems.
 - `-DCP2K_USE_CRAY_PM_ACCEL_ENERGY` Enables power monitoring of accelerators on Cray systems.
 - `-DCP2K_USE_DBCSR_CONFIG` Make dbcsr cmake options (`DBCSR_USE_BLA`) available.
@@ -666,7 +690,10 @@ Two directories will be created under `CP2K_ROOT` in this procedure.
   generic `rm -r build/` will work.
 - `install/` (name determined by `-DCMAKE_INSTALL_PREFIX`) contains the installed CP2K files. Unlike
   `build/`, `install/` must be kept in place as it includes several important subdirectories:
-  - `bin` for binary executables like `cp2k.psmp` and soft links;
+  - `bin` for binary executables and soft links;
   - `include` for module files and headers;
   - `lib` or `lib64` (name determined by `-DCMAKE_INSTALL_LIBDIR`) for libraries; and
   - `share` for some other files such as basis data (`-DCP2K_DATA_DIR`).
+
+Binary executables under `install/bin/` include the main `cp2k.psmp` program, some auxiliary tools
+like `graph.psmp`, and with `-DCP2K_INSTALL_UNITTESTS=ON`, a number of unit tests `*_unittest.psmp`.

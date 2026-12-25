@@ -135,6 +135,8 @@ MODULE kpoint_methods
    PRIVATE
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_methods'
+   ! Largest accepted error of the number of electrons per cell when MOs are filled without smearing
+   REAL(KIND=dp), PARAMETER, PRIVATE :: electron_number_tolerance = 1.0E-10_dp
 
    ! Non-owning view of one symmetry contribution; valid while kpoint metadata is unchanged.
    TYPE :: kp_symmetry_op_type
@@ -158,7 +160,8 @@ MODULE kpoint_methods
    PUBLIC :: kpoint_initialize, kpoint_env_initialize, kpoint_initialize_mos, &
              kpoint_initialize_mo_set
    PUBLIC :: kpoint_init_cell_index, kpoint_set_mo_occupation
-   PUBLIC :: kpoint_star_create, kpoint_star_density, kpoint_star_operator
+   PUBLIC :: kpoint_star_create, kpoint_star_density, kpoint_star_operator, &
+             kpoint_star_symmetrize_guess
    PUBLIC :: kpoint_star_orbitals, kpoint_star_matrix, kpoint_star_operator_defect
    PUBLIC :: kp_transform_plan_create, kp_transform_plan_type
    PUBLIC :: kpoint_smearing_edge_status
@@ -464,7 +467,61 @@ CONTAINS
       TYPE(kpoint_star_type), INTENT(IN), OPTIONAL, &
          TARGET                                          :: right_map
 
-      INTEGER                                            :: a, b, ia, ib, ik, is, na, nb, shift(3)
+      CALL kpoint_star_rotate(map, map%representative(link), map%operation(link), matrix, transformed, adjoint, right_map)
+   END SUBROUTINE kpoint_star_matrix
+
+! **************************************************************************************************
+!> \brief Average an initial Hamiltonian over operations preserving the representative k point.
+!>        Additional little-group operations have no integration weight. Apply them only
+!>        to the starting guess, using the same AO blocks and phases as the star adjoint.
+!> \param map Native star and its atom blocks.
+!> \param ik Index of the representative k point.
+!> \param matrix Initial Hamiltonian in the original cell gauge.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_symmetrize_guess(map, ik, matrix)
+      TYPE(kpoint_star_type), INTENT(IN)                 :: map
+      INTEGER, INTENT(IN)                                :: ik
+      COMPLEX(dp), INTENT(INOUT)                         :: matrix(:, :)
+
+      COMPLEX(dp), ALLOCATABLE                           :: average(:, :), rotated(:, :)
+      INTEGER                                            :: is, nops
+      TYPE(kpoint_sym_type), POINTER                     :: sym
+
+      sym => map%kpoints%kp_sym(ik)%kpoint_sym
+      IF (.NOT. sym%apply_symmetry .OR. sym%nwred <= sym%nwght) RETURN
+      ALLOCATE (average(SIZE(matrix, 1), SIZE(matrix, 2)), rotated(SIZE(matrix, 1), SIZE(matrix, 2)))
+      average = z_zero
+      nops = 0
+      DO is = 1, sym%nwred
+         IF (.NOT. kpoint_same_periodic(sym%xkp(:, is), map%kpoints%xkp(:, ik))) CYCLE
+         CALL kpoint_star_rotate(map, ik, is, matrix, rotated, .TRUE.)
+         average(:, :) = average + rotated
+         nops = nops + 1
+      END DO
+      IF (nops > 1) matrix(:, :) = (average + CONJG(TRANSPOSE(average)))/(2.0_dp*nops)
+   END SUBROUTINE kpoint_star_symmetrize_guess
+
+! **************************************************************************************************
+!> \brief Apply one native AO symmetry map or its real-Hermitian trace adjoint.
+!>        Only atom-block workspaces are allocated. No dense AO rotation matrix is formed.
+!> \param map Native contribution map.
+!> \param ik Representative k point.
+!> \param is Symmetry operation at the representative.
+!> \param matrix Input AO matrix.
+!> \param transformed New AO matrix.
+!> \param adjoint Apply the transpose of the real-linear map, including time reversal.
+!> \param right_map Optional independent column basis with its own native AO rotations.
+! **************************************************************************************************
+   SUBROUTINE kpoint_star_rotate(map, ik, is, matrix, transformed, adjoint, right_map)
+      TYPE(kpoint_star_type), INTENT(IN), TARGET         :: map
+      INTEGER, INTENT(IN)                                :: ik, is
+      COMPLEX(dp), INTENT(IN)                            :: matrix(:, :)
+      COMPLEX(dp), INTENT(OUT)                           :: transformed(:, :)
+      LOGICAL, INTENT(IN)                                :: adjoint
+      TYPE(kpoint_star_type), INTENT(IN), OPTIONAL, &
+         TARGET                                          :: right_map
+
+      INTEGER                                            :: a, b, ia, ib, na, nb, shift(3)
       REAL(dp)                                           :: phase(2, 2)
       REAL(dp), ALLOCATABLE                              :: cpart(:, :), cwork(:, :), rpart(:, :), &
                                                             rwork(:, :), work(:, :)
@@ -473,8 +530,6 @@ CONTAINS
       TYPE(kpoint_star_type), POINTER                    :: columns
       TYPE(kpoint_sym_type), POINTER                     :: sym
 
-      ik = map%representative(link)
-      is = map%operation(link)
       columns => map
       IF (PRESENT(right_map)) columns => right_map
       IF (is == 0) THEN
@@ -524,7 +579,7 @@ CONTAINS
             END IF
          END DO
       END DO
-   END SUBROUTINE kpoint_star_matrix
+   END SUBROUTINE kpoint_star_rotate
 
 ! **************************************************************************************************
 !> \brief Match the physical mesh and operations before combining distinct AO bases.
@@ -1558,9 +1613,11 @@ CONTAINS
 !> \param added_mos_auto ...
 !> \param added_mos_auto_grow ...
 !> \param separate_spin_occupations enforce the electron count of each spin channel
+!> \param relax_multiplicity_failed RELAX_MULTIPLICITY could not be used, the multiplicity was kept
 ! **************************************************************************************************
    SUBROUTINE kpoint_set_mo_occupation( &
-      kpoint, smear, probe, added_mos_auto, added_mos_auto_grow, separate_spin_occupations)
+      kpoint, smear, probe, added_mos_auto, added_mos_auto_grow, separate_spin_occupations, &
+      relax_multiplicity_failed)
 
       TYPE(kpoint_type), POINTER                         :: kpoint
       TYPE(smear_type)                                   :: smear
@@ -1569,6 +1626,7 @@ CONTAINS
       LOGICAL, DIMENSION(:), INTENT(IN), OPTIONAL        :: added_mos_auto
       LOGICAL, INTENT(OUT), OPTIONAL                     :: added_mos_auto_grow
       LOGICAL, INTENT(IN), OPTIONAL                      :: separate_spin_occupations
+      LOGICAL, INTENT(OUT), OPTIONAL                     :: relax_multiplicity_failed
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'kpoint_set_mo_occupation'
 
@@ -1576,10 +1634,12 @@ CONTAINS
       INTEGER                                            :: handle, ik, ikpgr, ispin, kplocal, nao, &
                                                             nb, ncol_global, ne_a, ne_b, &
                                                             nelectron, nkp, nmo, nrow_global, nspin
-      INTEGER, DIMENSION(2)                              :: kp_range
-      LOGICAL                                            :: my_added_mos_auto_grow, &
+      INTEGER, DIMENSION(2)                              :: kp_range, n_occupied
+      LOGICAL                                            :: multiplicity_is_kept, &
+                                                            my_added_mos_auto_grow, &
                                                             my_separate_spin_occupations
-      REAL(KIND=dp)                                      :: kTS, kTS_spin(2), mu, mus(2), nel
+      REAL(KIND=dp)                                      :: kTS, kTS_spin(2), mu, mus(2), nel, &
+                                                            relax_multiplicity
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: smatrix
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: weig, wocc
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :)  :: icoeff, rcoeff
@@ -1593,6 +1653,7 @@ CONTAINS
 
       CALL timeset(routineN, handle)
 
+      multiplicity_is_kept = .FALSE.
       my_added_mos_auto_grow = .FALSE.
       IF (PRESENT(added_mos_auto_grow)) added_mos_auto_grow = .FALSE.
 
@@ -1605,7 +1666,8 @@ CONTAINS
          my_separate_spin_occupations = my_separate_spin_occupations .OR. separate_spin_occupations
       END IF
       mo_set => kp%mos(1)
-      CALL get_mo_set(mo_set, nmo=nmo, nao=nao, nelectron=nelectron)
+      CALL get_mo_set(mo_set, nmo=nmo, nao=nao, nelectron=nelectron, &
+                      flexible_electron_count=relax_multiplicity)
       ne_a = nelectron
       ne_b = 0
       IF (nspin == 2) THEN
@@ -1755,6 +1817,41 @@ CONTAINS
                CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
                             0.0_dp, 2.0_dp, smear_gaussian)
                kTS_spin(1) = kTS
+            ELSE IF (relax_multiplicity > 0.0_dp) THEN
+               ! Both spins are filled up to one common level. The alpha MOs are lowered by the
+               ! tolerance, so that they are preferred if alpha and beta MOs are degenerate.
+               nel = REAL(ne_a, KIND=dp) + REAL(ne_b, KIND=dp)
+               weig(:, :, 1) = weig(:, :, 1) - relax_multiplicity
+               CALL Smearkp(wocc(:, :, :), mu, kTS, weig(:, :, :), nel, wkp, &
+                            0.0_dp, 1.0_dp, smear_gaussian)
+               weig(:, :, 1) = weig(:, :, 1) + relax_multiplicity
+               mus(1) = mu + relax_multiplicity
+               mus(2) = mu
+               IF (nmo < nao .AND. ANY(MATMUL(wkp, wocc(nmo, :, :)) > 0.0_dp)) THEN
+                  CALL cp_warn(__LOCATION__, &
+                               "RELAX_MULTIPLICITY: the highest calculated MO is occupied. Increase "// &
+                               "SCF%ADDED_MOS to allow for a change of the multiplicity.")
+               END IF
+               ! No common level gives the right number of electrons if the highest occupied orbitals are
+               ! degenerate, also at symmetry-equivalent k-points, which can only be filled together
+               multiplicity_is_kept = ABS(SUM(MATMUL(wkp, SUM(wocc, DIM=1))) - nel) > electron_number_tolerance
+               IF (multiplicity_is_kept) THEN
+                  CALL cp_warn(__LOCATION__, &
+                               "RELAX_MULTIPLICITY: degenerate orbitals, no common level of both spins gives "// &
+                               "the right number of electrons. The multiplicity is kept in this SCF step.")
+                  ! The same number of MOs at every k-point
+                  n_occupied(:) = [ne_a, ne_b]
+                  wocc(:, :, :) = 0.0_dp
+                  DO ispin = 1, nspin
+                     wocc(1:n_occupied(ispin), :, ispin) = 1.0_dp
+                     IF (n_occupied(ispin) > 0) THEN
+                        mus(ispin) = MAXVAL(weig(n_occupied(ispin), :, ispin), MASK=wkp > 0.0_dp)
+                     ELSE
+                        ! Below all MOs of the empty spin
+                        mus(ispin) = MINVAL(weig(1, :, ispin), MASK=wkp > 0.0_dp) - relax_multiplicity
+                     END IF
+                  END DO
+               END IF
             ELSE
                nel = REAL(ne_a, KIND=dp)
                CALL Smearkp(wocc(:, :, 1:1), mus(1), kTS, weig(:, :, 1:1), nel, wkp, &
@@ -1766,6 +1863,7 @@ CONTAINS
                kTS_spin(2) = kTS
             END IF
          END IF
+         IF (PRESENT(relax_multiplicity_failed)) relax_multiplicity_failed = multiplicity_is_kept
          IF (smear%do_smear .AND. PRESENT(added_mos_auto)) THEN
             CALL kpoint_check_added_mos_auto_occupation( &
                wocc, wkp, smear, nspin, added_mos_auto, nao, my_added_mos_auto_grow)

@@ -125,6 +125,11 @@ class   = 'GenericMatcher'
 pattern = 'Ideal and single determinant'
 column  = 8
 
+[S2_relaxed]
+class   = 'GenericMatcher'
+pattern = 'Relaxed multiplicity: Single determinant S**2'
+column  = 7
+
 [M005]
 class   = 'GenericMatcher'
 pattern = 'BSSE-free interaction energy:'
@@ -1497,6 +1502,12 @@ class   = 'GenericMatcher'
 pattern = ' # Total charge '
 column  = 5
 
+[Hirshfeld_total_charge]
+class   = 'GenericMatcher'
+pattern = '^\s*Total Charge\s+'
+column  = 3
+regex   = true
+
 [M127]
 class   = 'GenericMatcher'
 pattern = 'Checksum (Acoustic Sum Rule):'
@@ -1942,12 +1953,6 @@ present = true
 text    = 'SKALA_GPW| Native grid Torch CUDA device 0 of'
 
 # Fail the GauXC device regtests when the device runtime is not used.
-
-[Hirshfeld_total_charge]
-class   = 'GenericMatcher'
-pattern = '^  Total Charge '
-column  = 3
-regex   = true
 
 [Hirshfeld_atom_2_reference]
 class   = 'GenericMatcher'

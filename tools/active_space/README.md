@@ -8,12 +8,13 @@ chooses the method. For example, in the run directory:
 python3 "$CP2K_ROOT/tools/active_space/run-embedding.py" --client vqe --two-qubit-reduce -- cp2k.psmp -i input.inp -o cp2k.out
 ```
 
-Choose `--client sci`, `sqd`, `vqe` or `fci`. Put client options before `--` and the complete CP2K
-command (including any MPI launcher) after it. Run the wrapper once, not once per MPI rank. Use one
-directory per calculation and the same host for the client and CP2K's socket rank. The wrapper
-refuses an existing socket path. Set `--socket` to match `SOCKET / HOST` for a nondefault path. The
-Python interpreter running the wrapper also runs the bundled client. External `--client fci` uses
-PySCF. For the built-in LibFCI solver, use `AS_SOLVER FCI` and start CP2K without the wrapper.
+Choose `--client sci`, `sqd`, `vqe`, `fci` or `cisd`. Put client options before `--` and the
+complete CP2K command (including any MPI launcher) after it. Run the wrapper once, not once per MPI
+rank. Use one directory per calculation and the same host for the client and CP2K's socket rank. The
+wrapper refuses an existing socket path. Set `--socket` to match `SOCKET / HOST` for a nondefault
+path. The Python interpreter running the wrapper also runs the bundled client. External
+`--client fci` uses PySCF by default. For the built-in LibFCI solver, use `AS_SOLVER FCI` and start
+CP2K without the wrapper.
 
 Use `--client-command` instead of `--client` for any program implementing the CP2K socket protocol:
 
@@ -63,10 +64,35 @@ unshifted projected eigenproblem, not truncation error. Check convergence with t
 
 ## Threshold selection
 
-With PySCF installed, `--pyscf` replaces the determinant budget and residual expansions with
-`selected_ci_spin0.SCI`. Use `--coeff-cutoff` (default 0.005) and `--select-cutoff` (default
-0.00005) for independent control of retention and selection. Its product space need not be spin
-complete. Tighten the thresholds or use the adaptive solver if the spin check fails.
+With PySCF installed, `--backend pyscf` (alias `--pyscf`) replaces the determinant budget and
+residual expansions with `selected_ci_spin0.SCI`. Use `--coeff-cutoff` (default 0.005) and
+`--select-cutoff` (default 0.00005) for independent control of retention and selection. Its product
+space need not be spin complete. Tighten the thresholds or use the adaptive solver if the spin check
+fails.
+
+## CI with vibe-qc
+
+Use an environment with the optional
+[vibe-qc solvers](https://vibyverse.com/vibe-qc/docs/user_guide/non_hf_solvers.html) and their
+native C++ extension (tested with 0.19.15), NumPy 2 and SciPy. PySCF is not required. Only real
+restricted singlets are supported. CP2K supplies the fixed active orbitals, so full CI in this space
+is CASCI. For example:
+
+```sh
+python3 "$CP2K_ROOT/tools/active_space/run-embedding.py" --client fci --backend vibe -- cp2k.psmp -i input.inp
+```
+
+- `--client fci --backend vibe` searches the lowest `--search-roots` states with zero spin
+  projection for `--nroots` singlets. The search defaults to `--nroots` (one by default). Increase
+  it if a triplet lies below a desired singlet. For example,
+  `--search-roots 4 --nroots 2 --state-avg` averages the two lowest singlets among four roots. The
+  weights are fixed and equal. The client fails if too few roots pass the spin check. The NPZ
+  records their zero-based `root_indices`.
+- `--client sci --backend vibe --determinants 100` uses variational selected CI without a
+  perturbative energy correction. The target can be exceeded or the selection can stop early, unlike
+  the hard budget of `--backend native`. Check convergence and spin purity as the target changes.
+- `--client cisd` uses single and double excitations from the lowest-index doubly occupied orbitals
+  with the vibe-qc backend. The reference depends on the active orbital order.
 
 ## Embedding results
 
@@ -88,20 +114,42 @@ python3 -m pip install -r "$CP2K_ROOT/tools/active_space/requirements.txt"
 python3 "$CP2K_ROOT/tools/active_space/client-vqe.py" --two-qubit-reduce --output state.npz
 ```
 
-This is the ground-state UCCSD workflow of the archived `client-vqe-ucc.py` example linked below,
-using Qiskit Nature and a local, noiseless statevector estimator. It does not run ADAPT-VQE, qEOM or
+The default follows the ground-state UCCSD workflow of the archived `client-vqe-ucc.py` example
+linked below. It uses Qiskit Nature and a local, noiseless statevector estimator, without qEOM or
 hardware jobs. The reference occupies the lowest-index orbitals of each spin in the supplied order.
-The parity mapping optionally removes two fixed parity qubits. L-BFGS-B starts at zero amplitudes,
-then reuses the previous optimum for each new embedding potential. The NPZ contains `initial_point`
-and `parameters`.
+The parity mapping optionally removes two fixed parity qubits.
+
+Choose a fixed circuit or an operator pool for ADAPT-VQE with `--ansatz`:
+
+- `uccsd` (default) includes single and double excitations.
+- `puccd` moves electron pairs together.
+- `puccsd` uses generalized spin-adapted paired singles and doubles.
+- `succd` reduces the set of doubles using spin-flip symmetry.
+
+Fixed circuits use one layer by default. L-BFGS-B starts at zero amplitudes and reuses the previous
+optimum for each new embedding potential. Vary `--reps` to check convergence.
+
+With `--adapt`, each new potential starts a fresh operator selection from the Hartree-Fock
+reference. The operator order and parameter count can change. For example:
+
+```sh
+python3 "$CP2K_ROOT/tools/active_space/run-embedding.py" --client vqe --adapt --ansatz uccsd --two-qubit-reduce -- cp2k.psmp -i input.inp
+```
+
+Qiskit stops when the maximum absolute pool gradient falls below `--adapt-gradient` (default 1e-7)
+or the energy change falls below `--adapt-energy` (default 1e-12 Ha). In the latter case it returns
+the preceding circuit. A cyclic selection, exhaustion of `--adapt-maxiter` (default 100), or no
+selectable operator at the first step raises an error. `--maxiter` limits each L-BFGS-B optimization
+separately. The optional NPZ saves `ansatz`, `adapt`, `initial_point` (empty for ADAPT) and
+`parameters`. For ADAPT it also saves `adapt_iterations`, `adapt_max_gradient` and the parameterized
+circuit as QPY bytes in `circuit_qpy`.
 
 PySCF contracts the optimized statevector to obtain the densities and check the energy. It does not
-solve the eigenproblem. Use only small spaces as the statevector grows exponentially. The default is
-one UCCSD layer. Check convergence with `--reps` and compare against FCI where feasible. A
-variational minimum need not be an exact eigenstate. The full residual norm is reported but only
-enforced with an explicit `--residual-tol`. The default singlet check applies to restricted
-calculations. For two spin channels use `--uhf`, with the same spin conventions and limitations as
-the FCI client below.
+solve the eigenproblem. Use only small spaces as the statevector grows exponentially. Compare energy
+and density against FCI where feasible. A variational minimum need not be an exact eigenstate. The
+full residual norm is reported but only enforced with an explicit `--residual-tol`. The default
+singlet check applies to restricted calculations. Only `uccsd` supports two spin channels with
+`--uhf`, with the same spin conventions and limitations as the FCI client below.
 
 ## Sample-based quantum diagonalization
 
@@ -176,20 +224,20 @@ basis and the choice of centers.
 
 ## Full configuration interaction reference
 
-Use `client-fci.py` with PySCF for small reference problems on the same socket. It targets
-restricted singlets by default. For example, `--nroots 2` computes two states but returns the
-ground-state energy and density. Add `--state-avg` to return the arithmetic means of both energies
-and density matrices. Root energies, spin squares and residuals are saved separately. Residuals
-refer to individual eigenvectors, not an averaged wave function. An average over roots assumes that
-the same set of states remains relevant throughout embedding. `--print-ci 0.001` prints
-configurations above the coefficient threshold, in ascending orbital order with 0, u, d and 2
-denoting empty, alpha, beta and doubly occupied orbitals.
+Use `client-fci.py` with PySCF (default) or vibe-qc for small reference problems on the same socket.
+It targets restricted singlets by default. For example, `--nroots 2` computes two states but returns
+the ground-state energy and density. Add `--state-avg` to return the arithmetic means of both
+energies and density matrices. Root energies, spin squares and residuals are saved separately.
+Residuals refer to individual eigenvectors, not an averaged wave function. An average over roots
+assumes that the same set of states remains relevant throughout embedding. With PySCF,
+`--print-ci 0.001` prints configurations above the coefficient threshold, in ascending orbital order
+with 0, u, d and 2 denoting empty, alpha, beta and doubly occupied orbitals.
 
-Use `--uhf` for two spin channels. CP2K supplies the multiplicity, the two one-body operators, three
-two-electron blocks and the alpha-beta overlap. The spin projection is fixed by the multiplicity.
-Total spin need not be pure. The client returns separate densities. In the NPZ the first axis of
-`h1`, `rdm1` and `rdm1s` is alpha, beta. For `eri` and `rdm2` it is alpha-alpha, alpha-beta,
-beta-beta. Local spin analysis requires a common restricted basis.
+Use PySCF with `--uhf` for two spin channels. CP2K supplies the multiplicity, the two one-body
+operators, three two-electron blocks and the alpha-beta overlap. The spin projection is fixed by the
+multiplicity. Total spin need not be pure. The client returns separate densities. In the NPZ the
+first axis of `h1`, `rdm1` and `rdm1s` is alpha, beta. For `eri` and `rdm2` it is alpha-alpha,
+alpha-beta, beta-beta. Local spin analysis requires a common restricted basis.
 
 For the embedding framework and earlier FCI and variational examples see
 [Battaglia et al.](https://doi.org/10.1038/s41524-024-01477-2) and the associated
