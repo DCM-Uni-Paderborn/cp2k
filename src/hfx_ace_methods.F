@@ -283,9 +283,7 @@ CONTAINS
          CALL hfx_call(qs_env, ks_matrix, rho, energy, &
                        calculate_forces, just_energy, &
                        v_rspace_new, v_tau_rspace, ext_xc_section)
-         ace%built = .FALSE.
-         ace%step_counter = 0
-         ace%convergence_rebuild = .FALSE.
+         CALL hfx_ace_release_state(ace, keep_motion=.TRUE.)
          ace%geometry_step = ace%geometry_step + 1   ! NEW: step 0 done, ACE active from now
          CALL timestop(handle)
          RETURN
@@ -356,10 +354,9 @@ CONTAINS
                WRITE (iw, '(T4,A)') 'ACE | W built. Projector live from next step.'
             END IF
          ELSE
-            ace%built = .FALSE.
-            ace%step_counter = 0
+            CALL hfx_ace_release_state(ace, keep_motion=.TRUE.)
             IF (DBG_ROUTING .AND. iw > 0) THEN
-               WRITE (iw, '(T4,A)') 'ACE | Build deferred (C_occ=0). Full HFX in ks_matrix.'
+               WRITE (iw, '(T4,A)') 'ACE | Build deferred. Full HFX in ks_matrix.'
             END IF
          END IF
 

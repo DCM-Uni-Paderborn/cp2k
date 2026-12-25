@@ -72,28 +72,28 @@
 ]
 
 # The complete charge includes the atom-centered density during grid mixing.
-"H2_USPP_GAPW_Broyden.inp" = [
+"H2_USPP_GAPW_mixed_charge.inp" = [
   {matcher = "Total_gapw_source_charge", tol = 1e-9, ref = 0.0},
 ]
 # Matched USPP representations with energy, atomic force and analytical stress.
-"H2_USPP_DIRECT.inp"       = [
+"H2_USPP_DIRECT.inp"            = [
   {matcher = "Hirshfeld_total_charge", tol = 1e-8, ref = 0.0},
   {matcher = "M011", tol = 1e-10, ref = -2.125261730493411},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0501239905},
   {matcher = "M031", tol = 1e-7, ref = 262991.167868},
 ]
-"H2_USPP_INVERSE.inp"      = [
+"H2_USPP_INVERSE.inp"           = [
   {matcher = "M011", tol = 1e-10, ref = -2.157667115178090},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0258824640},
   {matcher = "M031", tol = 1e-7, ref = 263372.194097},
 ]
-"H2_USPP_INVERSE_1C.inp"   = [
+"H2_USPP_INVERSE_1C.inp"        = [
   {matcher = "M011", tol = 1e-10, ref = -2.157667115178106},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0258824640},
   {matcher = "M031", tol = 1e-7, ref = 263372.194097},
   {matcher = "Stress_component_sum", tol = 1e-7, ref = 263372.194097},
 ]
-"H2_USPP_TPSS.inp"         = [
+"H2_USPP_TPSS.inp"              = [
   {matcher = "M011", tol = 1e-10, ref = -2.147509508352921},
   {matcher = "Atomic_force_1_z", tol = 1e-7, ref = -0.0421785659},
   {matcher = "M031", tol = 1e-7, ref = 250155.303782},
@@ -136,6 +136,12 @@
   {matcher = "M011", tol = 1e-10, ref = -1.679332411700564},
   {matcher = "Atomic_force_1_x", tol = 1e-7, ref = 0.368009330},
   {matcher = "M031", tol = 1e-7, ref = 122000.940888},
+]
+
+# The atomic guess and Broyden mixing must recover the same energy and complete charge.
+"H2_USPP_GAPW_Broyden.inp" = [
+  {matcher = "M011", tol = 1e-10, ref = -1.627944719362284},
+  {matcher = "Total_gapw_source_charge", tol = 1e-9, ref = 0.0},
 ]
 
 # Mixed Fe PAW and H USPP with atom-centered XC on the same initial density.

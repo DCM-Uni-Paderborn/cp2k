@@ -32,13 +32,12 @@ MODULE qs_gspace_mixing
                                               pulay_mixing_nr
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
-   USE qs_ks_types,                     ONLY: get_ks_env,&
-                                              qs_ks_env_type
+   USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_mixing_utils,                 ONLY: mixing_density
    USE qs_rho_atom_types,               ONLY: rho_atom_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
-   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -88,7 +87,6 @@ CONTAINS
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
-      TYPE(qs_upf_inverse_scf_type), POINTER             :: inverse
       TYPE(rho_atom_type), DIMENSION(:), POINTER         :: rho_atom
 
       CALL timeset(routineN, handle)
@@ -200,10 +198,7 @@ CONTAINS
             RETURN
          END IF
          complete_upf_density = .FALSE.
-         IF (gapw .AND. ASSOCIATED(ks_env)) THEN
-            CALL get_ks_env(ks_env, upf_inverse=inverse)
-            IF (ASSOCIATED(inverse)) complete_upf_density = ASSOCIATED(inverse%coulomb)
-         END IF
+         IF (gapw .AND. ASSOCIATED(ks_env)) complete_upf_density = qs_upf_inverse_scf_active(ks_env)
          DO ispin = 1, nspin
             CALL pw_transfer(rho_g(ispin), rho_r(ispin))
             ! The complete UPF charge already includes the atomic contributions.

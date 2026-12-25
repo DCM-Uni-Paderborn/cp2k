@@ -3583,20 +3583,32 @@ CONTAINS
       CALL dbcsr_set(density_matrix, 0.0_dp)
       nao_aux_fit = admm_env%nao_aux_fit
       nmo = admm_env%nmo(ispin)
-      ! Only Cholesky purification leaves a nontrivial inverse metric in the density.
-      IF (admm_env%purification_method == do_admm_purify_mo_no_diag .OR. &
-          admm_env%purification_method == do_admm_purify_cauchy_subspace) THEN
-         CALL cp_fm_to_fm(admm_env%C_hat(ispin), admm_env%work_aux_nmo(ispin))
-         CALL cp_fm_column_scale(admm_env%work_aux_nmo(ispin), mo_set%occupation_numbers(1:mo_set%homo))
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nmo, &
-                            1.0_dp, admm_env%work_aux_nmo(ispin), admm_env%lambda_inv(ispin), 0.0_dp, &
-                            admm_env%work_aux_nmo2(ispin))
+      IF (admm_env%upf_aux_metric%ready .AND. admm_env%purification_method == do_admm_purify_none .AND. &
+          (admm_env%charge_constrain .OR. admm_env%do_admmp)) THEN
+         ! The charge ratio and the auxiliary exchange must use the same mixed SCF density.
+         ! The current occupied orbitals need not reproduce that density during diagonalization.
+         CALL copy_dbcsr_to_fm(density_matrix_large, admm_env%work_orb_orb)
+         CALL parallel_gemm('N', 'N', nao_aux_fit, admm_env%nao_orb, admm_env%nao_orb, &
+                            1.0_dp, admm_env%A, admm_env%work_orb_orb, 0.0_dp, admm_env%work_aux_orb)
+         CALL parallel_gemm('N', 'T', nao_aux_fit, nao_aux_fit, admm_env%nao_orb, &
+                            1.0_dp, admm_env%work_aux_orb, admm_env%A, 0.0_dp, admm_env%work_aux_aux)
+         CALL copy_fm_to_dbcsr(admm_env%work_aux_aux, density_matrix, keep_sparsity=.TRUE.)
       ELSE
-         CALL cp_fm_column_scale(admm_env%work_aux_nmo2(ispin), mo_set%occupation_numbers(1:mo_set%homo), &
-                                 source=admm_env%C_hat(ispin))
+         ! Only Cholesky purification leaves a nontrivial inverse metric in the density.
+         IF (admm_env%purification_method == do_admm_purify_mo_no_diag .OR. &
+             admm_env%purification_method == do_admm_purify_cauchy_subspace) THEN
+            CALL cp_fm_to_fm(admm_env%C_hat(ispin), admm_env%work_aux_nmo(ispin))
+            CALL cp_fm_column_scale(admm_env%work_aux_nmo(ispin), mo_set%occupation_numbers(1:mo_set%homo))
+            CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nmo, &
+                               1.0_dp, admm_env%work_aux_nmo(ispin), admm_env%lambda_inv(ispin), 0.0_dp, &
+                               admm_env%work_aux_nmo2(ispin))
+         ELSE
+            CALL cp_fm_column_scale(admm_env%work_aux_nmo2(ispin), mo_set%occupation_numbers(1:mo_set%homo), &
+                                    source=admm_env%C_hat(ispin))
+         END IF
+         CALL cp_dbcsr_plus_fm_fm_t(sparse_matrix=density_matrix, matrix_v=admm_env%C_hat(ispin), &
+                                    matrix_g=admm_env%work_aux_nmo2(ispin), ncol=mo_set%homo)
       END IF
-      CALL cp_dbcsr_plus_fm_fm_t(sparse_matrix=density_matrix, matrix_v=admm_env%C_hat(ispin), &
-                                 matrix_g=admm_env%work_aux_nmo2(ispin), ncol=mo_set%homo)
 
       !  The following IF checks whether gsi needs to be calculated. This is the case if
       !   the auxiliary density matrix gets scaled

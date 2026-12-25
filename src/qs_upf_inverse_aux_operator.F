@@ -320,6 +320,7 @@ CONTAINS
          CALL auxiliary_ri(qs_env, exchange(contribution:contribution, :), geometry_changed, .FALSE., .FALSE., &
                            term_energy, term_operator, unused_gradient, unused_strain, term_spin_energy, &
                            ace_reference=.TRUE.)
+         term_ready = .FALSE.
          IF (exchange(contribution, 1)%use_ace) THEN
             selected = .TRUE.
             term_ready = available
@@ -379,6 +380,14 @@ CONTAINS
                CPASSERT(ieee_is_finite(admm%gsi(spin)))
                CPASSERT(admm%gsi(spin) > 0.0_dp)
                scale = admm%gsi(spin)**2
+               ! Gamma diagonalization freezes exchange in the charge-normalized basis.
+               ! Convert the unscaled ACE factor and the reference offset only once.
+               IF (normalized_ace(qs_env, admm) .AND. exchange(contribution, 1)%use_ace .AND. term_ready) THEN
+                  ASSOCIATE (reference => exchange(contribution, 1)%ace%auxiliary(1, spin))
+                     reference%projectors = SQRT(admm%gsi(spin))*reference%projectors
+                     reference%offset = scale*reference%offset
+                  END ASSOCIATE
+               END IF
             END IF
             operators(:, :, :, spin) = operators(:, :, :, spin) + scale*term_operator(:, :, :, spin)
             spin_energies(spin) = spin_energies(spin) + scale*term_spin_energy(spin)
@@ -400,9 +409,23 @@ CONTAINS
    END SUBROUTINE qs_upf_inverse_aux_ace_build
 
 ! **************************************************************************************************
+!> \brief Use the same frozen operator on the charge-normalized Gamma density as native ACE.
+!> \param qs_env Current electronic minimizer.
+!> \param admm Auxiliary projection and mesh.
+!> \return True for ADMMP with Gamma diagonalization.
+! **************************************************************************************************
+   LOGICAL FUNCTION normalized_ace(qs_env, admm) RESULT(normalized)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(admm_type), INTENT(IN)                        :: admm
+
+      normalized = admm%do_admmp .AND. .NOT. ASSOCIATED(admm%upf_inverse%bloch%kpoints)
+      IF (normalized) normalized = .NOT. qs_env%scf_control%use_ot
+   END FUNCTION normalized_ace
+
+! **************************************************************************************************
 !> \brief Evaluate frozen auxiliary ACE matrices and affine energies at the actual current RI density.
-!>        Caches store raw valence exchange. Apply the current ADMMP spin charge ratio squared
-!>        to both the matrix and complete affine energy. Core exchange and XC remain separate.
+!>        Gamma diagonalization evaluates the fixed operator at the current normalized density.
+!>        Other ADMMP caches retain the raw energy and its quadratic charge scaling.
 !>        Geometry changes, final full-exchange iterations, incompatible owners and newly populated
 !>        empty blocks require full exchange. Failure returns no partial operator or spin energy.
 !> \param qs_env Current auxiliary density, physical mesh weights and spin charge ratios.
@@ -482,10 +505,18 @@ CONTAINS
             scale = 1.0_dp
             IF (admm%do_admmp) scale = admm%gsi(spin)**2
             DO ik = 1, nk
-               CALL hfx_ace_affine_evaluate(exchange(contribution, 1)%ace%auxiliary(ik, spin), &
-                                            admm%upf_density%matrices(:, :, ik, spin), part, matrix)
-               operators(:, :, ik, spin) = operators(:, :, ik, spin) + scale*matrix
-               spin_energies(spin) = spin_energies(spin) + admm%upf_aux_metric%weights(ik)*scale*part
+               IF (normalized_ace(qs_env, admm)) THEN
+                  CALL hfx_ace_affine_evaluate(exchange(contribution, 1)%ace%auxiliary(ik, spin), &
+                                               admm%gsi(spin)*admm%upf_density%matrices(:, :, ik, spin), part, matrix)
+                  matrix = admm%gsi(spin)*matrix
+               ELSE
+                  CALL hfx_ace_affine_evaluate(exchange(contribution, 1)%ace%auxiliary(ik, spin), &
+                                               admm%upf_density%matrices(:, :, ik, spin), part, matrix)
+                  matrix = scale*matrix
+                  part = scale*part
+               END IF
+               operators(:, :, ik, spin) = operators(:, :, ik, spin) + matrix
+               spin_energies(spin) = spin_energies(spin) + admm%upf_aux_metric%weights(ik)*part
             END DO
          END DO
       END DO
@@ -579,6 +610,8 @@ CONTAINS
             CALL qs_upf_inverse_aux_ace_build(qs_env, exchange, geometry_changed, &
                                               ri_energy, ri_operator, ri_spin_energy, ready)
          ELSE
+            ! Differentiate only the linear trace in the normalized density, never the offset.
+            IF (normalized_ace(qs_env, admm)) DEALLOCATE (ri_spin_energy)
             DO contribution = 1, SIZE(exchange, 1)
                IF (exchange(contribution, 1)%use_ace .AND. exchange(contribution, 1)%ace%built) THEN
                   exchange(contribution, 1)%ace%step_counter = exchange(contribution, 1)%ace%step_counter + 1
