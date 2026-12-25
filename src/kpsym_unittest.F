@@ -135,6 +135,13 @@ PROGRAM kpsym_unittest
                       use_spglib_reduction=.TRUE., use_spglib_backend=.TRUE.)
    END IF
 
+   ! The restricted cubic group must also reduce to four Cartesian half-turns.
+   DO i = 0, MERGE(2, 0, spg_get_major_version() > 0)
+      CALL check_mesh(RESHAPE([0.0_dp, 0.0_dp, 0.0_dp], [3, 1]), halfturn_cell, &
+                      1.e-8_dp, 8, .FALSE., .TRUE., cartesian_half_turns=.TRUE., &
+                      use_spglib_reduction=i > 0, use_spglib_backend=i == 2, expected_operations=4)
+   END DO
+
    ! A displaced mirror plane can preserve the atoms while failing to permute the grid.
    cell = 0.0_dp
    DO i = 1, 3
