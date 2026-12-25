@@ -1094,6 +1094,7 @@ CONTAINS
       CALL check_sum_energy(total, energy%cdft, "CDFT constraint energy")
       CALL check_sum_energy(total, energy%exc1_aux_fit, "Wfn fit soft/hard atomic rho1 Exc contribution energy")
       CALL check_sum_energy(total, energy%embed_corr, "Embedding potential correction energy")
+      CALL check_sum_energy(total, energy%soc, "Spin-orbit coupling energy")
 
       IF (abnormal_value(total)) THEN
          CALL cp_abort(__LOCATION__, &
