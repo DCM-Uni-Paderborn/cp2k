@@ -285,7 +285,7 @@ CONTAINS
          END IF
       END DO
 
-      CALL prepare_upf_local(qs_kind_set, 2*maxlgto + 1, have_upf)
+      CALL prepare_upf_local(qs_kind_set, 2*maxlgto + 1, have_upf, kind_mask)
 
       pv_thread = 0.0_dp
 
@@ -1124,18 +1124,23 @@ CONTAINS
 !> \brief Initialize immutable native local-potential caches before OpenMP work.
 !> \param qs_kind_set Atomic kinds with original UPF data.
 !> \param degree Maximum Cartesian product degree required by the caller.
-!> \param have_upf Whether any kind uses the native local operator.
+!> \param have_upf Whether any selected kind uses the native local operator.
+!> \param kind_mask Optional subset of potential centers.
 ! **************************************************************************************************
-   SUBROUTINE prepare_upf_local(qs_kind_set, degree, have_upf)
+   SUBROUTINE prepare_upf_local(qs_kind_set, degree, have_upf, kind_mask)
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
       INTEGER, INTENT(IN)                                :: degree
       LOGICAL, INTENT(OUT), OPTIONAL                     :: have_upf
+      LOGICAL, INTENT(IN), OPTIONAL :: kind_mask(:)
 
       INTEGER                                            :: ikind
       TYPE(sgp_potential_type), POINTER                  :: potential
 
       IF (PRESENT(have_upf)) have_upf = .FALSE.
       DO ikind = 1, SIZE(qs_kind_set)
+         IF (PRESENT(kind_mask)) THEN
+            IF (.NOT. kind_mask(ikind)) CYCLE
+         END IF
          CALL get_qs_kind(qs_kind_set(ikind), sgp_potential=potential)
          IF (.NOT. ASSOCIATED(potential)) CYCLE
          IF (.NOT. ALLOCATED(potential%upf_data)) CYCLE
