@@ -1096,7 +1096,8 @@ CONTAINS
          ELSE
             CALL kpoint_set_mo_occupation(kpoints, scf_control%smear, &
                                           added_mos_auto=scf_control%added_mos_auto, &
-                                          added_mos_auto_grow=my_added_mos_auto_grow)
+                                          added_mos_auto_grow=my_added_mos_auto_grow, &
+                                          relax_multiplicity_failed=scf_env%relax_multiplicity_failed)
          END IF
          IF (my_added_mos_auto_grow) THEN
             IF (PRESENT(added_mos_auto_grow)) added_mos_auto_grow = .TRUE.
@@ -1565,7 +1566,8 @@ CONTAINS
 
       CALL kpoint_set_mo_occupation(kpoints, scf_control%smear, &
                                     added_mos_auto=scf_control%added_mos_auto, &
-                                    added_mos_auto_grow=grow)
+                                    added_mos_auto_grow=grow, &
+                                    relax_multiplicity_failed=scf_env%relax_multiplicity_failed)
       IF (grow) RETURN
       CALL kpoint_density_matrices(kpoints)
       CALL kpoint_density_transform(kpoints, scf_env%p_mix_new, .FALSE., &
@@ -2564,7 +2566,7 @@ CONTAINS
 
       ! Update DIIS buffer and possibly perform DIIS extrapolation step
 
-      IF (scf_env%iter_count > 1) THEN
+      IF (scf_env%iter_count > 1 .AND. .NOT. scf_env%skip_diis) THEN
          IF (orthogonal_basis) THEN
             CALL qs_diis_b_step(diis_buffer=scf_env%scf_diis_buffer, &
                                 mo_array=mos, &
@@ -2590,6 +2592,8 @@ CONTAINS
                                 s_matrix=matrix_s, &
                                 roks=.TRUE.)
          END IF
+      ELSE
+         diis_step = .FALSE.
       END IF
 
       IF (diis_step) THEN

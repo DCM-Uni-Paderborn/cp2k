@@ -100,7 +100,7 @@ CONTAINS
                adjacency(row, col) = 1
             END DO
             CALL para_env%sum(adjacency)
-            index(:) = [(i, i=1, nb)]
+            INDEX(:) = [(i, i=1, nb)]
             DO mode = 1, 2
                graph(:, :) = MERGE(1, 0, adjacency /= 0 .OR. TRANSPOSE(adjacency) /= 0)
                degree(:) = SUM(graph, DIM=1)

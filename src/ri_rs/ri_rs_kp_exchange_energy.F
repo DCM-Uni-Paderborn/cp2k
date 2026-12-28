@@ -16,13 +16,13 @@
 ! **************************************************************************************************
 MODULE ri_rs_kp_exchange_energy
    USE kinds,                                ONLY: dp
+   USE kpoint_coulomb_2c,                    ONLY: slab_reciprocal_vectors
    USE mathconstants,                        ONLY: pi,&
                                                    twopi,&
                                                    z_one,&
                                                    z_zero
    USE mathlib,                              ONLY: det_3x3,&
-                                                   inv_3x3,&
-                                                   vector_product
+                                                   inv_3x3
    USE message_passing,                      ONLY: mp_para_env_type
    USE ri_rs_kp_G_ll,                        ONLY: G_ll_minus_k_from_conjugate_G_ll_k,&
                                                    compute_G_ll_k_from_MOs
@@ -113,6 +113,7 @@ CONTAINS
 
       para_env => ri_rs_kp%ri_rs%para_env
       nkp = ri_rs_kp%nkp
+      CALL coulomb_matrix_from_K_q(ri_rs_kp, coulomb_q)
       CALL ll_fft_and_coulomb_matrices(ri_rs_kp, 1, 1, plan, coulomb_q, V_R, eigenvalues, &
                                        occupations_follow_eigenvalues)
       DEALLOCATE (coulomb_q)
@@ -228,8 +229,7 @@ CONTAINS
 !>
 !>          V_ll'(q) = Σ_PQ Z_lP(q) V_PQ(q) Z_l'Q(q)*,   V_ll'(R) = (1/N_q) Σ_q e^{-iq·R} V_ll'(q),
 !>
-!>        with the RI Coulomb matrix V_PQ(q) = [K(q) K(q)†]_PQ of coulomb_matrix_from_K_q,
-!>        K(q) = M(q)^-1 V(q)^1/2.
+!>        with the fitted interaction V_PQ(q) = [M(q)⁻¹ V(q) M(q)⁻¹]_PQ.
 !> \param ri_rs_kp Z_lP(q) and para_env that owns the q points
 !> \param coulomb_q V_PQ(q) of the q points owned by this rank
 !> \param plan (r_l, r_l') and cells R (X_ll_fft_create)
@@ -368,7 +368,7 @@ CONTAINS
 !>        In 1D, qL is fixed on the mesh, so S does not change under strain; α is not used (0).
 !>
 !> \param hmat cell vectors a_i as columns
-!> \param periodic periodic directions of the cell: 3D, a slab periodic along a_1, a_2 or a wire
+!> \param periodic periodic directions of the cell: 3D, a slab or a wire
 !> \param qpoints q points of the mesh in units of b_i, indexed (i, q)
 !> \param coupling c
 !> \param bz_average ⟨F⟩_BZ
@@ -387,15 +387,16 @@ CONTAINS
       LOGICAL, INTENT(OUT)                               :: gamma_on_mesh
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: d_alpha(3, 3), d_mesh_sum(3, 3)
 
-      INTEGER                                            :: axis, i, iq, j, k, longest, n_max(3), n_q
+      INTEGER                                            :: axes(2), axis, i, iq, j, k, longest, &
+                                                            n_max(3), n_q
       LOGICAL                                            :: slab, strain_derivative, wire
       REAL(KIND=dp)                                      :: area, bmat(3, 3), normal(3), power, &
                                                             q(3), qg(3), qg2, weight
 
-      slab = ALL(periodic == [1, 1, 0])
+      slab = COUNT(periodic == 1) == 2
       wire = COUNT(periodic == 1) == 1
       IF (.NOT. (slab .OR. wire .OR. ALL(periodic == 1))) THEN
-         CPABORT("RI-RS exchange energy: 3D, wire or slab periodic along a_1, a_2")
+         CPABORT("RI-RS exchange energy: expected a periodic cell")
       END IF
       strain_derivative = PRESENT(d_mesh_sum)
       n_q = SIZE(qpoints, 2)
@@ -423,12 +424,10 @@ CONTAINS
          RETURN
       END IF
       IF (slab) THEN
-         normal = vector_product(hmat(:, 1), hmat(:, 2))
-         area = NORM2(normal)
-         normal = normal/area
-         bmat(:, 1) = twopi*vector_product(hmat(:, 2), normal)/area
-         bmat(:, 2) = twopi*vector_product(normal, hmat(:, 1))/area
-         bmat(:, 3) = 0.0_dp
+         axes = PACK([1, 2, 3], periodic == 1)
+         bmat = 0.0_dp
+         CALL slab_reciprocal_vectors(hmat(:, axes(1)), hmat(:, axes(2)), &
+                                      bmat(:, axes(1)), bmat(:, axes(2)), normal, area)
          alpha = area/twopi**2
          coupling = -pi/area
          bz_average = area/(4.0_dp*SQRT(pi*alpha))
@@ -631,7 +630,7 @@ CONTAINS
       ALLOCATE (cell_active(SIZE(V_R, 3)), SOURCE=.TRUE.)
       CALL X_ll_k_to_cells(D_ll_k, plan, multiply_R=V_R, product_scale=-1.0_dp, &
                            square_scale=square_scale, square_plan=plan_q)
-      CALL X_ll_fft_execute(plan, D_ll_k, cell_active, 'E^EXX: product V D of the exchange operator')
+      CALL X_ll_fft_execute(plan, D_ll_k, cell_active)
       CALL add_ll_matrices_times_vectors(D_ll_k, para_env, plan, k_counts, orbitals, &
                                          exchange_times_orbitals, plan%output_batch, project)
       DEALLOCATE (cell_active)
@@ -659,7 +658,7 @@ CONTAINS
       LOGICAL, ALLOCATABLE                               :: cell_active(:)
 
       ALLOCATE (cell_active(SIZE(ri_rs_kp%cells_R_of_k_mesh, 2)), SOURCE=.TRUE.)
-      CALL X_ll_fft_execute(plan, Phi_ll_q, cell_active, 'E^EXX: product D D of dE^EXX/dZ_lP')
+      CALL X_ll_fft_execute(plan, Phi_ll_q, cell_active)
       CALL add_ll_matrices_times_vectors(Phi_ll_q, ri_rs_kp%ri_rs%para_env, plan, q_counts, &
                                          ri_rs_kp%Z_lP_q, Phi_Z, batch_width)
       DEALLOCATE (cell_active)
@@ -725,7 +724,7 @@ CONTAINS
 !>        counts twice in E^EXX. The derivative is added in the basis of the eigenvectors U(q) of
 !>        the RI metric, Uᴴ(q) Φ(q) U(q).
 !> \param ri_rs_kp q mesh, eigenvectors U(q) of the RI metric and para_env that owns the q points
-!> \param coulomb_q V_PQ(q) of coulomb_matrix_from_K_q for the q points owned by this rank
+!> \param coulomb_q V_PQ(q) for the q points owned by this rank
 !> \param Phi_PQ Φ_PQ(q), same q points
 !> \param e_exx E^EXX, if present
 !> \param dE_dV_metric_eigenbasis Uᴴ(q) Φ(q) U(q) is added, indexed (P, Q, own q)
@@ -766,16 +765,13 @@ CONTAINS
    END SUBROUTINE exchange_energy_and_derivative_from_Phi_PQ
 
 ! **************************************************************************************************
-!> \brief Plan for one batch of (r_l, r_l') of the k mesh, with D_ll'(-k) = D_ll'(k)* from the conjugate
-!>        (G_ll_minus_k_from_conjugate_G_ll_k), the RI Coulomb matrix V_PQ(q) = [K(q) K(q)†]_PQ
-!>        (K(q) is released) and the Coulomb interaction V_ll'(R) of the grid points
-!>        (coulomb_interaction_of_ll, transformed on the q mesh): the setup of the exchange
-!>        energy of RPA and of the Hartree-Fock exchange
-!> \param ri_rs_kp Z_lP(q) and K(q) = M(q)^-1 V(q)^1/2 of the owned q points
+!> \brief Create the FFT plan for one batch of grid pairs and transform the fitted RI
+!>        interaction to V_ll'(R) for RPA exchange and HFX.
+!> \param ri_rs_kp Z_lP(q) of the owned q points and the k and q meshes
 !> \param i_batch batch of grid columns
 !> \param n_batches number of batches
 !> \param plan plan of this batch, created here
-!> \param coulomb_q V_PQ(q) of the q points owned by this rank, built in the first batch
+!> \param coulomb_q V_PQ(q) of the q points owned by this rank
 !> \param V_R V_ll'(R), allocated here, indexed ((l,l') of this rank, 1, cell)
 !> \param eigenvalues of G_ll_minus_k_from_conjugate_G_ll_k, with weights_follow_eigenvalues
 !> \param weights_follow_eigenvalues of G_ll_minus_k_from_conjugate_G_ll_k
@@ -786,8 +782,7 @@ CONTAINS
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       INTEGER, INTENT(IN)                                :: i_batch, n_batches
       TYPE(X_ll_fft_type), INTENT(INOUT)                 :: plan
-      TYPE(ri_matrix_of_q_type), ALLOCATABLE, &
-         INTENT(INOUT)                                   :: coulomb_q(:)
+      TYPE(ri_matrix_of_q_type), INTENT(IN)              :: coulomb_q(:)
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: V_R(:, :, :)
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: eigenvalues(:, :)
       LOGICAL, INTENT(IN), OPTIONAL                      :: weights_follow_eigenvalues(:)
@@ -798,12 +793,6 @@ CONTAINS
       CALL X_ll_fft_create(ri_rs_kp, i_batch, n_batches, ri_rs_kp%ri_rs%para_env, plan, .FALSE., &
                            index_of_minus_q=ri_rs_kp%index_of_minus_q, inverse_on_q_mesh=.TRUE., &
                            reuse=reuse, batch_output=.NOT. PRESENT(eigenvalues))
-      IF (i_batch == 1) THEN
-         CPASSERT(ALLOCATED(ri_rs_kp%K_q))
-         CALL coulomb_matrix_from_K_q(ri_rs_kp, coulomb_q)
-         DEALLOCATE (ri_rs_kp%K_q)
-         IF (ALLOCATED(ri_rs_kp%coulomb_zero_vector)) DEALLOCATE (ri_rs_kp%coulomb_zero_vector)
-      END IF
       ALLOCATE (V_R(plan%n_ll, 1, SIZE(ri_rs_kp%cells_R_of_k_mesh, 2)), &
                 V_ll_q(plan%n_ll, 1, ri_rs_kp%nkp))
       CALL coulomb_interaction_of_ll(ri_rs_kp, coulomb_q, plan, V_ll_q, V_R)

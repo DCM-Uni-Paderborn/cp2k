@@ -615,6 +615,12 @@ CONTAINS
                           enum_i_vals=[mokp_ao_gto_basis, mokp_ao_overlap_matrix])
       CALL section_add_keyword(print_key, keyword)
       CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="SPINORS", &
+                          description="Include spinor energies, occupations and complex up/down coefficients "// &
+                          "in the scalar MO basis at each k point. Requires DFT%SOC.", &
+                          default_l_val=.FALSE.)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
       CALL section_add_subsection(section, print_key)
       CALL section_release(print_key)
 
@@ -3391,7 +3397,9 @@ CONTAINS
       NULLIFY (keyword)
 
       CALL cp_print_key_section_create(print_key, __LOCATION__, "STM", &
-                                       description="Controls the printing of cubes for the generation of STM images.", &
+                                       description="Controls the printing of cubes for the generation of STM images. "// &
+                                       "With GAPW, they are computed from the soft basis functions, without the "// &
+                                       "corrections inside the atomic spheres.", &
                                        print_level=debug_print_level, filename="")
       CALL keyword_create(keyword, __LOCATION__, name="stride", &
                           description="The stride (X,Y,Z) used to write the cube file "// &

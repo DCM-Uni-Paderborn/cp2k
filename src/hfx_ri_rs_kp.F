@@ -20,11 +20,10 @@
 !>
 !>        α the fraction of HFX, s = 1/2 (RKS, D and P of both spins) or 1 (UKS, D^σ and
 !>        P^σ of each spin), V_ll'(R) the RI-RS Coulomb interaction of the grid
-!>        points (coulomb_interaction_of_ll). The second term is the q → 0 limit of the 1/q²
-!>        singularity of the Coulomb interaction: a is its energy per unit of (s/N_k) Σ f², with the
-!>        occupation numbers f (add_exchange_energy_singular_correction). For the short-range
-!>        interaction erfc(ω r)/r (HSE), V_ll'(R) comes from V^SR(q), which is finite at q = 0, and
-!>        a = 0. E_x is the exact-exchange energy E^EXX of RI-RS RPA with k-points
+!>        points (coulomb_interaction_of_ll). The overlap term contains the finite charge term
+!>        of erf(ω r)/r and, in 3D, the 1/q² singularity. In a slab the 1/|q| singularity is
+!>        weighted by the fitted pair charges, so its correction belongs in V(0). This gives the
+!>        exact-exchange energy E^EXX of RI-RS RPA with k-points
 !>        (compute_exchange_energy_ri_rs) for a general density matrix instead of occupied orbitals,
 !>        derived here.
 !>        The HFX matrix K(k) = N_k ∂E_x/∂P(k)ᵀ and its images K(R) are the exact derivative
@@ -37,13 +36,9 @@
 ! **************************************************************************************************
 MODULE hfx_ri_rs_kp
    USE admm_methods,                    ONLY: admm_ks_matrices_at_band_kpoints
-   USE admm_types,                      ONLY: get_admm_env
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind_set
-   USE auto_ri_basis_optimization,      ONLY: auto_ri_basis_of_first_geometry,&
-                                              create_auto_ri_reference_pool,&
-                                              generate_auto_ri_basis
-   USE auto_ri_types,                   ONLY: read_auto_ri_input
+   USE auto_ri_basis_optimization,      ONLY: generate_auto_ri_basis
    USE basis_set_types,                 ONLY: gto_basis_set_p_type
    USE cell_types,                      ONLY: cell_type
    USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
@@ -72,23 +67,21 @@ MODULE hfx_ri_rs_kp
                                               cp_fm_struct_type
    USE cp_fm_types,                     ONLY: cp_fm_get_info,&
                                               cp_fm_type
-   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
-                                              cp_logger_get_default_io_unit,&
-                                              cp_to_string
-   USE hfx_ri_rs_common,                ONLY: auto_ri_rebuild_is_due,&
-                                              hfx_ri_rs_basis_and_parallel_environment
-   USE hfx_ri_rs_kp_types,              ONLY: band_batch_bytes,&
+   USE cp_log_handling,                 ONLY: cp_to_string
+   USE hfx_ri,                          ONLY: hfx_ri_upf_state
+   USE hfx_ri_rs_common,                ONLY: ao_basis_overlap,&
+                                              check_auto_ri_rebuild,&
+                                              prepare_auto_ri_fit,&
+                                              read_hfx_ri_rs_input,&
+                                              setup_hfx_ri_rs_basis
+   USE hfx_ri_rs_types,                 ONLY: band_batch_bytes,&
                                               bloch_batch_bytes,&
                                               eps_density_matrix_eigenvalue,&
                                               hfx_ri_rs_kp_release,&
                                               hfx_ri_rs_kp_type
-   USE hfx_types,                       ONLY: hfx_type
-   USE input_constants,                 ONLY: do_potential_coulomb,&
-                                              do_potential_mix_cl,&
-                                              do_potential_short
-   USE input_section_types,             ONLY: section_vals_get,&
-                                              section_vals_get_subs_vals,&
-                                              section_vals_type,&
+   USE hfx_types,                       ONLY: hfx_type,&
+                                              ri_rs_exchange_weights
+   USE input_section_types,             ONLY: section_vals_type,&
                                               section_vals_val_get
    USE integral_library_types,          ONLY: coulomb_operator_type
    USE kinds,                           ONLY: default_path_length,&
@@ -96,8 +89,7 @@ MODULE hfx_ri_rs_kp
                                               int_8
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_type
-   USE mathconstants,                   ONLY: pi,&
-                                              twopi,&
+   USE mathconstants,                   ONLY: twopi,&
                                               z_one,&
                                               z_zero
    USE mathlib,                         ONLY: gemm_square
@@ -112,8 +104,6 @@ MODULE hfx_ri_rs_kp
    USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_matrix_pools,                 ONLY: mpools_get,&
                                               qs_matrix_pools_type
-   USE qs_mo_types,                     ONLY: get_mo_set,&
-                                              mo_set_type
    USE qs_neighbor_list_types,          ONLY: get_iterator_info,&
                                               neighbor_list_iterate,&
                                               neighbor_list_iterator_create,&
@@ -121,21 +111,25 @@ MODULE hfx_ri_rs_kp
                                               neighbor_list_iterator_release,&
                                               neighbor_list_set_p_type
    USE qs_overlap,                      ONLY: build_overlap_force
+   USE qs_upf_inverse_kpoints,          ONLY: qs_upf_inverse_kpoints_density
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_kpoints_type,&
+                                              qs_upf_inverse_scf_type,&
+                                              qs_upf_inverse_type
    USE ri_rs_api,                       ONLY: &
         X_ll_fft_batch_bytes, X_ll_fft_create, X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, &
         X_ll_k_to_cells, accumulate_exchange_phi_z, add_exchange_energy_singular_correction, &
         add_ll_matrices_times_vectors, ao_bloch_sums_on_grid, budget_after_reserve, &
-        columns_per_mpi_batch, complex_bytes, compute_G_ll_k_from_MOs, &
-        compute_K_q_from_metric_and_coulomb, discard_auto_ri_basis_of_first_geometry, &
-        exchange_energy_and_derivative_from_Phi_PQ, exchange_operator_times_orbitals, &
-        exchange_singular_correction_virial, finish_exchange_derivatives, &
-        forces_stress_from_ao_values, forces_stress_from_fit_coefficients, &
-        forces_stress_from_metric_and_coulomb, full_k_mesh_of_scf, &
-        grid_and_auto_ri_from_first_geometry, image_weights_of_ll, library_bytes, &
-        ll_fft_and_coulomb_matrices, ll_images_at_k_points, mesh_points_in_exchange_order, &
-        metric_and_coulomb_adjoints, min_screening_exponent, read_ri_rs_input, real_bytes, &
-        ri_2c_integrals_of_all_cells, ri_matrix_of_q_type, ri_rs_first_geometry_type, &
-        ri_rs_kp_create, set_ri_rs_kp_defaults, store_grid_and_auto_ri_of_first_geometry
+        columns_per_mpi_batch, complex_bytes, compute_G_ll_k_from_MOs, compute_ri_interaction_q, &
+        eps_kpoint, erfc_zero_mode, exchange_energy_and_derivative_from_Phi_PQ, &
+        exchange_operator_times_orbitals, exchange_singular_correction_virial, &
+        finish_exchange_derivatives, forces_stress_from_ao_values, &
+        forces_stress_from_fit_coefficients, forces_stress_from_metric_and_coulomb, &
+        full_k_mesh_of_scf, grid_and_auto_ri_from_first_geometry, image_weights_of_ll, &
+        library_bytes, ll_fft_and_coulomb_matrices, ll_images_at_k_points, &
+        mesh_points_in_exchange_order, metric_and_coulomb_adjoints, min_screening_exponent, &
+        read_ri_rs_input, real_bytes, ri_2c_integrals_of_all_cells, ri_matrix_of_q_type, &
+        ri_rs_first_geometry_type, ri_rs_kp_create, set_ri_rs_kp_defaults, &
+        store_grid_and_auto_ri_of_first_geometry
    USE util,                            ONLY: sort
    USE virial_types,                    ONLY: virial_type
 
@@ -146,6 +140,9 @@ MODULE hfx_ri_rs_kp
    PRIVATE
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_ri_rs_kp'
+
+   ! Natural orbitals: eigenvectors of S(k) with a smaller eigenvalue are left out (normalised AOs)
+   REAL(KIND=dp), PARAMETER, PRIVATE :: min_overlap_eigenvalue = 1.0E-10_dp
 
    PUBLIC :: add_hfx_response_forces_stress, add_hfx_response_matrix, &
              hfx_matrices_at_band_kpoints, hfx_ri_rs_kp_update_ks
@@ -165,7 +162,7 @@ CONTAINS
 !> \param ehfx HFX energy, E_x is added
 !> \param geometry_did_change the atoms or the cell have moved since the last call
 !> \param hf_fraction fraction α of the HFX
-!> \param potential_parameter interaction: COULOMB 1/r or SHORTRANGE erfc(ω r)/r
+!> \param potential_parameter interaction: COULOMB, SHORTRANGE or MIX_CL
 !> \param calculate_forces keep the AUTO_RI basis and build the final matrix with the derivatives
 !> \param use_virial add the analytic stress in the force build
 ! **************************************************************************************************
@@ -186,7 +183,9 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'hfx_ri_rs_kp_update_ks'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: K_k(:, :, :, :), P_k(:, :, :, :)
-      INTEGER                                            :: handle
+      INTEGER                                            :: handle, n_ks_builds, spin
+      LOGICAL                                            :: setup
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: state
 
       CALL timeset(routineN, handle)
 
@@ -197,16 +196,18 @@ CONTAINS
       !      S_μν(k)    = Σ_R e^{ik·R} S_μν(R)
       !      V_ll'(R)   = (1/N_q) Σ_q e^{-iq·R} Σ_PQ Z_lP(q) V_PQ(q) Z_l'Q(q)*
       !
-      IF (geometry_did_change .OR. .NOT. ASSOCIATED(ri_rs_hfx)) THEN
+      setup = geometry_did_change .OR. .NOT. ASSOCIATED(ri_rs_hfx)
+      n_ks_builds = 0
+      IF (.NOT. setup .AND. .NOT. calculate_forces) THEN
+         n_ks_builds = ri_rs_hfx%n_ks_builds
+         CALL check_auto_ri_rebuild(qs_env, ri_rs_hfx, first_geometry, setup)
+      END IF
+      IF (setup) THEN
          CALL setup_hfx_ri_rs_kp(qs_env, ri_rs_hfx, ri_rs_section, first_geometry, rho_ao, &
                                  potential_parameter)
+         ri_rs_hfx%n_ks_builds = n_ks_builds
       END IF
-
-      ! 2. AUTO_RI%REBUILD_INTERVAL N > 0: after every N SCF steps, step 1 is repeated
-      !    with the AUTO_RI basis φ_P fitted to the current density matrix P_μν(R)
-      CALL rebuild_auto_ri_basis_at_interval(qs_env, ri_rs_hfx, ri_rs_section, &
-                                             first_geometry, rho_ao, potential_parameter, &
-                                             calculate_forces)
+      ri_rs_hfx%n_ks_builds = ri_rs_hfx%n_ks_builds + 1
 
       ! The force build already forms Yϕ. Use it for K as well, with the same density and FFTs.
       IF (calculate_forces) THEN
@@ -215,13 +216,13 @@ CONTAINS
          RETURN
       END IF
 
-      ! 3. Density matrix at the k points,
+      ! 2. Density matrix at the k points,
       !
       !      P_μν(k) = Σ_R e^{ik·R} P_μν(R)
       !
-      CALL density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k)
+      CALL density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k, qs_env)
 
-      ! 4. HFX matrix at the k points: the density matrix on the pairs (r_l, r_l') of grid
+      ! 3. HFX matrix at the k points: the density matrix on the pairs (r_l, r_l') of grid
       !    points, multiplied in every cell R with the Coulomb interaction of the grid points,
       !
       !      D_ll'(k) = Σ_μν ϕ_μ(k,r_l) P_μν(k) ϕ_ν*(k,r_l')
@@ -230,60 +231,22 @@ CONTAINS
       !                 + 2 α s a Σ_λκ S_μλ(k) P_λκ(k) S_κν(k)
       !
       CALL hfx_matrix_at_k_points(ri_rs_hfx, P_k, hf_fraction, K_k)
+      IF (hfx_ri_upf_state(qs_env, state)) THEN
+         IF (.NOT. ALLOCATED(state%exchange_k)) THEN
+            ALLOCATE (state%exchange_k(ri_rs_hfx%n_ao, ri_rs_hfx%n_ao, ri_rs_hfx%kpoints%nkp, ri_rs_hfx%nspins))
+         END IF
+         ! RI-RS accepts a single HF section. Gather directly into the SCF operator.
+         DO spin = 1, ri_rs_hfx%nspins
+            CALL upf_mesh(ri_rs_hfx, state%bloch, K_k(:, :, :, spin), exchange=state%exchange_k(:, :, :, spin))
+         END DO
+      END IF
 
-      ! 5. Add the exchange energy and the image matrices, as in the final force build.
+      ! 4. Add the exchange energy and the image matrices, as in the final force build.
       CALL add_hfx_to_ks(ri_rs_hfx, P_k, K_k, rho_ao, ks_matrix, ehfx)
 
       CALL timestop(handle)
 
    END SUBROUTINE hfx_ri_rs_kp_update_ks
-
-! **************************************************************************************************
-!> \brief AUTO_RI%REBUILD_INTERVAL N > 0: after every N SCF steps (builds of the
-!>        Kohn-Sham matrix) the AUTO_RI basis φ_P is fitted to the current density matrix P_μν(R)
-!>        on the RI-RS grid of the start, and the RI-RS HFX data are set up again with it
-!>        (setup_hfx_ri_rs_kp). This happens only in the SCF of the first geometry of a run
-!>        without RESTART_FILE_NAME (later geometries keep the basis of the first one), and only
-!>        while the SCF error is above REBUILD_EPS_SCF_FACTOR times EPS_SCF: a new
-!>        basis changes E_x by a small step, so the SCF converges only once the basis is fixed.
-!> \param qs_env SCF error and EPS_SCF
-!> \param ri_rs_hfx RI-RS HFX data of the current geometry, set up again in a rebuild
-!> \param ri_rs_section DFT%XC%HF%RI_RS input section
-!> \param first_geometry RI-RS grid and AUTO_RI basis of the first geometry; a rebuild replaces
-!>        its AUTO_RI basis
-!> \param rho_ao density matrix P_μν(R), indexed (spin, image)
-!> \param potential_parameter interaction: COULOMB 1/r or SHORTRANGE erfc(ω r)/r
-!> \param calculate_forces the build of the forces after the SCF, which keeps the AUTO_RI basis
-! **************************************************************************************************
-   SUBROUTINE rebuild_auto_ri_basis_at_interval(qs_env, ri_rs_hfx, ri_rs_section, &
-                                                first_geometry, rho_ao, &
-                                                potential_parameter, calculate_forces)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
-      TYPE(section_vals_type), POINTER                   :: ri_rs_section
-      TYPE(ri_rs_first_geometry_type), INTENT(INOUT)     :: first_geometry
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rho_ao
-      TYPE(coulomb_operator_type), INTENT(IN)            :: potential_parameter
-      LOGICAL, INTENT(IN)                                :: calculate_forces
-
-      INTEGER                                            :: n_ks_builds, unit_nr
-
-      n_ks_builds = ri_rs_hfx%n_ks_builds
-      ri_rs_hfx%n_ks_builds = n_ks_builds + 1
-      IF (.NOT. auto_ri_rebuild_is_due(qs_env, n_ks_builds, ri_rs_hfx%auto_ri_rebuild_interval, &
-                                       ri_rs_hfx%auto_ri_rebuild_eps_scf_factor, &
-                                       ri_rs_hfx%ri_rs%use_auto_ri_of_first_geometry, &
-                                       calculate_forces)) RETURN
-
-      unit_nr = ri_rs_hfx%ri_rs%unit_nr
-      IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T71,I10)') &
-         "AUTO_RI| RI basis built again after Kohn-Sham builds", n_ks_builds
-      CALL discard_auto_ri_basis_of_first_geometry(first_geometry)
-      CALL setup_hfx_ri_rs_kp(qs_env, ri_rs_hfx, ri_rs_section, first_geometry, rho_ao, &
-                              potential_parameter)
-      ri_rs_hfx%n_ks_builds = n_ks_builds + 1
-
-   END SUBROUTINE rebuild_auto_ri_basis_at_interval
 
 ! **************************************************************************************************
 !> \brief Density matrix at the owned k points of the full k mesh, for every spin,
@@ -293,22 +256,91 @@ CONTAINS
 !> \param ri_rs_hfx full k mesh and image blocks of the SCF
 !> \param rho_ao density matrix P_μν(R), indexed (spin, image)
 !> \param P_k P_μν(k), allocated here, indexed (μ, ν, local k, spin)
+!> \param qs_env Read the live UPF density in an SCF build, if present
 ! **************************************************************************************************
-   SUBROUTINE density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k)
+   SUBROUTINE density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k, qs_env)
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
       TYPE(dbcsr_p_type), DIMENSION(:, :), INTENT(IN)    :: rho_ao
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: P_k(:, :, :, :)
+      TYPE(qs_environment_type), OPTIONAL, POINTER       :: qs_env
 
+      COMPLEX(dp), ALLOCATABLE                           :: density(:, :, :)
       INTEGER                                            :: ispin, n_ao, nkp_local
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: state
 
       n_ao = ri_rs_hfx%n_ao
       nkp_local = ri_rs_hfx%k_counts(ri_rs_hfx%ri_rs%para_env%mepos)
       ALLOCATE (P_k(n_ao, n_ao, nkp_local, ri_rs_hfx%nspins))
+      IF (PRESENT(qs_env)) THEN
+         IF (hfx_ri_upf_state(qs_env, state)) THEN
+            DO ispin = 1, ri_rs_hfx%nspins
+               CALL qs_upf_inverse_kpoints_density(state%bloch, ispin, density)
+               CALL upf_mesh(ri_rs_hfx, state%bloch, P_k(:, :, :, ispin), full=density)
+            END DO
+            RETURN
+         END IF
+      END IF
       DO ispin = 1, ri_rs_hfx%nspins
          CALL transform_bloch_images(ri_rs_hfx, rho_ao(ispin, :), .TRUE., to_k=P_k(:, :, :, ispin))
       END DO
 
    END SUBROUTINE density_matrix_at_k_points
+
+! **************************************************************************************************
+!> \brief Move between the full UPF star and the rank-local RI-RS mesh.
+!>        The UPF basis uses the original positions. RI-RS folds the atoms into the cell.
+!>        The inverse phase rotation returns the derivative to the orbital coefficients.
+!> \param rs RI-RS k mesh
+!> \param bloch UPF orbitals on the full star
+!> \param local Local RI-RS matrix
+!> \param full Source density or overlap on the star
+!> \param exchange Destination for the exchange operator on the star
+! **************************************************************************************************
+   SUBROUTINE upf_mesh(rs, bloch, local, full, exchange)
+      TYPE(hfx_ri_rs_kp_type), INTENT(IN)                :: rs
+      TYPE(qs_upf_inverse_kpoints_type), INTENT(IN), &
+         TARGET                                          :: bloch
+      COMPLEX(dp), INTENT(INOUT)                         :: local(:, :, :)
+      COMPLEX(dp), INTENT(IN), OPTIONAL                  :: full(:, :, :)
+      COMPLEX(dp), INTENT(OUT), OPTIONAL                 :: exchange(:, :, :)
+
+      COMPLEX(dp), ALLOCATABLE                           :: phase(:)
+      INTEGER                                            :: atom, i, j, k
+      REAL(dp)                                           :: angle, diff(3)
+      TYPE(qs_upf_inverse_type), POINTER                 :: ao
+
+      ao => bloch%frames(1)%ao
+      ALLOCATE (phase(rs%n_ao))
+      CPASSERT(PRESENT(full) .NEQV. PRESENT(exchange))
+      IF (SIZE(bloch%weights) /= rs%kpoints%nkp) THEN
+         CPABORT("USPP/PAW RI-RS exchange requires FULL_GRID TRUE in &KPOINTS")
+      END IF
+      IF (PRESENT(exchange)) exchange = z_zero
+      ASSOCIATE (comm => rs%ri_rs%para_env)
+         DO i = 1, SIZE(local, 3)
+            j = comm%mepos + 1 + (i - 1)*comm%num_pe
+            DO k = 1, SIZE(bloch%weights)
+               diff = bloch%reduced_k(:, k) - rs%kpoints%xkp(:, j)
+               IF (MAXVAL(ABS(diff - ANINT(diff))) < 1.0e-10_dp) EXIT
+            END DO
+            IF (k > SIZE(bloch%weights)) THEN
+               CPABORT("The UPF star does not cover the RI-RS k mesh")
+            END IF
+            DO atom = 1, SIZE(ao%ao_first)
+               angle = twopi*DOT_PRODUCT(bloch%reduced_k(:, k), REAL(bloch%native_cell_shifts(:, atom), dp))
+               phase(ao%ao_first(atom):ao%ao_last(atom)) = CMPLX(COS(angle), SIN(angle), dp)
+            END DO
+            DO j = 1, rs%n_ao
+               IF (PRESENT(full)) THEN
+                  local(:, j, i) = CONJG(phase)*full(:, j, k)*phase(j)
+               ELSE
+                  exchange(:, j, k) = phase*local(:, j, i)*CONJG(phase(j))
+               END IF
+            END DO
+         END DO
+         IF (PRESENT(exchange)) CALL comm%sum(exchange)
+      END ASSOCIATE
+   END SUBROUTINE upf_mesh
 
 ! **************************************************************************************************
 !> \brief HFX matrix K_μν(k) = N_k ∂E_x/∂P_νμ(k) of the owned k points for the density matrix
@@ -339,10 +371,10 @@ CONTAINS
    END SUBROUTINE hfx_matrix_at_k_points
 
 ! **************************************************************************************************
-!> \brief Complete K = α s (H + H†) and add the singular term for one spin. The SCF
+!> \brief Complete K = α s (H + H†) and add the overlap term for one spin. The SCF
 !>        accumulates H = ϕ† U† ϕ for Y = U + U†. The forces already have the full Yϕ,
 !>        so use H = ϕ† (Yϕ) / 2 in that case.
-!> \param ri_rs_hfx AO values, overlap and singular correction
+!> \param ri_rs_hfx AO values and overlap correction
 !> \param P_k density matrix at local k points
 !> \param hf_fraction fraction α of the HFX
 !> \param K_k H on input unless exchange_times_ao is present, K on output
@@ -357,15 +389,15 @@ CONTAINS
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: work(:, :)
       INTEGER                                            :: ik, n, n_grid
-      REAL(KIND=dp)                                      :: alpha_s, singular
+      REAL(KIND=dp)                                      :: alpha_s, overlap_factor
 
       n = ri_rs_hfx%n_ao
       n_grid = ri_rs_hfx%ri_rs%n_grid_points
       alpha_s = hf_fraction*ri_rs_hfx%spin_factor
-      singular = 2.0_dp*alpha_s*ri_rs_hfx%singular_energy_per_occupation
+      overlap_factor = 2.0_dp*alpha_s*ri_rs_hfx%overlap_coefficient
       !$OMP PARALLEL DEFAULT(NONE) IF(SIZE(K_k, 3) > 1) &
-      !$OMP SHARED(ri_rs_hfx, K_k, P_k, exchange_times_ao, n, n_grid, alpha_s, singular) PRIVATE(work)
-      IF (singular /= 0.0_dp) ALLOCATE (work(n, n))
+      !$OMP SHARED(ri_rs_hfx, K_k, P_k, exchange_times_ao, n, n_grid, alpha_s, overlap_factor) PRIVATE(work)
+      IF (overlap_factor /= 0.0_dp) ALLOCATE (work(n, n))
       !$OMP DO SCHEDULE(STATIC)
       DO ik = 1, SIZE(K_k, 3)
          IF (PRESENT(exchange_times_ao)) THEN
@@ -373,10 +405,10 @@ CONTAINS
                        exchange_times_ao(:, :, ik), n_grid, z_zero, K_k(:, :, ik), n)
          END IF
          K_k(:, :, ik) = alpha_s*(K_k(:, :, ik) + CONJG(TRANSPOSE(K_k(:, :, ik))))
-         IF (singular /= 0.0_dp) THEN
+         IF (overlap_factor /= 0.0_dp) THEN
             CALL zgemm('N', 'N', n, n, n, z_one, P_k(:, :, ik), n, ri_rs_hfx%overlap_k(:, :, ik), n, &
                        z_zero, work, n)
-            CALL zgemm('N', 'N', n, n, n, singular*z_one, ri_rs_hfx%overlap_k(:, :, ik), n, work, n, &
+            CALL zgemm('N', 'N', n, n, n, overlap_factor*z_one, ri_rs_hfx%overlap_k(:, :, ik), n, work, n, &
                        z_one, K_k(:, :, ik), n)
          END IF
       END DO
@@ -564,7 +596,7 @@ CONTAINS
 !>        the same images R of every (r_l, r_l') as on the SCF k mesh, where K(k′) is the K(k) of
 !>        the SCF. Between the mesh points K(k′) replaces the Fourier sum of the images K(R), which
 !>        does not know S(k′): its error enters the band energies divided by the smallest eigenvalue
-!>        of S(k′). P(k′) is the Fourier sum of the images P(R); a = 0 for erfc(ω r)/r. With ADMM,
+!>        of S(k′). P(k′) is the Fourier sum of the images P(R). With ADMM,
 !>        K(k′), S(k′) and P(k′) are those of the AUX_FIT basis, and admm_ks_matrices_at_band_kpoints
 !>        brings K(k′) together with the rest of the auxiliary Kohn-Sham matrix into the orbital
 !>        basis. Nothing without DFT%XC%HF%RI_RS.
@@ -615,16 +647,13 @@ CONTAINS
       CALL get_qs_env(qs_env, dft_control=dft_control)
 
       ri_rs_hfx => x_data(1, 1)%ri_rs_hfx
+      CALL check_slab_kpoints(ri_rs_hfx%ri_rs%cell, kpoint)
       para_env => ri_rs_hfx%ri_rs%para_env
       nspins = dft_control%nspins
       nimages = dft_control%nimages
       n_ao = ri_rs_hfx%ri_rs_kp%n_ao
       alpha_s = x_data(1, 1)%general_parameter%fraction*ri_rs_hfx%spin_factor
-      IF (dft_control%do_admm) THEN
-         CALL get_admm_env(qs_env%admm_env, matrix_s_aux_fit_kp=matrix_s)
-      ELSE
-         CALL get_qs_env(qs_env, matrix_s_kp=matrix_s)
-      END IF
+      CALL ao_basis_overlap(qs_env, matrix_s)
 
       ! K(k′) in the AO basis of the HFX: the orbital basis of H(k′), with ADMM the AUX_FIT basis
       CALL get_kpoint_info(kpoint, mpools=mpools)
@@ -701,7 +730,7 @@ CONTAINS
                                                                 exchange_times_ao(:, :, ik_local))
                         IF (i_batch == 1) THEN
                            hfx_matrix_one_k(:, :) = hfx_matrix_one_k + &
-                                                    2.0_dp*alpha_s*ri_rs_hfx%singular_energy_per_occupation* &
+                                                    2.0_dp*alpha_s*ri_rs_hfx%overlap_coefficient* &
                                               MATMUL(S_band(:, :, ik_local), MATMUL(P_band(:, :, ik_local), S_band(:, :, ik_local)))
                         END IF
                      END IF
@@ -769,7 +798,7 @@ CONTAINS
 !>
 !>          V_ll'(q) = Σ_PQ Z_lP(q) [M⁺(q) V(q) M⁺(q)]_PQ Z_l'Q(q)*,
 !>
-!>        and through the overlap S_μν(k) and a in the term of the 1/q² singularity. Every step of
+!>        and through the overlap S_μν(k) and its coefficient a. Every step of
 !>        the routine carries its formula. The change of P_μν(R) is in the energy-weighted density
 !>        matrix of the SCF.
 !> \param qs_env forces, virial, overlap matrix and neighbour lists
@@ -869,7 +898,7 @@ CONTAINS
       CALL forces_stress_from_metric_and_coulomb(ri_rs_hfx%ri_rs_kp, qs_env, gamma_M, gamma_V, &
                                                  dE_dR, virial, ri_rs_hfx%scale_coulomb, &
                                                  ri_rs_hfx%scale_long_range, &
-                                                 ri_rs_hfx%omega_long_range)
+                                                 ri_rs_hfx%omega_long_range, hfx_stress=use_virial)
 
       ! 7. Forces and stress from the fit coefficients,
       !
@@ -879,12 +908,11 @@ CONTAINS
                                                dE_dZ, ri_rs_hfx%ri_rs_kp%Z_lP_zero, &
                                                dE_dZ_zero, dE_dR, virial)
 
-      ! 8. Forces and stress from the term of the 1/q² singularity (zero for erfc(ω r)/r): the
-      !    overlap and the cell volume in a,
+      ! 8. Forces and stress from the overlap term, including the volume or area in a,
       !
       !      dE_x/dR_A += 2 α s a Σ_σ (1/N_k) Σ_k Σ_μν [P(k) S(k) P(k)]_μν ∂S_νμ(k)/∂R_A
       !
-      CALL add_forces_stress_of_singular_term(qs_env, ri_rs_hfx, P_k, hf_fraction*derivative_weight, dE_dR, virial)
+      CALL add_forces_stress_of_overlap_term(qs_env, ri_rs_hfx, P_k, hf_fraction*derivative_weight, dE_dR, virial)
 
       ! 9. dE_x/dR_A and the virial are added to the forces and the virial of the Fock matrix
       CALL add_hfx_forces_and_virial_to_fock_4c(qs_env, dE_dR, virial, use_virial)
@@ -1038,24 +1066,20 @@ CONTAINS
    END SUBROUTINE hfx_energy_derivative_metric_and_coulomb
 
 ! **************************************************************************************************
-!> \brief Adds the forces and the stress of the term of the 1/q² singularity of the Coulomb
-!>        interaction in the HFX energy,
+!> \brief Adds the forces and stress of the overlap term in the HFX energy,
 !>
-!>          E_sing = α s a Σ_σ (1/N_k) Σ_k Σ_μν [P(k) S(k) P(k)]_μν S_νμ(k),
+!>          E_overlap = α s a Σ_σ (1/N_k) Σ_k Σ_μν [P(k) S(k) P(k)]_μν S_νμ(k),
 !>
-!>        through the overlap, dE_sing = Σ_R Σ_μν X_μν(R) dS_νμ(R) with
-!>        X_μν(k) = 2 α s a Σ_σ [P(k) S(k) P(k)]_μν, and through the cell volume in a
-!>        (exchange_singular_correction_virial), and of the term E_0 ∝ 1/Ω of b erf(ω r)/r at
-!>        q + G = 0 (long_range_energy_at_q_zero_per_occupation). Nothing for erfc(ω r)/r.
+!>        through the overlap, dE_overlap = Σ_R Σ_μν X_μν(R) dS_νμ(R) with
+!>        X_μν(k) = 2 α s a Σ_σ [P(k) S(k) P(k)]_μν, and through the strain dependence of a.
 !> \param qs_env overlap matrix, its neighbour list and the virial of the overlap
 !> \param ri_rs_hfx RI-RS HFX data of the current geometry
 !> \param P_k P_μν(k) of the owned k points, indexed (μ, ν, local k, spin)
 !> \param alpha_s α s per spin including g² for ADMMP explicit derivatives
-!> \param dE_dR dE_x/dR_A, indexed (Cartesian direction, atom); dE_sing/dR_A is added
-!> \param virial -dE_x/dε (CP2K convention of pv_virial); the term of the cell volume is added
+!> \param dE_dR dE_x/dR_A, indexed (Cartesian direction, atom); dE_overlap/dR_A is added
+!> \param virial -dE_x/dε (CP2K convention of pv_virial)
 ! **************************************************************************************************
-   SUBROUTINE add_forces_stress_of_singular_term(qs_env, ri_rs_hfx, P_k, alpha_s, dE_dR, &
-                                                 virial)
+   SUBROUTINE add_forces_stress_of_overlap_term(qs_env, ri_rs_hfx, P_k, alpha_s, dE_dR, virial)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
       COMPLEX(KIND=dp), INTENT(IN)                       :: P_k(:, :, :, :)
@@ -1077,10 +1101,10 @@ CONTAINS
          POINTER                                         :: sab_ao
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
 
-      IF (ri_rs_hfx%singular_energy_per_occupation == 0.0_dp) RETURN
+      IF (ri_rs_hfx%overlap_coefficient == 0.0_dp) RETURN
 
       CALL get_qs_env(qs_env, natom=natom, ks_env=ks_env, dft_control=dft_control)
-      CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
+      CALL ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
       para_env => ri_rs_hfx%ri_rs%para_env
       nimages = dft_control%nimages
       nkp = ri_rs_hfx%kpoints%nkp
@@ -1098,25 +1122,23 @@ CONTAINS
                squared_occupation_sum = squared_occupation_sum + &
                                         alpha_s(ispin)/REAL(nkp, dp)*REAL(SUM(TRANSPOSE(PSP)*S), dp)
             END ASSOCIATE
-            minus_X_k(:, :, ikp_local) = &
-               minus_X_k(:, :, ikp_local) - &
-               2.0_dp*alpha_s(ispin)*ri_rs_hfx%singular_energy_per_occupation*PSP
+            minus_X_k(:, :, ikp_local) = minus_X_k(:, :, ikp_local) - &
+                                         2.0_dp*alpha_s(ispin)*ri_rs_hfx%overlap_coefficient*PSP
          END DO
       END DO
       CALL para_env%sum(squared_occupation_sum)
 
-      ! cell volume in a, and in E_0 ∝ 1/Ω: -dE_0/dε_ij = δ_ij E_0
+      ! Only the 3D singularity uses the exact overlap. E_0 scales as 1/Ω or 1/A.
       scale_a_b = ri_rs_hfx%scale_coulomb + ri_rs_hfx%scale_long_range
-      IF (scale_a_b /= 0.0_dp) THEN
+      IF (scale_a_b /= 0.0_dp .AND. ALL(ri_rs_hfx%ri_rs%cell%perd == 1)) THEN
          CALL exchange_singular_correction_virial(ri_rs_hfx%ri_rs%cell%hmat, &
                                                   ri_rs_hfx%ri_rs%cell%perd, &
                                                   ri_rs_hfx%qpoints%xkp(1:3, 1:nkp), &
                                                   scale_a_b*squared_occupation_sum, virial)
       END IF
-      energy_at_q_zero = squared_occupation_sum* &
-                         long_range_energy_at_q_zero_per_occupation(ri_rs_hfx)
+      energy_at_q_zero = squared_occupation_sum*ri_rs_hfx%erf_coefficient
       DO i = 1, 3
-         virial(i, i) = virial(i, i) + energy_at_q_zero
+         IF (ri_rs_hfx%ri_rs%cell%perd(i) == 1) virial(i, i) = virial(i, i) + energy_at_q_zero
       END DO
 
       ! overlap: build_overlap_force adds -Σ_R Σ_μν W_μν(R) dS_νμ(R) for W = -X
@@ -1134,31 +1156,7 @@ CONTAINS
       CALL para_env%sum(overlap_force)
       dE_dR(:, :) = dE_dR + overlap_force
 
-   END SUBROUTINE add_forces_stress_of_singular_term
-
-! **************************************************************************************************
-!> \brief Energy per unit of (s/N_k) Σ_σ,nk f_nk² of the finite term v_0 = -π b/(Ω ω²) of
-!>        b erf(ω r)/r at q + G = 0, which compute_K_q_from_metric_and_coulomb leaves out of
-!>        V(q = 0) (with it, V(q = 0) is indefinite for b > 0). With the pair densities ψ_nk ψ*_mk
-!>        of charge δ_nm at q + G = 0,
-!>
-!>          E_0 = -v_0 Ω/(2 Ω N_q) = π b/(2 Ω ω² N_q),
-!>
-!>        where q = 0 is a point of the Γ-centred q mesh.
-!> \param ri_rs_hfx b, ω, the cell and the q mesh
-!> \return E_0
-! **************************************************************************************************
-   FUNCTION long_range_energy_at_q_zero_per_occupation(ri_rs_hfx) RESULT(energy)
-      TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
-      REAL(KIND=dp)                                      :: energy
-
-      energy = 0.0_dp
-      IF (ri_rs_hfx%scale_long_range == 0.0_dp) RETURN
-      energy = pi*ri_rs_hfx%scale_long_range/ &
-               (2.0_dp*ri_rs_hfx%ri_rs%cell%deth*ri_rs_hfx%omega_long_range**2* &
-                REAL(ri_rs_hfx%qpoints%nkp, dp))
-
-   END FUNCTION long_range_energy_at_q_zero_per_occupation
+   END SUBROUTINE add_forces_stress_of_overlap_term
 
 ! **************************************************************************************************
 !> \brief Adds dE_x/dR_A to the forces of the Fock matrix and the virial of E_x to the virial of
@@ -1236,7 +1234,6 @@ CONTAINS
             IF (i == SIZE(ri_rs_hfx%ll)) DEALLOCATE (orbitals, weights)
             native_to_input(batch%plan%input_to_native) = [(ik, ik=1, nk)]
             CALL X_ll_fft_execute(batch%plan, D_k, active, &
-                                  'E^EXX: product V D of the exchange operator', &
                                   output_indices=native_to_input(order), multiply_R=batch%V_R)
             CALL add_ll_matrices_times_vectors(D_k(:, :, :SIZE(order)), env, batch%plan, counts, &
                                                ri_rs_hfx%ao_on_grid, exchange, width, project=.TRUE., local_indices=local_k)
@@ -1411,8 +1408,7 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief RI-RS HFX data of a geometry: input, RI-RS grid points r_l, AUTO_RI basis φ_P, fit
 !>        coefficients Z_lP(q), Coulomb interaction V_ll'(R) of the grid points, AOs ϕ_μ(k,r_l)
-!>        on the grid and overlap S_μν(k) at the k points, and the energy a of the 1/q²
-!>        singularity. Every step of the routine carries its formula.
+!>        on the grid, the overlap S_μν(k) at the k points and its coefficient a.
 !> \param qs_env cell, atoms, basis sets, k points and S_μν(R)
 !> \param ri_rs_hfx RI-RS HFX data; released if associated, and allocated here
 !> \param ri_rs_section DFT%XC%HF%RI_RS input section
@@ -1420,7 +1416,7 @@ CONTAINS
 !>        RESTART_FILE_NAME, or stored here at the first geometry and written to
 !>        <PROJECT>-HF_RI_RS.restart
 !> \param rho_ao density matrix P_μν(R), indexed (spin, image)
-!> \param potential_parameter interaction: COULOMB 1/r or SHORTRANGE erfc(ω r)/r
+!> \param potential_parameter interaction: COULOMB, SHORTRANGE or MIX_CL
 ! **************************************************************************************************
    SUBROUTINE setup_hfx_ri_rs_kp(qs_env, ri_rs_hfx, ri_rs_section, first_geometry, rho_ao, &
                                  potential_parameter)
@@ -1434,6 +1430,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_hfx_ri_rs_kp'
 
       INTEGER                                            :: handle, i, n_batches
+      REAL(KIND=dp)                                      :: correction, scale, slab_shift
       TYPE(coulomb_operator_type)                        :: ri_metric
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_local
       TYPE(cp_fm_struct_type), POINTER                   :: layout, ri_local
@@ -1451,18 +1448,11 @@ CONTAINS
       CALL read_hfx_ri_rs_section_and_first_geometry(qs_env, ri_rs_section, potential_parameter, &
                                                      first_geometry, ri_rs_hfx, ri_metric)
 
-      ! 2. AO basis ϕ_μ (the AUX_FIT basis with ADMM) and the RI basis functions from which
-      !    AUTO_RI contracts the RI basis φ_P
-      CALL ao_basis_and_ri_reference_basis(qs_env, ri_metric, ri_rs_hfx)
+      ! 2. AO and RI bases, full k and q meshes and overlap S(k) of the AO basis.
+      CALL setup_basis_and_k_mesh(qs_env, ri_metric, rho_ao, ri_rs_hfx)
 
-      ! 3. Full N1 x N2 x N3 k mesh of the SCF, the Γ-centred q mesh and the overlap,
-      !
-      !      S_μν(k) = Σ_R e^{ik·R} S_μν(R)
-      !
-      CALL full_k_mesh_and_overlap_at_k_points(qs_env, rho_ao, ri_rs_hfx)
-
-      ! SCF k-point groups have equal size. Reuse their solver context if already local,
-      ! otherwise split collectively, including ranks without local points and restarts.
+      ! 3. SCF k-point groups have equal size. Reuse their solver context if already local,
+      !    otherwise split collectively, including ranks without local points and restarts.
       CALL get_qs_env(qs_env, kpoints=kpoints_scf)
       IF (kpoints_scf%para_env_kp%num_pe == 1) THEN
          blacs_local => kpoints_scf%blacs_env
@@ -1492,24 +1482,42 @@ CONTAINS
       !
       CALL ri_rs_grid_and_fit_coefficients(qs_env, ri_rs_hfx)
 
-      ! 6. RI metric M_PQ(q) of erfc(ω_RI r)/r and Coulomb matrix V_PQ(q) of the interaction
-      !    v(r) = 1/r or erfc(ω r)/r in the RI basis,
-      !
-      !      K_PQ(q) = [M⁻¹(q) V^½(q)]_PQ
-      !
+      ! 6. The constant erf term contributes -v_0/(2 N_q) per unit of (s/N_k) Σ f².
+      !    The 3D singularity uses the same AO overlap. In 2D the fitted charges c
+      !    enter V(0) through -2 N_q C c cᴴ before fitting W(q) = M⁻¹(q) V(q) M⁻¹(q).
+      ASSOCIATE (cell => ri_rs_hfx%ri_rs%cell, q => ri_rs_hfx%qpoints)
+         IF (ri_rs_hfx%scale_long_range /= 0.0_dp) THEN
+            ri_rs_hfx%erf_coefficient = ri_rs_hfx%scale_long_range*erfc_zero_mode(cell, ri_rs_hfx%omega_long_range)/ &
+                                        (2.0_dp*REAL(q%nkp, dp))
+         END IF
+         ri_rs_hfx%overlap_coefficient = ri_rs_hfx%erf_coefficient
+         slab_shift = 0.0_dp
+         scale = ri_rs_hfx%scale_coulomb + ri_rs_hfx%scale_long_range
+         IF (scale /= 0.0_dp) THEN
+            correction = 0.0_dp
+            CALL add_exchange_energy_singular_correction(cell%hmat, cell%perd, q%xkp, scale, -1, correction)
+            IF (ALL(cell%perd == 1)) THEN
+               ri_rs_hfx%overlap_coefficient = ri_rs_hfx%overlap_coefficient + correction
+            ELSE
+               CPASSERT(ri_rs_hfx%ri_rs_kp%iq_zero > 0)
+               slab_shift = -2.0_dp*REAL(q%nkp, dp)*correction
+            END IF
+         END IF
+      END ASSOCIATE
       CALL cp_fm_struct_create(ri_local, context=blacs_local, nrow_global=ri_rs_hfx%ri_rs_kp%n_RI, &
                                ncol_global=ri_rs_hfx%ri_rs_kp%n_RI)
       layout => cp_cfm_local_diag_layout(ri_local)
-      CALL compute_K_q_from_metric_and_coulomb(ri_rs_hfx%ri_rs_kp, qs_env, layout=layout, &
-                                               scale_coulomb=ri_rs_hfx%scale_coulomb, &
-                                               scale_long_range=ri_rs_hfx%scale_long_range, &
-                                               omega_long_range=ri_rs_hfx%omega_long_range)
+      CALL compute_ri_interaction_q(ri_rs_hfx%ri_rs_kp, qs_env, layout=layout, &
+                                    scale_coulomb=ri_rs_hfx%scale_coulomb, &
+                                    scale_long_range=ri_rs_hfx%scale_long_range, &
+                                    omega_long_range=ri_rs_hfx%omega_long_range, &
+                                    coulomb_q=ri_rs_hfx%coulomb_q, slab_shift=slab_shift)
       CALL cp_fm_struct_release(ri_local)
       CALL cp_blacs_env_release(blacs_local)
 
       ! 7. Coulomb interaction of the grid points; D_ll'(-k) = D_ll'(k)* for real P_μν(R),
       !
-      !      V_ll'(q) = Σ_PQ Z_lP(q) [K(q) K†(q)]_PQ Z_l'Q(q)*
+      !      V_ll'(q) = Σ_PQ Z_lP(q) W_PQ(q) Z_l'Q(q)*
       !      V_ll'(R) = (1/N_q) Σ_q e^{-iq·R} V_ll'(q)
       !
       n_batches = hfx_ll_batches(ri_rs_hfx)
@@ -1531,21 +1539,7 @@ CONTAINS
       !
       CALL ao_bloch_sums_on_grid(ri_rs_hfx%ri_rs_kp, ri_rs_hfx%ao_on_grid)
 
-      ! 9. Energy of the 1/q² singularity of v(q) = 4π (a + b e^{-q²/4ω²})/q² per unit of
-      !    (s/N_k) Σ_σ,nk f_nk² (Gygi and Baldereschi), proportional to a + b (0 for erfc(ω r)/r),
-      !    and of the finite term of b erf(ω r)/r at q + G = 0
-      ri_rs_hfx%singular_energy_per_occupation = &
-         long_range_energy_at_q_zero_per_occupation(ri_rs_hfx)
-      IF (ri_rs_hfx%scale_coulomb + ri_rs_hfx%scale_long_range /= 0.0_dp) THEN
-         CALL add_exchange_energy_singular_correction(ri_rs_hfx%ri_rs%cell%hmat, &
-                                                      ri_rs_hfx%ri_rs%cell%perd, &
-                                                      ri_rs_hfx%qpoints%xkp, &
-                                                      ri_rs_hfx%scale_coulomb + &
-                                                      ri_rs_hfx%scale_long_range, -1, &
-                                                      ri_rs_hfx%singular_energy_per_occupation)
-      END IF
-
-      ! 10. The first geometry keeps its RI-RS grid and AUTO_RI basis for all later geometries
+      ! 9. The first geometry keeps its RI-RS grid and AUTO_RI basis for all later geometries
       !     and writes them to <PROJECT>-HF_RI_RS.restart
       CALL store_grid_and_auto_ri_of_first_geometry(first_geometry, ri_rs_hfx%ri_rs, &
                                                     ri_rs_hfx%auto_ri, &
@@ -1563,7 +1557,7 @@ CONTAINS
 !>        geometry of the run, or from the restart file RESTART_FILE_NAME of an earlier run.
 !> \param qs_env cell, atoms, spins and k points of the SCF
 !> \param ri_rs_section DFT%XC%HF%RI_RS input section
-!> \param potential_parameter interaction: COULOMB 1/r or SHORTRANGE erfc(ω r)/r
+!> \param potential_parameter interaction: COULOMB, SHORTRANGE or MIX_CL
 !> \param first_geometry RI-RS grid and AUTO_RI basis of the first geometry
 !> \param ri_rs_hfx RI-RS HFX data; the input values, cell and atoms on exit
 !> \param ri_metric RI metric erfc(ω_RI r)/r with ω_RI of RI_CUTOFF_ATTENUATION
@@ -1579,53 +1573,29 @@ CONTAINS
       TYPE(coulomb_operator_type), INTENT(OUT)           :: ri_metric
 
       CHARACTER(LEN=default_path_length)                 :: restart_file_name
-      LOGICAL                                            :: explicit
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_w
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(kpoint_type), POINTER                         :: kpoints_scf
       TYPE(mp_para_env_type), POINTER                    :: para_env
-      TYPE(section_vals_type), POINTER                   :: auto_ri_section
 
       CALL get_qs_env(qs_env, atomic_kind_set=ri_rs_hfx%ri_rs%atomic_kind_set, &
                       cell=ri_rs_hfx%ri_rs%cell, particle_set=ri_rs_hfx%ri_rs%particle_set, &
                       para_env=para_env, kpoints=kpoints_scf, dft_control=dft_control, &
                       matrix_w_kp=matrix_w)
-      auto_ri_section => section_vals_get_subs_vals(ri_rs_section, "AUTO_RI")
-      CALL section_vals_get(auto_ri_section, explicit=explicit)
-      IF (.NOT. explicit) CPABORT("DFT%XC%HF%RI_RS requires the subsection AUTO_RI")
-      CALL section_vals_val_get(ri_rs_section, "CUTOFF_RADIUS_RL_W", explicit=explicit)
-      IF (explicit) CALL cp_abort(__LOCATION__, &
-                                  "DFT%XC%HF%RI_RS%CUTOFF_RADIUS_RL_W has no effect in RI-RS "// &
-                                  "Hartree-Fock exchange; remove it")
+      CALL read_hfx_ri_rs_input(ri_rs_section, ri_rs_hfx)
+      IF (.NOT. ri_rs_hfx%auto_ri%enabled) CPABORT("DFT%XC%HF%RI_RS requires the subsection AUTO_RI")
       IF (kpoints_scf%symmetry) CPABORT("DFT%XC%HF%RI_RS requires KPOINTS%SYMMETRY F")
       ri_rs_hfx%nspins = dft_control%nspins
       ri_rs_hfx%nimages = dft_control%nimages
       ri_rs_hfx%spin_factor = MERGE(0.5_dp, 1.0_dp, dft_control%nspins == 1)
-      SELECT CASE (potential_parameter%potential_type)
-      CASE (do_potential_coulomb)
-         ri_rs_hfx%scale_coulomb = 1.0_dp
-         ri_rs_hfx%scale_long_range = 0.0_dp
-      CASE (do_potential_short)
-         ri_rs_hfx%scale_coulomb = 1.0_dp
-         ri_rs_hfx%scale_long_range = -1.0_dp
-      CASE (do_potential_mix_cl)
-         ri_rs_hfx%scale_coulomb = potential_parameter%scale_coulomb
-         ri_rs_hfx%scale_long_range = potential_parameter%scale_longrange
-      CASE DEFAULT
-         CPABORT("unknown interaction potential")
-      END SELECT
+      CALL ri_rs_exchange_weights(potential_parameter, ri_rs_hfx%scale_coulomb, ri_rs_hfx%scale_long_range)
       ri_rs_hfx%omega_long_range = potential_parameter%omega
+      IF (ri_rs_hfx%scale_long_range /= 0.0_dp .AND. ri_rs_hfx%omega_long_range <= 0.0_dp) THEN
+         CPABORT("RI-RS exchange with an erf term requires a positive OMEGA")
+      END IF
 
-      CALL section_vals_val_get(ri_rs_section, "EPS_FILTER", r_val=ri_rs_hfx%eps_filter)
-      CALL section_vals_val_get(ri_rs_section, "REGULARIZATION_RI", &
-                                r_val=ri_rs_hfx%regularization_RI)
       CALL section_vals_val_get(ri_rs_section, "RI_CUTOFF_ATTENUATION", r_val=ri_metric%omega)
-      CALL section_vals_val_get(auto_ri_section, "REBUILD_INTERVAL", &
-                                i_val=ri_rs_hfx%auto_ri_rebuild_interval)
-      CALL section_vals_val_get(auto_ri_section, "REBUILD_EPS_SCF_FACTOR", &
-                                r_val=ri_rs_hfx%auto_ri_rebuild_eps_scf_factor)
       CALL section_vals_val_get(ri_rs_section, "RESTART_FILE_NAME", c_val=restart_file_name)
-      CALL read_auto_ri_input(ri_rs_hfx%auto_ri, auto_ri_section, .TRUE.)
 
       ! the keywords of the RI-RS grid and of d_lP are read after the data of the first geometry,
       ! which fix them at later geometries; the energy-weighted density matrix exists if the run
@@ -1642,35 +1612,23 @@ CONTAINS
    END SUBROUTINE read_hfx_ri_rs_section_and_first_geometry
 
 ! **************************************************************************************************
-!> \brief AO basis ϕ_μ of the HFX (the AUX_FIT basis with ADMM) and the RI basis functions
-!>        from which AUTO_RI contracts the RI basis φ_P (create_auto_ri_reference_pool), for
-!>        every element; ri_rs gets them with the ranks and the output unit
-!> \param qs_env basis sets of the elements and ranks
-!> \param ri_metric RI metric erfc(ω_RI r)/r
-!> \param ri_rs_hfx RI-RS HFX data; basis_set_AO, basis_set_RI and ri_rs on exit
+!> \brief The SCF mesh and the band path of a slab must both lie in the periodic plane.
+!> \param cell simulation cell
+!> \param kpoints fractional coordinates of the k points
 ! **************************************************************************************************
-   SUBROUTINE ao_basis_and_ri_reference_basis(qs_env, ri_metric, ri_rs_hfx)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(coulomb_operator_type), INTENT(IN)            :: ri_metric
-      TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
+   SUBROUTINE check_slab_kpoints(cell, kpoints)
+      TYPE(cell_type), INTENT(IN)                        :: cell
+      TYPE(kpoint_type), INTENT(IN)                      :: kpoints
 
-      CHARACTER(LEN=7)                                   :: ao_basis_type
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
-      TYPE(mp_para_env_type), POINTER                    :: para_env
-      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         POINTER                                         :: sab_ao
+      INTEGER                                            :: i
 
-      CALL get_qs_env(qs_env, para_env=para_env)
-      CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
-      CALL create_auto_ri_reference_pool(qs_env, TRIM(ao_basis_type), ri_rs_hfx%auto_ri, &
-                                         ri_metric, para_env, &
-                                         cp_logger_get_default_io_unit(cp_get_default_logger()))
-      CALL hfx_ri_rs_basis_and_parallel_environment(qs_env, TRIM(ao_basis_type), ri_metric, &
-                                                    ri_rs_hfx%eps_filter, .TRUE., &
-                                                    ri_rs_hfx%basis_set_AO, &
-                                                    ri_rs_hfx%basis_set_RI, ri_rs_hfx%ri_rs)
-
-   END SUBROUTINE ao_basis_and_ri_reference_basis
+      DO i = 1, 3
+         IF (cell%perd(i) /= 0) CYCLE
+         IF (ANY(ABS(kpoints%xkp(i, :)) > eps_kpoint)) THEN
+            CPABORT("RI-RS exchange requires zero k-point components along the nonperiodic direction")
+         END IF
+      END DO
+   END SUBROUTINE check_slab_kpoints
 
 ! **************************************************************************************************
 !> \brief Full N1 x N2 x N3 k mesh of the SCF and the Γ-centred q mesh of the same size, with the
@@ -1681,16 +1639,17 @@ CONTAINS
 !>          S_μν(k) = Σ_R e^{ik·R} S_μν(R)
 !>
 !> \param qs_env k points of the SCF, overlap matrix S_μν(R) and neighbour lists
+!> \param ri_metric RI metric of the reference basis
 !> \param rho_ao density matrix P_μν(R), indexed (spin, image), for the blocks of X_μν(R)
 !> \param ri_rs_hfx RI-RS HFX data; kpoints, qpoints, k_counts, n_ao, the blocks and overlap_k on
 !>        exit
 ! **************************************************************************************************
-   SUBROUTINE full_k_mesh_and_overlap_at_k_points(qs_env, rho_ao, ri_rs_hfx)
+   SUBROUTINE setup_basis_and_k_mesh(qs_env, ri_metric, rho_ao, ri_rs_hfx)
       TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(coulomb_operator_type), INTENT(IN)            :: ri_metric
       TYPE(dbcsr_p_type), DIMENSION(:, :), INTENT(IN)    :: rho_ao
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
 
-      CHARACTER(LEN=7)                                   :: ao_basis_type
       INTEGER                                            :: i_rank, ikp, n_ao
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -1698,11 +1657,16 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_ao, sab_images
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: state
 
       CALL get_qs_env(qs_env, kpoints=kpoints_scf, dft_control=dft_control)
-      CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
+      CALL setup_hfx_ri_rs_basis(qs_env, ri_rs_hfx, ri_metric, .TRUE., matrix_s, sab_ao)
       para_env => ri_rs_hfx%ri_rs%para_env
       CALL full_k_mesh_of_scf(kpoints_scf, ri_rs_hfx%kpoints)
+      CALL check_slab_kpoints(ri_rs_hfx%ri_rs%cell, ri_rs_hfx%kpoints)
+      IF (ri_rs_hfx%kpoints%nkp == 1 .AND. ANY(ABS(kpoints_scf%kp_shift) > 0.0_dp)) THEN
+         CPABORT("RI-RS exchange requires an unshifted 1x1x1 mesh")
+      END IF
       ! q = k - k' runs over the Γ-centred mesh also when the k mesh is shifted
       CALL full_k_mesh_of_scf(kpoints_scf, ri_rs_hfx%qpoints, gamma_centred=.TRUE.)
       ALLOCATE (ri_rs_hfx%k_counts(0:para_env%num_pe - 1), SOURCE=0)
@@ -1722,9 +1686,13 @@ CONTAINS
       END IF
       CALL image_blocks_and_supercell_weights(kpoints_scf, sab_images, ri_rs_hfx, rho_ao(1, :))
       ALLOCATE (ri_rs_hfx%overlap_k(n_ao, n_ao, ri_rs_hfx%k_counts(para_env%mepos)))
-      CALL transform_bloch_images(ri_rs_hfx, matrix_s(1, :), .FALSE., to_k=ri_rs_hfx%overlap_k)
+      IF (hfx_ri_upf_state(qs_env, state)) THEN
+         CALL upf_mesh(ri_rs_hfx, state%bloch, ri_rs_hfx%overlap_k, full=state%metric_k)
+      ELSE
+         CALL transform_bloch_images(ri_rs_hfx, matrix_s(1, :), .FALSE., to_k=ri_rs_hfx%overlap_k)
+      END IF
 
-   END SUBROUTINE full_k_mesh_and_overlap_at_k_points
+   END SUBROUTINE setup_basis_and_k_mesh
 
 ! **************************************************************************************************
 !> \brief AUTO_RI basis φ_P of the geometry. First geometry of a run without RESTART_FILE_NAME:
@@ -1742,45 +1710,25 @@ CONTAINS
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: P_k(:, :, :, :)
-      INTEGER                                            :: ikp, ispin, n_ao, nelectron, nspins, &
-                                                            unit_nr
-      INTEGER, ALLOCATABLE                               :: n_occ(:)
-      REAL(KIND=dp)                                      :: maxocc
-      REAL(KIND=dp), ALLOCATABLE                         :: chemical_potential(:), &
-                                                            eigenval_kp(:, :, :)
+      INTEGER                                            :: n_ao
+      REAL(KIND=dp), ALLOCATABLE                         :: eigenval_kp(:, :, :)
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(cp_cfm_type), ALLOCATABLE                     :: mo_coeff_kp(:, :)
-      TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos
+      REAL(KIND=dp) :: chemical_potential(SIZE(rho_ao, 1))
+      INTEGER                                            :: n_occ(SIZE(rho_ao, 1))
 
-      IF (ri_rs_hfx%ri_rs%use_auto_ri_of_first_geometry) THEN
-         CALL auto_ri_basis_of_first_geometry(ri_rs_hfx%auto_ri, ri_rs_hfx%ri_rs)
-         RETURN
-      END IF
-
-      unit_nr = ri_rs_hfx%ri_rs%unit_nr
-      IF (unit_nr > 0) WRITE (unit_nr, '(T2,A)') &
-         "AUTO_RI| RI basis from the natural orbitals of the density matrix"
-      CALL get_qs_env(qs_env, blacs_env=blacs_env, mos=mos)
-      nspins = ri_rs_hfx%nspins
+      CALL prepare_auto_ri_fit(qs_env, ri_rs_hfx, n_occ)
+      IF (ri_rs_hfx%auto_ri%ready) RETURN
+      CALL get_qs_env(qs_env, blacs_env=blacs_env)
       n_ao = ri_rs_hfx%n_ao
-      ! occupied: the natural orbitals of the electrons of the spin, the same number on all ranks
-      ALLOCATE (n_occ(nspins), chemical_potential(nspins))
       chemical_potential(:) = 0.0_dp
-      DO ispin = 1, nspins
-         CALL get_mo_set(mos(ispin), nelectron=nelectron, maxocc=maxocc)
-         n_occ(ispin) = MIN(NINT(REAL(nelectron, dp)/maxocc), n_ao - 1)
-      END DO
-      CALL density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k)
+      CALL density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k, qs_env)
       CALL natural_orbitals_on_full_mesh(ri_rs_hfx, P_k, n_occ, blacs_env, mo_coeff_kp, eigenval_kp)
       CALL generate_auto_ri_basis(qs_env, ri_rs_hfx%auto_ri, ri_rs_hfx%ri_rs, .TRUE., n_occ, n_ao, &
                                   mo_coeff_kp=mo_coeff_kp, eigenval_kp=eigenval_kp, &
                                   kpoints=ri_rs_hfx%kpoints, kT=0.0_dp, &
                                   chemical_potential=chemical_potential)
-      DO ispin = 1, nspins
-         DO ikp = 1, ri_rs_hfx%kpoints%nkp
-            CALL cp_cfm_release(mo_coeff_kp(ikp, ispin))
-         END DO
-      END DO
+      CALL cp_cfm_release(mo_coeff_kp)
 
    END SUBROUTINE auto_ri_basis_from_natural_orbitals_or_first_geometry
 
@@ -1807,13 +1755,13 @@ CONTAINS
       CALL cp_fm_struct_create(ri_rs_hfx%ri_matrix_struct, context=blacs_env, nrow_global=n_RI, &
                                ncol_global=n_RI, para_env=ri_rs_hfx%ri_rs%para_env)
       CALL cells_of_ao_images(ri_rs_hfx%basis_set_AO, ri_rs_hfx%ri_rs%cell, &
-                              ri_rs_hfx%ri_rs%ao_radius_factor*ri_rs_hfx%eps_filter, &
+                              ri_rs_hfx%ri_rs%ao_radius_factor*ri_rs_hfx%ri_rs%eps_filter, &
                               ao_image_cells)
       CALL ri_rs_kp_create(ri_rs_hfx%ri_rs_kp, ri_rs_hfx%ri_rs, ri_rs_hfx%kpoints, &
                            ri_rs_hfx%kpoints%nkp, ri_rs_hfx%auto_ri, ao_image_cells, &
-                           ri_rs_hfx%ri_matrix_struct, ri_rs_hfx%eps_filter, &
+                           ri_rs_hfx%ri_matrix_struct, ri_rs_hfx%ri_rs%eps_filter, &
                            ri_rs_hfx%regularization_RI, ri_rs_hfx%ri_rs%forces_in_run, &
-                           qpoints=ri_rs_hfx%qpoints)
+                           qpoints=ri_rs_hfx%qpoints, hfx_env=qs_env)
       CALL ri_2c_integrals_of_all_cells(ri_rs_hfx%ri_rs_kp%metric_lattice, &
                                         ri_rs_hfx%ri_rs_kp%metric_lattice_cells, &
                                         ri_rs_hfx%ri_rs%ri_metric, 0.0_dp, qs_env, &
@@ -1881,13 +1829,16 @@ CONTAINS
       DO ikp_local = 1, nkp_local
          work(:, :) = ri_rs_hfx%overlap_k(:, :, ikp_local)
          CALL cp_cfm_heevd_array(work, U, s_eigenvalues, layout)
+         ! The screening with EPS_DEFAULT can make the smallest eigenvalues of S(k) negative when the
+         ! AOs are nearly linearly dependent. S(k)^½ and S(k)^-½ do without these eigenvectors.
+         WHERE (s_eigenvalues < min_overlap_eigenvalue) s_eigenvalues = 0.0_dp
          s_eigenvalues(:) = SQRT(s_eigenvalues)
          DO i = 1, n_ao
             work(:, i) = U(:, i)*s_eigenvalues(i)
          END DO
          CALL gemm_square(work, 'N', U, 'C', S_half)
          DO i = 1, n_ao
-            work(:, i) = U(:, i)*(1.0_dp/s_eigenvalues(i))
+            IF (s_eigenvalues(i) > 0.0_dp) work(:, i) = U(:, i)*(1.0_dp/s_eigenvalues(i))
          END DO
          CALL gemm_square(work, 'N', U, 'C', S_minus_half)
          DO ispin = 1, nspins
@@ -2246,35 +2197,6 @@ CONTAINS
       DEALLOCATE (angle)
 
    END SUBROUTINE cos_sin_of_k_dot_R
-
-! **************************************************************************************************
-!> \brief AO basis of the HFX, its overlap images S(R) and the neighbour list of S(R): the
-!>        orbital basis, or with ADMM the AUX_FIT basis of the auxiliary density matrix, whose
-!>        neighbour list includes the range of the interaction potential
-!> \param qs_env SCF environment
-!> \param ao_basis_type "ORB" or "AUX_FIT"
-!> \param matrix_s overlap images S(R), indexed (1, image)
-!> \param sab_ao neighbour list of S(R)
-! **************************************************************************************************
-   SUBROUTINE ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      CHARACTER(LEN=7), INTENT(OUT)                      :: ao_basis_type
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
-      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         POINTER                                         :: sab_ao
-
-      TYPE(dft_control_type), POINTER                    :: dft_control
-
-      CALL get_qs_env(qs_env, dft_control=dft_control)
-      IF (dft_control%do_admm) THEN
-         ao_basis_type = "AUX_FIT"
-         CALL get_admm_env(qs_env%admm_env, matrix_s_aux_fit_kp=matrix_s, sab_aux_fit=sab_ao)
-      ELSE
-         ao_basis_type = "ORB"
-         CALL get_qs_env(qs_env, matrix_s_kp=matrix_s, sab_orb=sab_ao)
-      END IF
-
-   END SUBROUTINE ao_basis_overlap_and_neighbor_list
 
 ! **************************************************************************************************
 !> \brief The image blocks X(R) of this rank and their weights in the Born-von Karman supercell. The
