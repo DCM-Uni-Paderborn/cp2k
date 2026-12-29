@@ -65,6 +65,7 @@ list(
   aobasis/gaussian_basis_fields.F
   pseudopotentials/upf_core.F
   pseudopotentials/upf_inverse.F
+  pseudopotentials/upf_inverse_coulomb.F
   pseudopotentials/upf_inverse_lattice.F
   pseudopotentials/upf_inverse_quadrature.F
   pseudopotentials/upf_radial_fields.F
@@ -76,8 +77,11 @@ list(
   qs_upf/qs_upf_inverse_atom_grid.F
   qs_upf/qs_upf_inverse_augmentation.F
   qs_upf/qs_upf_inverse_core.F
+  qs_upf/qs_upf_inverse_coulomb.F
+  qs_upf/qs_upf_inverse_density.F
   qs_upf/qs_upf_inverse_forces.F
   qs_upf/qs_upf_inverse_gaussian.F
+  qs_upf/qs_upf_inverse_gaussian_pairs.F
   qs_upf/qs_upf_inverse_grid.F
   qs_upf/qs_upf_inverse_gth.F
   qs_upf/qs_upf_inverse_hfx.F
@@ -286,9 +290,8 @@ list(
   hfx_ri_kp.F
   hfx_ri_rs_common.F
   hfx_ri_rs_gamma.F
-  hfx_ri_rs_gamma_types.F
   hfx_ri_rs_kp.F
-  hfx_ri_rs_kp_types.F
+  hfx_ri_rs_types.F
   hfx_screening_methods.F
   hfx_types.F
   hirshfeld_methods.F
@@ -1747,7 +1750,9 @@ set(CP2K_PROGS_F
     xc/skala/skala_periodic_partition_unittest.F
     gx_ac_unittest.F)
 
-list(APPEND CP2K_SRCS_F
+list(
+  APPEND
+  CP2K_SRCS_F
   kpoint_restart_transfer.F
   tb/tblite_acp_images.F
   tb/tblite_acp_response.F
@@ -1761,7 +1766,9 @@ list(APPEND CP2K_SRCS_F
   tb/tblite_stream_plan.F
   tb/tblite_transform_contract.F)
 
-list(APPEND CP2K_PROGS_F
+list(
+  APPEND
+  CP2K_PROGS_F
   kpoint_restart_transfer_unittest.F
   tblite_bvk_plan_unittest.F
   tblite_exchange_derivative_unittest.F

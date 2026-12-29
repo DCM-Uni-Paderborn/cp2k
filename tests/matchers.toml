@@ -105,6 +105,12 @@ column  = 1
 regex   = true
 first   = true
 
+[Cube_last_value]
+class   = 'GenericMatcher'
+pattern = '(\S+)\s*$'
+column  = 1
+regex   = true
+
 [Shake_colvar_multiplier]
 class   = 'GenericMatcher'
 pattern = 'Shake  Lagrangian Multipliers:'
@@ -124,6 +130,11 @@ column  = 4
 class   = 'GenericMatcher'
 pattern = 'Ideal and single determinant'
 column  = 8
+
+[S2_relaxed]
+class   = 'GenericMatcher'
+pattern = 'Relaxed multiplicity: Single determinant S**2'
+column  = 7
 
 [M005]
 class   = 'GenericMatcher'
@@ -257,7 +268,6 @@ first   = true
 class   = 'GenericMatcher'
 pattern = 'MM_DIPOLE| Derivative [a.u.]'
 column  = 4
-first   = true
 
 [FIST_atom_1_force_x]
 class   = 'GenericMatcher'
@@ -591,6 +601,11 @@ column  = 6
 class   = 'GenericMatcher'
 pattern = 'Total electronic charge (R-space):'
 column  = 5
+
+[Total_gapw_source_charge]
+class   = 'GenericMatcher'
+pattern = 'Total charge of the complete source:'
+column  = 7
 
 [M028]
 class   = 'GenericMatcher'
@@ -1497,6 +1512,12 @@ class   = 'GenericMatcher'
 pattern = ' # Total charge '
 column  = 5
 
+[Hirshfeld_total_charge]
+class   = 'GenericMatcher'
+pattern = '^\s*Total Charge\s+'
+column  = 3
+regex   = true
+
 [M127]
 class   = 'GenericMatcher'
 pattern = 'Checksum (Acoustic Sum Rule):'
@@ -1540,6 +1561,11 @@ abs_value = true
 class   = 'GenericMatcher'
 pattern = '      1   10'
 column  = 5
+
+[ASPC_order]
+class   = 'GenericMatcher'
+pattern = 'ASPC order:'
+column  = 3
 
 # GEXT extrapolation
 [gext]
@@ -1856,6 +1882,16 @@ column  = 5
 [LOCALIZER_GAP]
 class   = 'GenericMatcher'
 pattern = 'SPECTRAL_LOCALIZER| Gap [hartree]:'
+column  = 4
+
+[TB_periodic_dipole_x]
+class   = 'GenericMatcher'
+pattern = 'TB_DIPOLE| Moment [a.u.]'
+column  = 4
+
+[TB_periodic_dipole_derivative_x]
+class   = 'GenericMatcher'
+pattern = 'TB_DIPOLE| Derivative [a.u.]'
 column  = 4
 
 [QUADRATIC_GAP]

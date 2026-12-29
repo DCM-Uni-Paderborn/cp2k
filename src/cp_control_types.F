@@ -14,18 +14,17 @@ MODULE cp_control_types
                                               cp_fm_type
    USE eeq_input,                       ONLY: eeq_solver_type
    USE input_constants,                 ONLY: &
-        do_full_density, mtlr_initialization_unresolved, rtp_bse_ham_gw, rtp_bse_header_bse, &
-        rtp_bse_screening_screened, rtp_method_tddft, soc_method_none, &
-        tblite_cli_born_kernel_auto, tblite_cli_solution_state_gsolv, tblite_cli_solvation_none, &
-        tblite_guess_auto, tblite_guess_ceh, tblite_gxtb_acceleration_auto, &
-        tblite_gxtb_acp_cache_enabled, tblite_gxtb_acp_mesh_dense, &
-        tblite_gxtb_exchange_complete_array, tblite_gxtb_forward_qualification_off, &
-        tblite_gxtb_gradient_dense, tblite_gxtb_image_batch_default, tblite_gxtb_star_dense, &
-        tblite_gxtb_transform_dense, tblite_mixer_damping_default, &
-        tblite_mixer_iterations_default, tblite_mixer_max_weight_default, &
-        tblite_mixer_min_weight_default, tblite_mixer_omega0_default, &
-        tblite_mixer_weight_factor_default, tblite_scc_mixer_auto, tblite_solver_gvd, &
-        use_mom_ref_coac
+        do_full_density, rtp_bse_ham_gw, rtp_bse_header_bse, rtp_bse_screening_screened, &
+        rtp_method_tddft, soc_method_none, tblite_cli_born_kernel_auto, &
+        tblite_cli_solution_state_gsolv, tblite_cli_solvation_none, tblite_guess_auto, &
+        tblite_guess_ceh, tblite_gxtb_acceleration_auto, tblite_gxtb_acp_cache_enabled, &
+        tblite_gxtb_acp_mesh_dense, tblite_gxtb_exchange_complete_array, &
+        tblite_gxtb_forward_qualification_off, tblite_gxtb_gradient_dense, &
+        tblite_gxtb_image_batch_default, tblite_gxtb_star_dense, tblite_gxtb_transform_dense, &
+        tblite_mixer_damping_default, tblite_mixer_iterations_default, &
+        tblite_mixer_max_weight_default, tblite_mixer_min_weight_default, &
+        tblite_mixer_omega0_default, tblite_mixer_weight_factor_default, tblite_scc_mixer_auto, &
+        tblite_solver_gvd, use_mom_ref_coac
    USE kinds,                           ONLY: default_path_length,&
                                               default_string_length,&
                                               dp
@@ -875,6 +874,7 @@ MODULE cp_control_types
                                               apply_efield_field = .FALSE., &
                                               apply_vector_potential = .FALSE., &
                                               apply_period_efield = .FALSE., &
+                                              efield_tb_checked = .FALSE., &
                                               apply_external_potential = .FALSE., &
                                               eval_external_potential = .FALSE., &
                                               do_admm = .FALSE., &

@@ -25,7 +25,6 @@ MODULE kpoint_lattice_fft
    USE ieee_arithmetic,                 ONLY: ieee_is_finite
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE machine,                         ONLY: m_walltime
    USE mathconstants,                   ONLY: gaussi,&
                                               twopi,&
                                               z_zero
@@ -45,11 +44,7 @@ MODULE kpoint_lattice_fft
              k_grid_to_cell_release
    PUBLIC :: k_grid_to_cell_work_type, lattice_fft_shape, regular_kpoint_grid
    PUBLIC :: k_grid_to_cell_panel_width, k_grid_to_cell_pair_major_batch
-   PUBLIC :: lattice_fft_profile_type, lattice_fft_execute_pair_major, lattice_fft_prepare_geometry
-
-   ! Optional local FFT diagnostics; enable explicitly for profiling builds.
-   LOGICAL, PARAMETER, PUBLIC :: fft_profile_enabled = .FALSE.
-   PUBLIC :: lattice_fft_real_sink_type
+   PUBLIC :: lattice_fft_prepare_geometry, lattice_fft_real_sink_type
 
    ! Keep pair-major grid filling in cache-sized strips of AO elements and images.
    INTEGER, PARAMETER :: fft_pack_rows = 8, fft_pack_cells = 32
@@ -58,15 +53,6 @@ MODULE kpoint_lattice_fft
    ! Keep the default pair-major workspace bounded, as in the master lattice FFT.
    INTEGER(KIND=int_8), PARAMETER :: fft_workspace_bytes = 64_int_8*1024_int_8**2
    INTEGER(KIND=int_8), PARAMETER :: fft_panel_element_bytes = 48_int_8
-
-   ! Optional local-panel diagnostics. Axis times include any plan creation.
-   TYPE lattice_fft_profile_type
-      REAL(KIND=dp) :: seconds(9) = 0.0_dp
-      INTEGER(KIND=int_8) :: batches = 0_int_8, elements = 0_int_8
-      INTEGER(KIND=int_8) :: transforms = 0_int_8
-      INTEGER :: nfft(3) = 0, tile_min = HUGE(0), tile_max = 0
-      LOGICAL :: pair_major = .FALSE., two_real = .FALSE.
-   END TYPE lattice_fft_profile_type
 
    ! Sequential inverse transforms with different k permutations can share the same buffers.
    TYPE lattice_fft_buffers_type
@@ -398,39 +384,6 @@ CONTAINS
    END FUNCTION lattice_fft_prepare_geometry
 
 ! **************************************************************************************************
-!> \brief Transform pair-major FFT input directly to pair-major output.
-!>        Report the complete 3D transform under the first FFT stage in the profile.
-!> \param dir ...
-!> \param n ...
-!> \param nbatch physical fields in the panel before packing
-!> \param fft_count complex transforms in the panel
-!> \param buffer input, may be overwritten
-!> \param scratch FFT result in the same pair-major layout
-!> \param profile ...
-! **************************************************************************************************
-   SUBROUTINE lattice_fft_execute_pair_major(dir, n, nbatch, fft_count, buffer, scratch, profile)
-      LOGICAL, INTENT(IN)                                :: dir
-      INTEGER, INTENT(IN)                                :: n(3), nbatch, fft_count
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT)        :: buffer(:), scratch(:)
-      TYPE(lattice_fft_profile_type), INTENT(INOUT), &
-         OPTIONAL                                        :: profile
-
-      REAL(KIND=dp)                                      :: started
-
-      IF (PRESENT(profile)) THEN
-         profile%pair_major = .TRUE.
-         profile%batches = profile%batches + 1_int_8
-         profile%elements = profile%elements + INT(nbatch, int_8)
-         profile%transforms = profile%transforms + INT(fft_count, int_8)
-         profile%tile_min = MIN(profile%tile_min, nbatch)
-         profile%tile_max = MAX(profile%tile_max, nbatch)
-         started = m_walltime()
-      END IF
-      CALL fft_3d_local(dir, n, fft_count, .TRUE., .TRUE., buffer, scratch)
-      IF (PRESENT(profile)) profile%seconds(5) = profile%seconds(5) + m_walltime() - started
-   END SUBROUTINE lattice_fft_execute_pair_major
-
-! **************************************************************************************************
 !> \brief Transform a batch of real matrices from image cells to every supplied k point.
 !> \param values_rs real-space matrices; the last dimension enumerates image cells
 !> \param index_to_cell integer lattice vector for every image cell
@@ -446,12 +399,11 @@ CONTAINS
 !> \param cell_first first prepared image-map column for this batch
 !> \param max_workspace_bytes optional soft FFT workspace target; one element always fits the policy
 !> \param accumulate add to values_k; abort on FFT execution failure to avoid partial accumulation
-!> \param profile optional local-panel stage timings and batch counts
 !> \param allow_incomplete allow a subset of the regular reciprocal grid
 ! **************************************************************************************************
    SUBROUTINE cell_to_k_grid_fft(values_rs, index_to_cell, xkp, nkp_grid, values_k, &
                                  used_fft, deriv_direction, hmat, selected_kpoints, require_fft, work, cell_first, &
-                                 max_workspace_bytes, accumulate, profile, allow_incomplete)
+                                 max_workspace_bytes, accumulate, allow_incomplete)
 
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: values_rs
       INTEGER, DIMENSION(:, :), INTENT(IN)               :: index_to_cell
@@ -469,10 +421,7 @@ CONTAINS
          OPTIONAL, TARGET                                :: work
       INTEGER, INTENT(IN), OPTIONAL                      :: cell_first
       INTEGER(KIND=int_8), INTENT(IN), OPTIONAL          :: max_workspace_bytes
-      LOGICAL, INTENT(IN), OPTIONAL                      :: accumulate
-      TYPE(lattice_fft_profile_type), INTENT(INOUT), &
-         OPTIONAL                                        :: profile
-      LOGICAL, INTENT(IN), OPTIONAL                      :: allow_incomplete
+      LOGICAL, INTENT(IN), OPTIONAL                      :: accumulate, allow_incomplete
 
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: input(:, :), output(:, :)
       INTEGER                                            :: handle, i, icell, ik, ik_out, image, &
@@ -482,7 +431,6 @@ CONTAINS
       INTEGER(KIND=int_8)                                :: budget, first, matrix_index, needed, &
                                                             ngrid, nvalues
       LOGICAL                                            :: add, success
-      REAL(KIND=dp)                                      :: started
       TYPE(cell_to_k_grid_work_type), POINTER            :: plan
       TYPE(cell_to_k_grid_work_type), TARGET             :: local_work
 
@@ -519,9 +467,7 @@ CONTAINS
          plan => work
       ELSE
          plan => local_work
-         IF (PRESENT(profile)) started = m_walltime()
          CALL cell_to_k_grid_prepare(plan, index_to_cell, xkp, nkp_grid, deriv_direction, hmat, allow_incomplete)
-         IF (PRESENT(profile)) profile%seconds(2) = profile%seconds(2) + m_walltime() - started
       END IF
       IF (.NOT. plan%regular .AND. PRESENT(require_fft)) THEN
          IF (require_fft) THEN
@@ -550,16 +496,10 @@ CONTAINS
          ELSE
             needed = ngrid*width
             CPASSERT(needed <= HUGE(0))
-            IF (PRESENT(profile)) THEN
-               profile%nfft = plan%nfft
-               started = m_walltime()
-            END IF
             CALL reserve_fft_buffers(plan%buffers, needed, budget)
-            IF (PRESENT(profile)) profile%seconds(3) = profile%seconds(3) + m_walltime() - started
             ! Flatten both matrix dimensions so each FFT batch spans whole columns.
             DO first = 1_int_8, nvalues, INT(width, int_8)
                nbatch = INT(MIN(INT(width, int_8), nvalues - first + 1_int_8))
-               IF (PRESENT(profile)) started = m_walltime()
                input(1:nbatch, 1:INT(ngrid)) => plan%buffers%input(1:INT(ngrid)*nbatch)
                input = z_zero
                ! Read adjacent AO elements together while retaining each element's image order.
@@ -592,10 +532,7 @@ CONTAINS
                   END DO
                END DO
 !$OMP END PARALLEL DO
-               IF (PRESENT(profile)) profile%seconds(4) = profile%seconds(4) + m_walltime() - started
-               CALL lattice_fft_execute_pair_major(BWFFT, plan%nfft, nbatch, nbatch, &
-                                                   plan%buffers%input, plan%buffers%output, profile)
-               IF (PRESENT(profile)) started = m_walltime()
+               CALL fft_3d_local(BWFFT, plan%nfft, nbatch, .TRUE., .TRUE., plan%buffers%input, plan%buffers%output)
                output(1:nbatch, 1:INT(ngrid)) => plan%buffers%output(1:INT(ngrid)*nbatch)
 !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
 !$OMP IF(INT(nbatch, int_8)*SIZE(values_k, 3, KIND=int_8) >= fft_parallel_values) &
@@ -630,7 +567,6 @@ CONTAINS
                   END IF
                END DO
 !$OMP END PARALLEL DO
-               IF (PRESENT(profile)) profile%seconds(8) = profile%seconds(8) + m_walltime() - started
             END DO
             success = .TRUE.
          END IF
@@ -644,11 +580,7 @@ CONTAINS
          CALL direct_cell_to_k(values_rs, index_to_cell, xkp, values_k, deriv_direction, hmat, selected_kpoints, add)
       END IF
       IF (PRESENT(used_fft)) used_fft = success
-      IF (.NOT. PRESENT(work)) THEN
-         IF (PRESENT(profile)) started = m_walltime()
-         CALL cell_to_k_grid_release(local_work)
-         IF (PRESENT(profile)) profile%seconds(9) = profile%seconds(9) + m_walltime() - started
-      END IF
+      IF (.NOT. PRESENT(work)) CALL cell_to_k_grid_release(local_work)
       CALL timestop(handle)
    END SUBROUTINE cell_to_k_grid_fft
 
@@ -902,12 +834,14 @@ CONTAINS
 !> \param require_fft abort on an unsupported mapping or FFT failure, without a direct fallback
 !> \param allow_direct_fallback execute the generic direct sum when FFT is unavailable; defaults to true
 !> \param values_real real part of the inverse transform, instead of values_rs
-!> \param profile optional local-panel stage timings and batch counts
 !> \param max_workspace_bytes optional soft FFT workspace target (default 64 MiB)
 !> \param real_sink consume a real FFT panel directly, instead of materializing an output array
+!> \param n_transforms number of complex FFTs executed across all panels
+!> \param k_columns input column for each k, zero for the conjugate of its partner.
+!>        Requires a full, uniformly weighted mesh and a real FFT consumer.
 ! **************************************************************************************************
    SUBROUTINE k_grid_to_cell_execute(work, values_k, values_rs, used_fft, require_fft, allow_direct_fallback, values_real, &
-                                     profile, max_workspace_bytes, real_sink)
+                                     max_workspace_bytes, real_sink, n_transforms, k_columns)
 
       TYPE(k_grid_to_cell_work_type), INTENT(INOUT)      :: work
       COMPLEX(KIND=dp), DIMENSION(:, :, :), INTENT(IN)   :: values_k
@@ -916,19 +850,19 @@ CONTAINS
       LOGICAL, INTENT(OUT), OPTIONAL                     :: used_fft
       LOGICAL, INTENT(IN), OPTIONAL                      :: require_fft, allow_direct_fallback
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: values_real(:, :, :)
-      TYPE(lattice_fft_profile_type), INTENT(INOUT), &
-         OPTIONAL                                        :: profile
       INTEGER(KIND=int_8), INTENT(IN), OPTIONAL          :: max_workspace_bytes
       CLASS(lattice_fft_real_sink_type), INTENT(INOUT), &
          OPTIONAL                                        :: real_sink
+      INTEGER(KIND=int_8), INTENT(OUT), OPTIONAL         :: n_transforms
+      INTEGER, INTENT(IN), OPTIONAL                      :: k_columns(:)
 
-      INTEGER                                            :: fft_width, handle, n_output, nbatch, &
-                                                            output_shape(3), width
+      INTEGER                                            :: fft_count, fft_width, handle, n_output, &
+                                                            nbatch, output_shape(3), width
       INTEGER(KIND=int_8)                                :: budget, first, ngrid, nvalues
       LOGICAL                                            :: pack_real, real_output
-      REAL(KIND=dp)                                      :: started
 
       CALL timeset("k_grid_to_cell_fft", handle)
+      IF (PRESENT(n_transforms)) n_transforms = 0_int_8
       CPASSERT(ALLOCATED(work%xkp))
       n_output = MERGE(1, 0, PRESENT(values_rs)) + MERGE(1, 0, PRESENT(values_real)) + MERGE(1, 0, PRESENT(real_sink))
       CPASSERT(n_output == 1)
@@ -942,6 +876,13 @@ CONTAINS
          CALL cp_abort(__LOCATION__, "Inconsistent matrix batches in inverse lattice FFT")
       END IF
 
+      IF (PRESENT(k_columns)) THEN
+         CPASSERT(PRESENT(real_sink) .AND. work%uniform_weights)
+         CPASSERT(ALLOCATED(work%k_partner) .AND. SIZE(values_k, 2) == 1)
+         CPASSERT(SIZE(k_columns) == SIZE(values_k, 3))
+         CPASSERT(ALL(k_columns >= 0 .AND. k_columns <= SIZE(values_k, 3)))
+         CPASSERT(ALL(k_columns > 0 .OR. k_columns(work%k_partner) > 0))
+      END IF
       IF (PRESENT(require_fft)) THEN
          IF (require_fft .AND. .NOT. work%regular) THEN
             CPABORT("Forced inverse lattice FFT needs a supported regular grid")
@@ -960,22 +901,18 @@ CONTAINS
             CALL timestop(handle)
             RETURN
          END IF
-         pack_real = real_output .AND. ALLOCATED(work%real_pairs) .AND. width > 1
+         pack_real = real_output .AND. ALLOCATED(work%real_pairs) .AND. (width > 1 .OR. PRESENT(k_columns))
          fft_width = width
-         IF (pack_real) fft_width = width/2
+         IF (pack_real) fft_width = (width + 1)/2
          CPASSERT(ngrid*width <= HUGE(0))
-         IF (PRESENT(profile)) THEN
-            profile%two_real = pack_real
-            profile%nfft = work%nfft
-            started = m_walltime()
-         END IF
          CALL reserve_fft_buffers(work%buffers, ngrid*fft_width, budget)
-         IF (PRESENT(profile)) profile%seconds(3) = profile%seconds(3) + m_walltime() - started
          ! Flatten both matrix dimensions so each FFT batch spans whole columns.
          DO first = 1_int_8, nvalues, INT(width, int_8)
             nbatch = INT(MIN(INT(width, int_8), nvalues - first + 1_int_8))
             CALL k_grid_to_cell_pair_major_batch(work, values_k, first, nbatch, values_rs, values_real, &
-                                                 profile, pack_real, real_sink, work%buffers%input, work%buffers%output)
+                                                 pack_real, real_sink, work%buffers%input, work%buffers%output, fft_count, &
+                                                 k_columns)
+            IF (PRESENT(n_transforms)) n_transforms = n_transforms + INT(fft_count, int_8)
          END DO
       END IF
       IF (.NOT. work%regular) THEN
@@ -1012,48 +949,47 @@ CONTAINS
 !> \param nbatch ...
 !> \param values_rs ...
 !> \param values_real ...
-!> \param profile ...
 !> \param pack_real pack two independently symmetrized real-output transforms
 !> \param real_sink real-output consumer
 !> \param buffer FFT input workspace
 !> \param scratch FFT output workspace
+!> \param fft_count number of complex FFTs in this panel
+!> \param k_columns optional compact input mapping from k_grid_to_cell_execute
 ! **************************************************************************************************
-   SUBROUTINE k_grid_to_cell_pair_major_batch(work, values_k, first, nbatch, values_rs, values_real, profile, &
-                                              pack_real, real_sink, buffer, scratch)
+   SUBROUTINE k_grid_to_cell_pair_major_batch(work, values_k, first, nbatch, values_rs, values_real, &
+                                              pack_real, real_sink, buffer, scratch, fft_count, k_columns)
       TYPE(k_grid_to_cell_work_type), INTENT(IN)         :: work
       COMPLEX(KIND=dp), INTENT(IN)                       :: values_k(:, :, :)
       INTEGER(KIND=int_8), INTENT(IN)                    :: first
       INTEGER, INTENT(IN)                                :: nbatch
       COMPLEX(KIND=dp), INTENT(INOUT), OPTIONAL          :: values_rs(:, :, :)
       REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: values_real(:, :, :)
-      TYPE(lattice_fft_profile_type), INTENT(INOUT), &
-         OPTIONAL                                        :: profile
       LOGICAL, INTENT(IN)                                :: pack_real
       CLASS(lattice_fft_real_sink_type), INTENT(INOUT), &
          OPTIONAL                                        :: real_sink
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN), POINTER  :: buffer(:)
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT), &
          TARGET                                          :: scratch(:)
+      INTEGER, INTENT(OUT)                               :: fft_count
+      INTEGER, INTENT(IN), OPTIONAL                      :: k_columns(:)
 
       COMPLEX(KIND=dp)                                   :: field_a, field_b, phase, spectrum
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: input(:, :), output(:, :)
-      INTEGER                                            :: fft_count, i, icell, ik, ipartner, job, &
+      INTEGER                                            :: i, icell, ik, ipartner, job, &
                                                             matrix_column, matrix_row, njob, &
                                                             partner_slot, slot
       INTEGER(KIND=int_8)                                :: matrix_index, ngrid
-      REAL(KIND=dp)                                      :: started
 
       ngrid = PRODUCT(INT(work%nfft, int_8))
       fft_count = nbatch
       IF (pack_real) fft_count = (nbatch + 1)/2
       input(1:fft_count, 1:INT(ngrid)) => buffer
-      IF (PRESENT(profile)) started = m_walltime()
       njob = MERGE(work%npair, SIZE(values_k, 3), pack_real)
       ! A reduced k list can still cover the entire grid after pairing.
       IF (MERGE(work%nfilled, SIZE(values_k, 3), pack_real) /= INT(ngrid)) input = z_zero
 !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
 !$OMP IF(.NOT. omp_in_parallel() .AND. INT(nbatch, int_8)*SIZE(values_k, 3, KIND=int_8) >= fft_parallel_values) &
-!$OMP SHARED(input, work, values_k, first, nbatch, fft_count, pack_real, njob) &
+!$OMP SHARED(input, work, values_k, first, nbatch, fft_count, pack_real, njob, k_columns) &
 !$OMP PRIVATE(ik, slot, i, matrix_index, matrix_row, ipartner, partner_slot, field_a, field_b)
       DO job = 1, njob
          ik = job
@@ -1062,14 +998,34 @@ CONTAINS
          IF (pack_real) THEN
             ipartner = work%real_pairs(2, job)
             partner_slot = work%real_pairs(3, job)
+            IF (PRESENT(k_columns)) THEN
+               ! Put the stored member of the pair first. For an omitted partner
+               ! the symmetrized input is exactly twice the representative.
+               IF (k_columns(ik) == 0) THEN
+                  partner_slot = slot
+                  slot = work%k_slot(ipartner)
+                  ik = k_columns(ipartner)
+                  ipartner = 0
+               ELSE
+                  ik = k_columns(ik)
+                  ipartner = k_columns(ipartner)
+               END IF
+            END IF
             ! The factor 1/2 and any common weight are applied at extraction.
-            IF (SIZE(values_k, 2) == 1 .AND. work%uniform_weights .AND. ipartner /= 0) THEN
+            IF (SIZE(values_k, 2) == 1 .AND. work%uniform_weights .AND. (ipartner /= 0 .OR. PRESENT(k_columns))) THEN
                !$OMP SIMD PRIVATE(matrix_row, field_a, field_b)
                DO i = 1, fft_count
                   matrix_row = INT(first) + 2*i - 2
-                  field_a = values_k(matrix_row, 1, ik) + CONJG(values_k(matrix_row, 1, ipartner))
+                  field_a = values_k(matrix_row, 1, ik)
                   field_b = z_zero
-                  IF (2*i <= nbatch) field_b = values_k(matrix_row + 1, 1, ik) + CONJG(values_k(matrix_row + 1, 1, ipartner))
+                  IF (2*i <= nbatch) field_b = values_k(matrix_row + 1, 1, ik)
+                  IF (ipartner == 0) THEN
+                     field_a = 2.0_dp*field_a
+                     field_b = 2.0_dp*field_b
+                  ELSE
+                     field_a = field_a + CONJG(values_k(matrix_row, 1, ipartner))
+                     IF (2*i <= nbatch) field_b = field_b + CONJG(values_k(matrix_row + 1, 1, ipartner))
+                  END IF
                   input(i, slot) = field_a + gaussi*field_b
                   IF (partner_slot /= slot) input(i, partner_slot) = CONJG(field_a) + gaussi*CONJG(field_b)
                END DO
@@ -1099,14 +1055,11 @@ CONTAINS
          END IF
       END DO
 !$OMP END PARALLEL DO
-      IF (PRESENT(profile)) profile%seconds(4) = profile%seconds(4) + m_walltime() - started
-      CALL lattice_fft_execute_pair_major(FWFFT, work%nfft, nbatch, fft_count, buffer, scratch, profile)
+      CALL fft_3d_local(FWFFT, work%nfft, fft_count, .TRUE., .TRUE., buffer, scratch)
       output(1:fft_count, 1:INT(ngrid)) => scratch
-      IF (PRESENT(profile)) started = m_walltime()
       IF (PRESENT(real_sink)) THEN
          real_sink%two_real = pack_real
          CALL real_sink%consume(first, nbatch, output, work%cell_slot, work%cell_phase)
-         IF (PRESENT(profile)) profile%seconds(8) = profile%seconds(8) + m_walltime() - started
          RETURN
       END IF
 !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
@@ -1149,7 +1102,6 @@ CONTAINS
          END IF
       END DO
 !$OMP END PARALLEL DO
-      IF (PRESENT(profile)) profile%seconds(8) = profile%seconds(8) + m_walltime() - started
    END SUBROUTINE k_grid_to_cell_pair_major_batch
 
 ! **************************************************************************************************

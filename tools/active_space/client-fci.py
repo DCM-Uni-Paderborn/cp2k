@@ -1,42 +1,25 @@
 #!/usr/bin/env python3
-"""PySCF full CI reference for CP2K active-space socket calculations."""
+"""Full CI in the active orbitals supplied by CP2K."""
 
 import argparse
 from math import comb
 
 import numpy as np
-from embedding import Solution, check_positive, connect, socket_options, validate
-from pyscf.fci import cistring, direct_spin0, direct_uhf
-
-
-def unrestricted_state(solver, c, n, nelec, sab):
-    """Contract spin operators with the supplied alpha-beta orbital overlap."""
-    dm, gamma = solver.make_rdm12s(c, n, nelec)
-    ms = (nelec[0] - nelec[1]) / 2
-    exchange = np.einsum("pqrs,ps,qr", gamma[1], sab, sab, optimize=True)
-    s2 = ms**2 + sum(nelec) / 2 - exchange
-    return np.asarray(dm), np.asarray(gamma), s2
-
-
-def check_unrestricted(result, h1, eri, nelec, args):
-    d, g = result.rdm1, result.rdm2
-    energy = np.sum(h1 * d) + sum(
-        f * np.sum(a * b) for f, a, b in zip((0.5, 1.0, 0.5), eri, g, strict=True)
-    )
-    if not np.isfinite(energy) or not np.isclose(
-        energy, result.energy, atol=1.0e-9, rtol=0.0
-    ):
-        raise ValueError("Inconsistent unrestricted density matrices")
-    if not np.allclose(d, d.swapaxes(1, 2), atol=1.0e-9, rtol=0.0) or not np.allclose(
-        np.trace(d, axis1=1, axis2=2), nelec, atol=1.0e-8, rtol=0.0
-    ):
-        raise ValueError("Invalid spin populations")
-    if not result.residual <= args.residual_tol or not np.isfinite(result.spin_square):
-        raise ValueError("Unconverged unrestricted FCI state")
+from embedding import (
+    Solution,
+    check_positive,
+    check_unrestricted,
+    connect,
+    socket_options,
+    unrestricted_state,
+    validate,
+)
 
 
 def print_configurations(vec, n, nelec, threshold):
     """Write large amplitudes without constructing the product list of occupations."""
+    from pyscf.fci import cistring
+
     for i, row in enumerate(vec):
         for j in np.flatnonzero(abs(row) >= threshold):
             alpha = cistring.addr2str(n, nelec[0], i)
@@ -55,6 +38,12 @@ def prepare(eri, nelec, args, sab=None):
         maximum -= comb(n, nelec[0] + 1) * comb(n, nelec[1] - 1)
     if args.nroots > maximum:
         raise ValueError("Requested more roots than available states")
+    if args.backend == "vibe":
+        from vibe_ci import prepare_casci
+
+        return prepare_casci(eri, nelec, args)
+
+    from pyscf.fci import direct_spin0, direct_uhf
 
     def solve(h1):
         solver = direct_uhf.FCI() if args.uhf else direct_spin0.FCI()
@@ -138,6 +127,12 @@ def prepare(eri, nelec, args, sab=None):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     socket_options(parser)
+    parser.add_argument("--backend", choices=("pyscf", "vibe"), default="pyscf")
+    parser.add_argument(
+        "--search-roots",
+        type=int,
+        help="Number of M_s=0 roots to search for singlets with vibe-qc",
+    )
     parser.add_argument(
         "--uhf", action="store_true", help="Receive separate alpha and beta orbitals"
     )
@@ -154,7 +149,15 @@ def parse_args(argv=None):
         help="Return equal-weight energy and densities",
     )
     args = parser.parse_args(argv)
-    check_positive(parser, args, "nroots", "print_ci")
+    check_positive(parser, args, "nroots", "print_ci", "search_roots")
+    if args.backend == "vibe":
+        if args.uhf or args.print_ci:
+            parser.error("--uhf and --print-ci require the PySCF backend")
+        args.search_roots = args.search_roots or args.nroots
+        if args.search_roots < args.nroots:
+            parser.error("--search-roots must be at least --nroots")
+    elif args.search_roots:
+        parser.error("--search-roots requires --backend vibe")
     if args.uhf and args.spin_analysis:
         parser.error("Local spins require restricted singlets")
     return args
