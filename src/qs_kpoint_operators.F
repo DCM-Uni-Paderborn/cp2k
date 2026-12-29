@@ -2328,7 +2328,8 @@ CONTAINS
       CPASSERT(SIZE(cmat) == kplocal .AND. kplocal > 0)
       CALL kpoint_operator_context_create(ctx, kpoints, ao_ao_fm, 1)
       CALL kpoint_operator_prepare(ctx, rsmat, slot, prepared, matrix_row=matrix_row)
-      IF (prepared .AND. kpoints%para_env_kp%num_pe == 1) THEN
+      ! Native snapshots have no real-space route. Use the existing native copy path.
+      IF (prepared .AND. kpoints%para_env_kp%num_pe == 1 .AND. .NOT. ASSOCIATED(ctx%native(slot)%source)) THEN
          DO ikp = 1, kplocal
             layout_ok = cp_fm_struct_equivalent(cmat(ikp)%matrix_struct, ctx%rs_route%matrix_struct)
             CPASSERT(layout_ok)
