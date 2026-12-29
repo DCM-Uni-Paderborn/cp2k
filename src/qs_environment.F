@@ -50,8 +50,10 @@ MODULE qs_environment
                                               cp_logger_get_default_io_unit,&
                                               cp_logger_type,&
                                               cp_to_string
-   USE cp_output_handling,              ONLY: cp_print_key_finished_output,&
-                                              cp_print_key_unit_nr
+   USE cp_output_handling,              ONLY: cp_out_none,&
+                                              cp_print_key_finished_output,&
+                                              cp_print_key_unit_nr,&
+                                              cp_printkey_is_on
    USE cp_subsys_types,                 ONLY: cp_subsys_type
    USE cp_symmetry,                     ONLY: write_symmetry
    USE distribution_1d_types,           ONLY: distribution_1d_release,&
@@ -106,21 +108,18 @@ MODULE qs_environment
                                               section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
-                                              section_vals_val_get
+                                              section_vals_val_get,&
+                                              section_vals_val_set
    USE kg_environment,                  ONLY: kg_env_create
    USE kinds,                           ONLY: default_string_length,&
                                               dp
    USE kpoint_methods,                  ONLY: kpoint_env_initialize,&
                                               kpoint_initialize,&
                                               kpoint_initialize_mos
-   USE kpoint_types,                    ONLY: get_kpoint_info,&
-                                              kpoint_add_band_samples,&
-                                              kpoint_create,&
-                                              kpoint_reset_initialization,&
-                                              kpoint_type,&
-                                              read_kpoint_section,&
-                                              set_kpoint_info,&
-                                              write_kpoint_info
+   USE kpoint_types,                    ONLY: &
+        get_kpoint_info, kpoint_add_band_samples, kpoint_create, kpoint_grid_shape, &
+        kpoint_reset_initialization, kpoint_type, read_kpoint_section, set_kpoint_info, &
+        write_kpoint_info
    USE lri_environment_init,            ONLY: lri_env_basis,&
                                               lri_env_init
    USE lri_environment_types,           ONLY: lri_environment_type
@@ -176,7 +175,7 @@ MODULE qs_environment
                                               write_ppl_radii,&
                                               write_ppnl_radii
    USE qs_kind_types,                   ONLY: &
-        check_qs_kind_set, get_qs_kind, get_qs_kind_set, has_uspp, init_cneo_basis_set, &
+        check_qs_kind_set, get_qs_kind, get_qs_kind_set, has_augmented_upf, init_cneo_basis_set, &
         init_gapw_basis_set, init_gapw_nlcc, init_qs_kind_set, qs_kind_type, set_qs_kind, &
         write_gto_basis_sets, write_qs_kind_set
    USE qs_ks_types,                     ONLY: qs_ks_env_create,&
@@ -628,7 +627,9 @@ CONTAINS
       CALL kpoint_initialize(kpoints, particle_set, my_cell)
       IF (owned_kpoints) THEN
          IF (sample_bands) THEN
-            IF (.NOT. has_uspp(qs_kind_set)) CPABORT("SAMPLE_IN_SCF requires original USPP or PAW.")
+            IF (.NOT. has_augmented_upf(qs_kind_set)) THEN
+               CPABORT("SAMPLE_IN_SCF requires original USPP or PAW.")
+            END IF
             CALL section_vals_val_get(qs_env%input, "DFT%SCF%OT%_SECTION_PARAMETERS_", l_val=use_ot)
             xc_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC")
             IF (.NOT. qs_env%single_point_run .OR. my_qmmm .OR. use_ot .OR. do_hfx .OR. mp2_present .OR. &
@@ -725,10 +726,7 @@ CONTAINS
       CALL section_vals_get(hfx_section, explicit=do_hfx)
       CALL get_qs_env(qs_env, dft_control=dft_control, scf_control=scf_control, nelectron_total=nelectron_total)
       IF (do_hfx) THEN
-         IF (do_kpoints) THEN
-            ALLOCATE (nkp_grid, SOURCE=kpoints%nkp_grid)
-            IF (kpoints%kp_scheme == "GAMMA") nkp_grid(:) = 1
-         END IF
+         IF (do_kpoints) ALLOCATE (nkp_grid, SOURCE=kpoint_grid_shape(kpoints))
          IF (dft_control%do_admm) THEN
             basis_type = 'AUX_FIT'
          ELSE
@@ -1724,6 +1722,15 @@ CONTAINS
 
       !  Initialise the qs_kind_set
       CALL init_qs_kind_set(qs_kind_set)
+
+      IF (dft_control%qs_control%method_id == do_method_gapw .AND. has_augmented_upf(qs_kind_set)) THEN
+         ! The soft density alone omits the atom-centered valence contributions.
+         print_section => section_vals_get_subs_vals(dft_section, "PRINT%HIRSHFELD")
+         IF (cp_printkey_is_on(logger%iter_info, print_section)) THEN
+            CALL cp_warn(__LOCATION__, "Skipping Hirshfeld analysis for full GAPW with USPP or PAW.")
+         END IF
+         CALL section_vals_val_set(print_section, "__CONTROL_VAL", i_val=cp_out_none)
+      END IF
 
       ! Initialise GAPW soft basis and projectors
       IF (dft_control%qs_control%method_id == do_method_gapw .OR. &
