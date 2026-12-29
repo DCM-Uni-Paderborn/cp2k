@@ -93,14 +93,14 @@ MODULE qs_scf
    USE dft_plus_u,                      ONLY: plus_u_kp_apply
    USE ec_env_types,                    ONLY: energy_correction_type
    USE input_constants,                 ONLY: &
-        broyden_type_1, broyden_type_1_explicit, broyden_type_1_explicit_ls, broyden_type_1_ls, &
-        broyden_type_2, broyden_type_2_explicit, broyden_type_2_explicit_ls, broyden_type_2_ls, &
-        cdft2ot, cholesky_dbcsr, diag_update_method_adiis, do_admm_basis_projection, &
-        do_admm_charge_constrained_projection, do_admm_purify_none, history_guess, ot2cdft, &
-        ot_precond_fermi_low_rank, ot_precond_full_all, ot_precond_full_all_covariant, &
-        ot_precond_full_kinetic, ot_precond_full_single, ot_precond_full_single_inverse, &
-        ot_precond_none, ot_precond_s_inverse, outer_scf_becke_constraint, &
-        outer_scf_hirshfeld_constraint, outer_scf_optimizer_broyden, &
+        atomic_guess, broyden_type_1, broyden_type_1_explicit, broyden_type_1_explicit_ls, &
+        broyden_type_1_ls, broyden_type_2, broyden_type_2_explicit, broyden_type_2_explicit_ls, &
+        broyden_type_2_ls, cdft2ot, cholesky_dbcsr, diag_update_method_adiis, &
+        do_admm_basis_projection, do_admm_charge_constrained_projection, do_admm_purify_none, &
+        history_guess, ot2cdft, ot_precond_fermi_low_rank, ot_precond_full_all, &
+        ot_precond_full_all_covariant, ot_precond_full_kinetic, ot_precond_full_single, &
+        ot_precond_full_single_inverse, ot_precond_none, ot_precond_s_inverse, &
+        outer_scf_becke_constraint, outer_scf_hirshfeld_constraint, outer_scf_optimizer_broyden, &
         outer_scf_optimizer_newton_ls, plus_u_lowdin, plus_u_tensorial, sic_eo, smear_fermi_dirac, &
         smear_gaussian, smear_mp, smear_mv, tblite_scc_mixer_tblite
    USE input_section_types,             ONLY: section_vals_get_subs_vals,&
@@ -109,7 +109,8 @@ MODULE qs_scf
                                               default_string_length,&
                                               dp
    USE kpoint_io,                       ONLY: write_kpoints_restart
-   USE kpoint_methods,                  ONLY: kpoint_initialize_mo_set,&
+   USE kpoint_methods,                  ONLY: bvk_supercell_from_images,&
+                                              kpoint_initialize_mo_set,&
                                               kpoint_initialize_mos
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_env_type,&
@@ -172,7 +173,8 @@ MODULE qs_scf
                                               qs_kpoint_set_fixed_occupations,&
                                               qs_kpoint_state_canonicalize_fixed,&
                                               qs_kpoint_state_commit,&
-                                              qs_kpoint_state_prepare_fixed_density
+                                              qs_kpoint_state_prepare_fixed_density,&
+                                              qs_kpoint_state_prepare_thermal_restart
    USE qs_ks_atom,                      ONLY: update_ks_atom
    USE qs_ks_methods,                   ONLY: evaluate_core_matrix_traces,&
                                               qs_ks_update_qs_env
@@ -185,7 +187,8 @@ MODULE qs_scf
    USE qs_matrix_pools,                 ONLY: mpools_get,&
                                               mpools_rebuild_fm_pools,&
                                               mpools_release
-   USE qs_mixing_utils,                 ONLY: mixing_init
+   USE qs_mixing_utils,                 ONLY: broyden_density_matrix,&
+                                              mixing_init
    USE qs_mo_io,                        ONLY: write_mo_set_to_restart
    USE qs_mo_methods,                   ONLY: complete_mo_basis,&
                                               make_basis_simple,&
@@ -249,7 +252,8 @@ MODULE qs_scf
         block_davidson_diag_method_nr, block_krylov_diag_method_nr, filter_matrix_diag_method_nr, &
         general_diag_method_nr, ot_diag_method_nr, ot_method_nr, qs_scf_env_type, &
         scf_env_release_ot_operators, smeagol_method_nr, special_diag_method_nr
-   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_core
+   USE qs_upf_inverse_scf,              ONLY: qs_upf_inverse_scf_active,&
+                                              qs_upf_inverse_scf_core
    USE qs_vxc_atom,                     ONLY: gapw_cdft_one_center
    USE qs_wf_history_methods,           ONLY: wfi_purge_history,&
                                               wfi_update
@@ -468,7 +472,7 @@ CONTAINS
       LOGICAL :: added_mos_auto_grow, adiis_pushed, adiis_restarted, adiis_stagnated, &
          adiis_validation, density_full_step, diis_step, do_kpoints, energy_only, exit_inner_loop, &
          exit_outer_loop, fixed_ot_virtuals, inner_loop_converged, &
-         internal_tblite_density_full_step, internal_tblite_mixer, just_energy, &
+         internal_tblite_density_full_step, internal_tblite_mixer, just_energy, matrix_broyden, &
          ot_kp_subspace_refresh, ot_kp_subspace_refresh_pending, outer_loop_converged, rotated, &
          tblite_native_mixer, u_changed
       REAL(dp), POINTER                                  :: subspace_density(:, :), &
@@ -480,7 +484,8 @@ CONTAINS
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(cp_result_type), POINTER                      :: results
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_ks
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks_kp, matrix_s_kp, rho_ao_kp
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: density_matrix, matrix_ks_kp, &
+                                                            matrix_s_kp, rho_ao_kp
       TYPE(dbcsr_type), POINTER                          :: mo_coeff_deriv
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(energy_correction_type), POINTER              :: ec_env
@@ -918,9 +923,24 @@ CONTAINS
             IF (u_changed) THEN
                CALL qs_scf_inner_finalize(scf_env, qs_env, density_full_step, 0)
                IF (scf_env%mixing_method > 1) THEN
-                  CALL get_qs_env(qs_env, rho_atom_set=rho_atom)
-                  CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
-                                   rho_atom=rho_atom, auxiliary=kpoints%hubbard_q)
+                  ! U is only changed here in calculations with k points, see qs_scf_check_inner_exit.
+                  ! If P is not mixed, density_matrix is not associated and counts as an absent argument.
+                  NULLIFY (density_matrix)
+                  IF (scf_env%mixing_store%mix_density_matrix) THEN
+                     CALL bvk_supercell_from_images(rho_ao_kp, kpoints%sab_nl, kpoints, &
+                                                    density_matrix)
+                  END IF
+                  ! Only GAPW mixes the density around the atoms (GMIX_P)
+                  IF (dft_control%qs_control%gapw) THEN
+                     CALL get_qs_env(qs_env, rho_atom_set=rho_atom)
+                     CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
+                                      rho_atom=rho_atom, auxiliary=kpoints%hubbard_q, &
+                                      density_matrix=density_matrix)
+                  ELSE
+                     CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
+                                      auxiliary=kpoints%hubbard_q, density_matrix=density_matrix)
+                  END IF
+                  CALL dbcsr_deallocate_matrix_set(density_matrix)
                END IF
                CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_reuse)
                energy_only = .FALSE.
@@ -991,8 +1011,17 @@ CONTAINS
                t1 = m_walltime()
             END IF
 
-            ! mixing methods have the new density matrix in p_mix_new
-            IF (scf_env%mixing_method > 0 .AND. .NOT. kpoint_density_state_active(kpoints)) THEN
+            ! The UPF one-center terms and the smooth field must use the same mixed density.
+            matrix_broyden = .FALSE.
+            IF (.NOT. do_kpoints .AND. (dft_control%qs_control%gapw .OR. dft_control%qs_control%gapw_xc) .AND. &
+                ANY(scf_env%mixing_method == [broyden_mixing_nr, modified_broyden_mixing_nr]) .AND. &
+                scf_control%diagonalization%update_method /= diag_update_method_adiis) THEN
+               matrix_broyden = qs_upf_inverse_scf_active(ks_env)
+            END IF
+            IF (matrix_broyden) THEN
+               CALL broyden_density_matrix(rho_ao_kp, scf_env%p_delta, scf_env%mixing_store, &
+                                           scf_env%mixing_method, scf_env%iter_count, para_env)
+            ELSE IF (scf_env%mixing_method > 0 .AND. .NOT. kpoint_density_state_active(kpoints)) THEN
                DO ic = 1, SIZE(rho_ao_kp, 2)
                   DO ispin = 1, dft_control%nspins
                      CALL dbcsr_get_info(rho_ao_kp(ispin, ic)%matrix, name=name) ! keep the name
@@ -1002,7 +1031,7 @@ CONTAINS
             END IF
 
             CALL qs_scf_rho_update(rho, qs_env, scf_env, ks_env, &
-                                   mix_rho=scf_env%mixing_method >= gspace_mixing_nr)
+                                   mix_rho=scf_env%mixing_method >= gspace_mixing_nr .AND. .NOT. matrix_broyden)
 
             CALL timestop(handle2)
 
@@ -1037,6 +1066,12 @@ CONTAINS
 
       converged = inner_loop_converged .AND. outer_loop_converged
       total_scf_steps = total_steps
+
+      IF (converged .AND. scf_env%relax_multiplicity_failed) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "RELAX_MULTIPLICITY: degenerate orbitals, no common level of both spins gives "// &
+                       "the right number of electrons. Use SCF%SMEAR.")
+      END IF
 
       IF (dft_control%qs_control%cdft) THEN
          dft_control%qs_control%cdft_control%total_steps = &
@@ -1360,7 +1395,7 @@ CONTAINS
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL :: added_mos_auto_grow, do_adiis, do_kpoints, do_rotation, do_smear, &
          fixed_density_prepared, full_all_rotation, has_unit_metric, kp_diis_step, &
-         kpoint_mos_initialized
+         kpoint_mos_initialized, native_restart
       REAL(KIND=dp)                                      :: u_ramping
       REAL(KIND=dp), DIMENSION(:), POINTER               :: wkp
       TYPE(cp_fm_type), POINTER                          :: mo_coeff
@@ -1385,6 +1420,7 @@ CONTAINS
       entry_reason = kp_ot_entry_initial
       IF (PRESENT(kp_ot_entry_reason)) entry_reason = kp_ot_entry_reason
       fixed_density_prepared = .FALSE.
+      native_restart = .FALSE.
 
       CALL get_qs_env(qs_env=qs_env, &
                       scf_control=scf_control, &
@@ -1412,7 +1448,10 @@ CONTAINS
                CPABORT("Augmented Bloch SCF requires STANDARD diagonalization or OT")
             END SELECT
             IF (.NOT. kpoints%native_density_seeded) THEN
-               CALL qs_upf_inverse_scf_core(qs_env%ks_env)
+               CALL qs_upf_inverse_scf_core(qs_env%ks_env, symmetrize_guess= &
+                                            scf_env%method == ot_method_nr .AND. scf_control%density_guess == atomic_guess .AND. &
+                                            kpoints%symmetry .AND. .NOT. kpoints%full_grid .AND. &
+                                            .NOT. (dft_control%smear .OR. scf_control%smear%do_smear))
                CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks_kp, matrix_metric_kp=matrix_s_kp)
                DO
                   kp_diis_step = .FALSE.
@@ -1428,6 +1467,8 @@ CONTAINS
                CALL qs_rho_update_rho(rho, qs_env=qs_env)
                CALL qs_ks_did_change(qs_env%ks_env, rho_changed=.TRUE.)
             ELSE
+               native_restart = kpoints%native_restart_pending
+               kpoints%native_restart_pending = .FALSE.
                CALL kpoint_density_state_restore(kpoints)
             END IF
          END IF
@@ -1653,6 +1694,7 @@ CONTAINS
                ! Restore the fixed OT ranks before validating or reconstructing the active space.
                IF (.NOT. do_smear) THEN
                   CALL qs_kpoint_set_fixed_occupations(kpoints)
+                  scf_env%relax_multiplicity_failed = .FALSE.
                END IF
                kpoint_mos_initialized = qs_kpoint_mos_initialized( &
                                         kpoints, require_full_space=do_smear)
@@ -1719,6 +1761,11 @@ CONTAINS
                      END IF
                      IF (dft_control%restricted) THEN
                         CALL qs_kpoint_copy_spin_mos(kpoints, dft_control%nspins)
+                     END IF
+                     IF (entry_reason == kp_ot_entry_initial .AND. native_restart .AND. &
+                         scf_env%qs_ot_env(1)%settings%do_ener .AND. scf_control%smear%do_smear) THEN
+                        CALL qs_kpoint_state_prepare_thermal_restart(kpoints, scf_control%smear, &
+                                                                     dft_control%restricted, scf_control%eps_scf)
                      END IF
                      CALL qs_kpoint_state_commit( &
                         qs_env, update_occupations=.TRUE., &
