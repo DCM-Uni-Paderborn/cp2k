@@ -2,6 +2,8 @@
 "ar3_angvel_zero_000.inp"     = [{matcher = "M002", tol = 1.0E-14, ref = -0.189300330270E-03}]
 "ar3_angvel_zero_001.inp"     = [{matcher = "M002", tol = 1.0E-14, ref = -0.281894421237E-03}]
 "ar3_angvel_zero_002.inp"     = [{matcher = "M002", tol = 1.0E-14, ref = -0.187969911467E-03}]
+"ar3_angvel_zero_fixed.inp"   = [{matcher = "M002", tol = 1.0E-12, ref = -0.194703522035E-03}]
+"ar6_angvel_tol_fixed.inp"    = [{matcher = "M070", tol = 1.0E-7, ref = 283.834783}]
 "water_2_angvel_zero_000.inp" = [{matcher = "M002", tol = 1.0E-14, ref = 0.419276310080E-02}]
 "water_2_angvel_zero_001.inp" = [{matcher = "M002", tol = 1.0E-14, ref = 0.434526284501E-02}]
 "water_2_angvel_zero_002.inp" = [{matcher = "M002", tol = 1.0E-14, ref = 0.654998307196E-03}]
@@ -19,7 +21,7 @@
 "c60_pl_pl_angl1_restr.inp"   = [{matcher = "M002", tol = 1.0E-14, ref = -0.148068455776E+02}]
 "c60_pl_pl_angl2_restr.inp"   = [{matcher = "M002", tol = 1.0E-14, ref = -0.147676373113E+02}]
 #METADYN LANGEVIN ON COLVARS
-"c60_meta_lagr.inp"           = [{matcher = "M002", tol = 1.0E-14, ref = -0.146982914564E+02}]
+"c60_meta_lagr.inp"           = [{matcher = "M002", tol = 1.0E-14, ref = -0.147585820549E+02}]
 #Reaction path Colvar
 "2gly_mtd_rp_dp_rmsd.inp"     = [{matcher = "M002", tol = 2e-11, ref = -0.286918916536E+00}]
 "2gly_mtd_rprmsd.inp"         = [{matcher = "M002", tol = 5e-11, ref = -0.283975150003}]

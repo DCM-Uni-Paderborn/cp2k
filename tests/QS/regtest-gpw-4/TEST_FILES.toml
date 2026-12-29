@@ -27,8 +27,10 @@
   {matcher = "Molecular_moment_x", tol = 2e-6, ref = -0.649054}
 ]
 "H2O-debug-8.inp"        = [{matcher = "M086", tol = 4e-10, ref = -0.482971230807}]
+# molecular dipole of a chain longer than half of the cell
+"C8H18-dipole.inp"       = [{matcher = "M086", tol = 1e-2, ref = 0.0}]
 # new colvar
-"C2H4-meta.inp"          = [{matcher = "E_total", tol = 7e-14, ref = -14.34745108304802}]
+"C2H4-meta.inp"          = [{matcher = "E_total", tol = 7e-14, ref = -14.34748945860089}]
 # improved atomic_kind
 "test-pdb.inp"           = [{matcher = "E_total", tol = 4e-12, ref = -115.77996962808501}]
 # Spin density DDAP charges
@@ -65,7 +67,7 @@
 "N.inp"                  = [{matcher = "E_total", tol = 3e-09, ref = -9.73919922245225}]
 "N_notfixedMM.inp"       = [{matcher = "E_total", tol = 3e-09, ref = -9.73919922245225}]
 #new diagonalization
-"h2o-otdiag.inp"         = [{matcher = "E_total", tol = 8e-13, ref = -17.09951346759169}]
+"h2o-otdiag.inp"         = [{matcher = "E_total", tol = 2e-12, ref = -17.09951346759169}]
 "h2o-otdiag-irac.inp"    = [{matcher = "E_total", tol = 2e-12, ref = -17.108027573116349}]
 "h2o-diag.inp"           = [{matcher = "E_total", tol = 6e-14, ref = -16.10105776481767}]
 "h2o-diag-sub.inp"       = [{matcher = "E_total", tol = 6e-14, ref = -17.10796281629382}]

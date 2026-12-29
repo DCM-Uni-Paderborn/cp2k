@@ -77,8 +77,11 @@ list(
   qs_upf/qs_upf_inverse_atom_grid.F
   qs_upf/qs_upf_inverse_augmentation.F
   qs_upf/qs_upf_inverse_core.F
+  qs_upf/qs_upf_inverse_coulomb.F
+  qs_upf/qs_upf_inverse_density.F
   qs_upf/qs_upf_inverse_forces.F
   qs_upf/qs_upf_inverse_gaussian.F
+  qs_upf/qs_upf_inverse_gaussian_pairs.F
   qs_upf/qs_upf_inverse_grid.F
   qs_upf/qs_upf_inverse_gth.F
   qs_upf/qs_upf_inverse_hfx.F
@@ -287,9 +290,8 @@ list(
   hfx_ri_kp.F
   hfx_ri_rs_common.F
   hfx_ri_rs_gamma.F
-  hfx_ri_rs_gamma_types.F
   hfx_ri_rs_kp.F
-  hfx_ri_rs_kp_types.F
+  hfx_ri_rs_types.F
   hfx_screening_methods.F
   hfx_types.F
   hirshfeld_methods.F

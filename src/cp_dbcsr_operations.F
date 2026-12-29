@@ -23,7 +23,7 @@ MODULE cp_dbcsr_operations
         dbcsr_add, dbcsr_complete_redistribute, dbcsr_convert_sizes_to_offsets, dbcsr_copy, &
         dbcsr_create, dbcsr_deallocate_matrix, dbcsr_desymmetrize, dbcsr_distribution_get, &
         dbcsr_distribution_new, dbcsr_distribution_release, dbcsr_distribution_type, &
-        dbcsr_get_info, dbcsr_get_matrix_type, dbcsr_iterator_blocks_left, &
+        dbcsr_get_info, dbcsr_get_matrix_type, dbcsr_has_symmetry, dbcsr_iterator_blocks_left, &
         dbcsr_iterator_next_block, dbcsr_iterator_readonly_start, dbcsr_iterator_start, &
         dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, dbcsr_p_type, dbcsr_release, &
         dbcsr_scale, dbcsr_type, dbcsr_type_antisymmetric, dbcsr_type_no_symmetry, &
@@ -44,6 +44,7 @@ MODULE cp_dbcsr_operations
    USE kinds,                           ONLY: default_string_length,&
                                               dp,&
                                               int_8
+   USE mathconstants,                   ONLY: sqrt2
    USE mathlib,                         ONLY: gcd,&
                                               lcm
    USE message_passing,                 ONLY: mp_cart_type,&
@@ -80,6 +81,7 @@ MODULE cp_dbcsr_operations
    PUBLIC :: copy_cfm_to_dbcsr, copy_dbcsr_to_cfm, create_dbcsr_from_fm_struct
    PUBLIC :: copy_cfm_re_to_dbcsr_bc, copy_cfm_im_to_dbcsr_bc
    PUBLIC :: copy_dbcsr_to_local, copy_local_to_dbcsr
+   PUBLIC :: dbcsr_number_of_local_elements, copy_dbcsr_to_vector, copy_vector_to_dbcsr
    PUBLIC :: dbcsr_multiply_local, dbcsr_sum_many
 
    ! CP2K API emulation
@@ -182,7 +184,8 @@ CONTAINS
    #:for suffix, dtype, parts in [('_real', 'REAL', [('', '')]), ('_complex', 'COMPLEX', [('_re', '%re'), ('_im', '%im')])]
       #:set matrices = ', '.join('matrix' + tag for tag, field in parts)
 ! **************************************************************************************************
-!> \brief Load a single-rank, nonsymmetric matrix without redistribution.
+!> \brief Load locally owned blocks of a nonsymmetric or symmetric DBCSR matrix into a dense array
+!>        without redistribution.
       #:for tag, field in parts
 !> \param matrix${tag}$ DBCSR matrix
       #:endfor
@@ -192,23 +195,32 @@ CONTAINS
          TYPE(dbcsr_type), INTENT(IN)                       :: ${matrices}$
          ${dtype}$ (dp), INTENT(OUT)                              :: dense(:, :)
 
-         INTEGER                                            :: col, nc, nr, row
-         LOGICAL                                            :: transposed
+         CHARACTER                                          :: mat_type
+         INTEGER                                            :: col, iblk_col, iblk_row, nc, nr, row
+         LOGICAL                                            :: is_sym, transposed
          REAL(dp), POINTER                                  :: block(:, :)
          TYPE(dbcsr_iterator_type)                          :: iter
 
          dense(:, :) = 0.0_dp
          #:for tag, field in parts
-            CPASSERT(dbcsr_get_matrix_type(matrix${tag}$) == dbcsr_type_no_symmetry)
+            mat_type = dbcsr_get_matrix_type(matrix${tag}$)
+            is_sym = (mat_type == dbcsr_type_symmetric)
+            CPASSERT(is_sym .OR. mat_type == dbcsr_type_no_symmetry)
             CALL dbcsr_iterator_readonly_start(iter, matrix${tag}$)
             DO WHILE (dbcsr_iterator_blocks_left(iter))
-               CALL dbcsr_iterator_next_block(iter, block=block, transposed=transposed, &
+               CALL dbcsr_iterator_next_block(iter, row=iblk_row, column=iblk_col, &
+                                              block=block, transposed=transposed, &
                                               row_size=nr, col_size=nc, row_offset=row, col_offset=col)
                ASSOCIATE (tile => dense(row:row + nr - 1, col:col + nc - 1))
                IF (transposed) THEN
                   tile${field}$ = TRANSPOSE(block)
                ELSE
                   tile${field}$ = block
+               END IF
+               IF (is_sym .AND. iblk_row /= iblk_col) THEN
+                  ASSOCIATE (sym_tile => dense(col:col + nc - 1, row:row + nr - 1))
+                     sym_tile${field}$ = TRANSPOSE(tile${field}$)
+                  END ASSOCIATE
                END IF
                END ASSOCIATE
             END DO
@@ -217,7 +229,8 @@ CONTAINS
       END SUBROUTINE copy_dbcsr_to_local${suffix}$
 
 ! **************************************************************************************************
-!> \brief Store a single-rank, nonsymmetric matrix without redistribution.
+!> \brief Store a replicated dense array into locally owned blocks of a nonsymmetric DBCSR matrix
+!>        without redistribution.
       #:for tag, field in parts
 !> \param matrix${tag}$ DBCSR matrix
       #:endfor
@@ -252,6 +265,88 @@ CONTAINS
       END SUBROUTINE copy_local_to_dbcsr${suffix}$
 
    #:endfor
+
+! **************************************************************************************************
+!> \brief Number of elements in the local blocks of several matrices.
+!> \param matrices ...
+!> \return ...
+! **************************************************************************************************
+   INTEGER FUNCTION dbcsr_number_of_local_elements(matrices) RESULT(n)
+      TYPE(dbcsr_p_type), INTENT(IN)                     :: matrices(:)
+
+      INTEGER                                            :: col, i, row
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
+      TYPE(dbcsr_iterator_type)                          :: iter
+
+      n = 0
+      DO i = 1, SIZE(matrices)
+         CALL dbcsr_iterator_readonly_start(iter, matrices(i)%matrix)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, row, col, block)
+            n = n + SIZE(block)
+         END DO
+         CALL dbcsr_iterator_stop(iter)
+      END DO
+   END FUNCTION dbcsr_number_of_local_elements
+
+! **************************************************************************************************
+!> \brief Copy the local blocks of several matrices one after the other to a vector. Off-diagonal
+!>        blocks of symmetric matrices are multiplied by SQRT(2). For matrices with the same blocks,
+!>        the dot product of two vectors, summed over the MPI ranks, is then the sum of dbcsr_dot.
+!> \param matrices ...
+!> \param vector Can be longer than the local blocks, the rest is set to zero.
+! **************************************************************************************************
+   SUBROUTINE copy_dbcsr_to_vector(matrices, vector)
+      TYPE(dbcsr_p_type), INTENT(IN)                     :: matrices(:)
+      REAL(KIND=dp), INTENT(OUT)                         :: vector(:)
+
+      INTEGER                                            :: col, i, n, row
+      LOGICAL                                            :: symmetric
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
+      TYPE(dbcsr_iterator_type)                          :: iter
+
+      n = 0
+      DO i = 1, SIZE(matrices)
+         symmetric = dbcsr_has_symmetry(matrices(i)%matrix)
+         CALL dbcsr_iterator_readonly_start(iter, matrices(i)%matrix)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, row, col, block)
+            vector(n + 1:n + SIZE(block)) = MERGE(sqrt2, 1.0_dp, symmetric .AND. row /= col)* &
+                                            RESHAPE(block, [SIZE(block)])
+            n = n + SIZE(block)
+         END DO
+         CALL dbcsr_iterator_stop(iter)
+      END DO
+      vector(n + 1:) = 0.0_dp
+   END SUBROUTINE copy_dbcsr_to_vector
+
+! **************************************************************************************************
+!> \brief Copy a vector made by copy_dbcsr_to_vector back to the local blocks of the same matrices.
+!> \param vector ...
+!> \param matrices ...
+! **************************************************************************************************
+   SUBROUTINE copy_vector_to_dbcsr(vector, matrices)
+      REAL(KIND=dp), INTENT(IN)                          :: vector(:)
+      TYPE(dbcsr_p_type), INTENT(IN)                     :: matrices(:)
+
+      INTEGER                                            :: col, i, n, row
+      LOGICAL                                            :: symmetric
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block
+      TYPE(dbcsr_iterator_type)                          :: iter
+
+      n = 0
+      DO i = 1, SIZE(matrices)
+         symmetric = dbcsr_has_symmetry(matrices(i)%matrix)
+         CALL dbcsr_iterator_start(iter, matrices(i)%matrix)
+         DO WHILE (dbcsr_iterator_blocks_left(iter))
+            CALL dbcsr_iterator_next_block(iter, row, col, block)
+            block(:, :) = RESHAPE(vector(n + 1:n + SIZE(block)), SHAPE(block))/ &
+                          MERGE(sqrt2, 1.0_dp, symmetric .AND. row /= col)
+            n = n + SIZE(block)
+         END DO
+         CALL dbcsr_iterator_stop(iter)
+      END DO
+   END SUBROUTINE copy_vector_to_dbcsr
 
 ! **************************************************************************************************
 !> \brief Copy a complex full matrix to a pair of real DBCSR matrices.
