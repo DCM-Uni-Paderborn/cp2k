@@ -56,6 +56,7 @@ MODULE ri_rs_kp_forces_stress
                                                    ri_potential_bound,&
                                                    tabulate_ri_potentials,&
                                                    write_ri_rs_progress
+   USE ri_rs_kp_exchange_energy,             ONLY: exchange_singular_correction_virial
    USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions
    USE ri_rs_kp_orbitals_on_grid,            ONLY: ao_image_values_on_grid
    USE ri_rs_kp_types,                       ONLY: analytic_pair_type,&
@@ -355,25 +356,29 @@ CONTAINS
 !>        V(q) = a (M(q) + V_rec(q)) + b V_rec^erf(q), so Γ^M gets a Γ^V instead of Γ^V
 !> \param scale_long_range b (default 0)
 !> \param omega_long_range ω
+!> \param hfx_stress include the explicit strain derivative of the HFX slab correction
 ! **************************************************************************************************
    SUBROUTINE forces_stress_from_metric_and_coulomb(ri_rs_kp, qs_env, gamma_M, gamma_V, dE_dR, &
                                                     virial, scale_coulomb, scale_long_range, &
-                                                    omega_long_range)
+                                                    omega_long_range, hfx_stress)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(qs_environment_type), POINTER                 :: qs_env
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: gamma_M(:, :, :), gamma_V(:, :, :)
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: scale_coulomb, scale_long_range, &
                                                             omega_long_range
+      LOGICAL, INTENT(IN), OPTIONAL                      :: hfx_stress
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_metric_and_coulomb'
 
       INTEGER                                            :: batch_end, batch_start, first_cell, &
-                                                            handle, n_batch, n_metric_cells, n_ri, &
-                                                            nkp
+                                                            handle, iq, n_batch, n_metric_cells, &
+                                                            n_ri, nkp
       INTEGER, ALLOCATABLE                               :: index_of_minus_q(:), owned_q(:)
+      LOGICAL                                            :: slab_stress
       REAL(KIND=dp)                                      :: a_coulomb, available_GB, b_long_range, &
-                                                            batch_elements, virial_local(3, 3)
+                                                            batch_elements, virial_local(3, 3), &
+                                                            weight
       REAL(KIND=dp), ALLOCATABLE                         :: dE_dR_local(:, :), &
                                                             gamma_lattice(:, :, :), q_weights(:)
       TYPE(cp_2d_r_p_type), ALLOCATABLE                  :: contraction(:)
@@ -437,6 +442,18 @@ CONTAINS
                                              b_long_range*q_weights/REAL(nkp, dp), &
                                              dE_dR_local, virial_local, &
                                              without_q_plus_G_zero=.TRUE., contraction=contraction)
+      END IF
+      ! V(0) already accounts for changes of the fitted densities. Only the explicit
+      ! strain derivative of the slab correction remains, weighted by -2 cᴴ Γ^V(0) c.
+      slab_stress = .FALSE.
+      IF (PRESENT(hfx_stress)) slab_stress = hfx_stress .AND. ALLOCATED(ri_rs_kp%slab_charge)
+      IF (slab_stress) THEN
+         iq = ri_rs_kp%local_index_of_q(ri_rs_kp%iq_zero)
+         ASSOCIATE (c => ri_rs_kp%slab_charge, cell => ri_rs_kp%ri_rs%cell)
+            weight = -2.0_dp*REAL(DOT_PRODUCT(c, MATMUL(gamma_V(:, :, iq), c)), dp)
+            CALL exchange_singular_correction_virial(cell%hmat, cell%perd, ri_rs_kp%qpoints%xkp, &
+                                                     (a_coulomb + b_long_range)*weight, virial_local)
+         END ASSOCIATE
       END IF
       CALL ri_rs_kp%ri_rs%para_env%sum(dE_dR_local)
       dE_dR(:, :) = dE_dR + dE_dR_local
@@ -1218,9 +1235,10 @@ CONTAINS
       ALLOCATE (integral_workspace(0:omp_get_max_threads() - 1), &
                 derivative_workspace(0:omp_get_max_threads() - 1))
       !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_context, integral_workspace, &
-      !$OMP        derivative_workspace)
-      CALL three_centre_workspace_create(integral_workspace(omp_get_thread_num()), integral_context)
-      CALL three_centre_workspace_create(derivative_workspace(omp_get_thread_num()), &
+      !$OMP        derivative_workspace) PRIVATE(thread)
+      thread = omp_get_thread_num()
+      CALL three_centre_workspace_create(integral_workspace(thread), integral_context)
+      CALL three_centre_workspace_create(derivative_workspace(thread), &
                                          integral_context, derivative_order=1)
       !$OMP END PARALLEL
       ALLOCATE (dE_dR_thread(3, ri_rs_kp%ri_rs%n_atom, 0:omp_get_max_threads() - 1), &
@@ -1271,9 +1289,10 @@ CONTAINS
                                 INT(n_owned_unique_blocks, int_8), next_progress, start_time)
       dE_dR(:, :) = dE_dR + SUM(dE_dR_thread, DIM=3)
       virial(:, :) = virial + SUM(virial_thread, DIM=3)
-      !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_workspace, derivative_workspace)
-      CALL three_centre_workspace_release(integral_workspace(omp_get_thread_num()))
-      CALL three_centre_workspace_release(derivative_workspace(omp_get_thread_num()))
+      !$OMP PARALLEL DEFAULT(NONE) SHARED(integral_workspace, derivative_workspace) PRIVATE(thread)
+      thread = omp_get_thread_num()
+      CALL three_centre_workspace_release(integral_workspace(thread))
+      CALL three_centre_workspace_release(derivative_workspace(thread))
       !$OMP END PARALLEL
       CALL three_centre_context_release(integral_context)
 
@@ -1634,7 +1653,7 @@ CONTAINS
                                                             virial_thread(:, :, 0:)
 
       INTEGER :: block_functions(2), block_sets(2), exchanged_op, first_column, i_operation, &
-         i_orbit_block, i_shell, j_shell, kind_c, n_der, n_orbit_blocks, unique(9)
+         i_orbit_block, i_shell, j_shell, kind_c, n_der, n_orbit_blocks, thread, unique(9)
       INTEGER, ALLOCATABLE                               :: der_index(:), maps(:, :), &
                                                             orbit_block(:, :)
       LOGICAL                                            :: screened
@@ -1681,14 +1700,15 @@ CONTAINS
          !$OMP TASK DEFAULT(NONE) FIRSTPRIVATE(i_orbit_block, i_operation, block_prefactor) &
          !$OMP SHARED(ri_rs_kp, space_group, orbit_block, grid, first_column, block_sets, &
          !$OMP unique_integrals, deriv, der_index, n_der, block_max, pair_bound, threshold, &
-         !$OMP pair_weight_buffer, dE_dR_thread, virial_thread)
+         !$OMP pair_weight_buffer, dE_dR_thread, virial_thread) PRIVATE(thread)
+         thread = omp_get_thread_num()
          CALL add_forces_stress_of_orbit_block(ri_rs_kp, space_group, i_operation, orbit_block(:, i_orbit_block), &
                                                grid, first_column, block_sets, unique_integrals, &
                                                deriv(:, 1:n_der), der_index(1:n_der), block_max, pair_bound, &
                                                threshold, block_prefactor, &
-                                               pair_weight_buffer(:, omp_get_thread_num()), &
-                                               dE_dR_thread(:, :, omp_get_thread_num()), &
-                                               virial_thread(:, :, omp_get_thread_num()))
+                                               pair_weight_buffer(:, thread), &
+                                               dE_dR_thread(:, :, thread), &
+                                               virial_thread(:, :, thread))
          !$OMP END TASK
       END DO
       !$OMP TASKWAIT
@@ -3046,19 +3066,16 @@ CONTAINS
 !>        Σ_g f_l(r_g)² v_PT(r_g) with f_l(r) = Σ_μR ϕ_μ^R(r_l) ϕ_μ^R(r). With the potential U_l(r)
 !>        = Σ_PT N_k B_lP(T) v_PT(r) of row l and K_l(r_g) = 2 h³ prefactor f_l(r_g) U_l(r_g), the
 !>        terms of the AO centres and of the grid points are Σ_lg K_l(r_g) ∂f_l(r_g)/∂R, evaluated
-!>        as X_μ(l) = Σ_g ϕ_μ(r_g) K_l(r_g) with ∇ϕ_μ(r_l) and Σ_lg K_l(r_g) ∇_g f_l(r_g), ∇_g
-!>        f_l(r_g) = Σ_μ ϕ_μ(r_l) ∇ϕ_μ(r_g) formed once per AO image for K_l and the components
-!>        K^c_l, K^Ũ_l below. The term of the RI centre c follows from the translation invariance of
-!>        every d_lP(T): minus the sum of the other terms, Σ_lg 2 h³ prefactor f_l(r_g) U^c_l(r_g)
-!>        ∇f_l(r_g) with U^c_l the part of U_l from the RI functions of atom c. The virial uses the
-!>        position of every centre, that of the RI centres through Ũ_l(r) = Σ_PT N_k B_lP(T) v_PT(r)
-!>        (R_P + T), the potential U_l weighted with the RI-centre positions. Forces and virial
+!>        with X_μ(l) = Σ_g ϕ_μ(r_g) K_l(r_g) and Y_μ(g) = Σ_l ϕ_μ(r_l) K_l(r_g).
+!>        By translation invariance the contribution of an RI image to its centre is the
+!>        contraction of its part of U_l with 2 h³ prefactor f_l ∇_g f_l. Accumulate this term
+!>        and its virial at R_P + T before adding the image to the total potential U_l. These
 !>        equal the derivative of the quadrature sum up to the quadrature error. The rows l are
 !>        split over the smallest number of rank groups whose B(T) and AO values ϕ_μ^R(r_l),
 !>        ∇ϕ_μ^R(r_l) fit into memory; the ranks of a rank group share the cubes of integration
-!>        points, the threads of a rank take one cube at a time. ϕ_μ^R(r_g) and ∇ϕ_μ^R(r_g) of an AO
-!>        image are evaluated for f_l and again for X and ∇_g f_l, so that a thread holds them for
-!>        one image only.
+!>        points, the threads of a rank take one cube at a time. Each thread evaluates the
+!>        values and gradients of one AO image at a time, first for f_l and ∇_g f_l and then
+!>        for the contractions with X and Y.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param active_cells image cells R with nonzero AO values on the grid
 !> \param cells_d cells T of d(T)
@@ -3086,26 +3103,25 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_d_lP_quadrature'
 
       INTEGER :: a, c, chunk_first, chunk_last, cube, first_k, first_l, first_value, handle, i, &
-         i_dir, i_image, i_q, i_rank_group, i_T, j, j_rank_group, k, l, last_l, m, &
-         max_ao_per_atom, max_ri_per_atom, n_active_cells, n_ao, n_cells_d, n_components, &
-         n_cubes(3), n_images, n_own, n_P, n_points, n_rank_groups, n_ranks_in_rank_group, n_rows, &
-         n_selected, next_progress, rank_in_rank_group, rows_per_chunk, &
-         selected_points(points_per_cube), thread, value_offset
-      INTEGER(KIND=int_8)                                :: n_done, n_done_now, n_own_cubes
+         i_image, i_q, i_rank_group, i_T, j, j_rank_group, k, l, last_l, m, max_ao_per_atom, &
+         max_ri_per_atom, n_active_cells, n_ao, n_cells_d, n_cubes(3), n_images, n_own, n_P, &
+         n_points, n_rank_groups, n_ranks_in_rank_group, n_rows, n_selected, next_progress, &
+         rank_in_rank_group, rows_per_chunk, selected_points(points_per_cube), thread, value_offset
+      INTEGER(KIND=int_8)                                :: n_done, n_done_now, n_own_cubes, &
+                                                            n_total_cubes
       INTEGER, ALLOCATABLE :: cell_entry(:), cell_row(:), cell_start(:, :), col_offset(:), &
          entry_cell(:), entry_start(:, :), image_atom(:), image_cell(:), image_first_k(:), &
          image_n_rows(:), kind_of_atom(:), lattice_value_start(:), n_per_cell(:, :), &
          row_start(:, :), rows_of(:), selected_rows(:), value_start(:, :)
+      LOGICAL                                            :: has_potential
       REAL(KIND=dp) :: ao_GB, available_GB, budget_GB, center(3), chunk_GB, cube_center(3), &
          cube_radius, decay, distance, field_max, lattice_GB, mesh_index(3), &
          points(3, points_per_cube), points_selected(3, points_per_cube), start_time, term(3), &
          thread_GB, threshold
       REAL(KIND=dp), ALLOCATABLE :: ao_gradients(:, :), ao_radius(:), ao_values(:), B_lattice(:), &
-         B_sub(:, :), buffer(:, :, :), cell_phases(:, :), component_terms(:, :), cutoffs(:), &
-         dE_dR_thread(:, :, :), envelopes(:, :), f(:, :), grad_f(:, :), grad_f_rows(:, :), &
-         image_center(:, :), K_components(:, :, :), K_rows(:, :), potential(:, :), &
-         product_rows(:, :), row_field_max(:), U(:, :, :), U_times_center(:, :, :), &
-         virial_thread(:, :, :), X(:, :)
+         B_sub(:, :), buffer(:, :, :), cell_phases(:, :), cutoffs(:), dE_dR_thread(:, :, :), &
+         envelopes(:, :), f(:, :), grad_f(:, :, :), image_center(:, :), potential(:, :), &
+         product_rows(:, :), row_field_max(:), U(:, :), virial_thread(:, :, :), X(:, :)
       REAL(KIND=dp), ALLOCATABLE, TARGET                 :: grad_g(:), val_g(:)
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: values_at_points
       REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: gradients_at_points
@@ -3129,8 +3145,8 @@ CONTAINS
 
       ! B(T) and AO values coexist first with the reduction buffers, then with the thread arrays.
       ! The AO values and gradients of all rows (32 bytes per value) are counted on the
-      ! rows of every rank. Every thread holds f_l, ∇_g f_l, U_l of every RI atom, Ũ_l and the
-      ! components of K_l at the integration points of one cube for all rows l of its rank group.
+      ! rows of every rank. Per thread, f, its three derivatives and U use five grid arrays.
+      ! The largest product on nonzero rows needs at most three more for the gradient.
       CALL lattice_rows_within_cutoff(ri_rs_kp, cells_d, cutoffs, entry_start, entry_cell)
       lattice_GB = 0.0_dp
       DO c = 1, ri_rs_kp%ri_rs%n_atom
@@ -3146,9 +3162,8 @@ CONTAINS
       ao_GB = 32.0_dp*REAL(SIZE(ao_values), dp)/1.0E9_dp
       CALL ri_rs_kp%ri_rs%para_env%sum(ao_GB)
       DEALLOCATE (row_start, rows_of, value_start, ao_values)
-      thread_GB = 8.0_dp*REAL(omp_get_max_threads(), dp)*REAL(points_per_cube, dp)* &
-                  REAL(ri_rs_kp%ri_rs%n_grid_points, dp)*REAL(2*ri_rs_kp%ri_rs%n_atom + 11, &
-                                                              dp)/1.0E9_dp
+      thread_GB = 8.0_dp*omp_get_max_threads()*points_per_cube* &
+                  REAL(ri_rs_kp%ri_rs%n_grid_points, dp)*8.0_dp/bytes_per_GB
       CALL mp_mem_avail_per_rank_GB(ri_rs_kp%ri_rs%para_env, available_GB)
       rows_per_chunk = d_lP_chunk_rows(ri_rs_kp%ri_rs%n_grid_points, complex_bytes*SIZE(weighted_q)*ri_rs_kp%n_RI)
       chunk_GB = complex_bytes*SIZE(weighted_q)*ri_rs_kp%n_RI*rows_per_chunk/bytes_per_GB
@@ -3254,12 +3269,10 @@ CONTAINS
       max_ri_per_atom = MAXVAL(ri_rs_kp%i_RI_end_from_atom - ri_rs_kp%i_RI_start_from_atom + 1)
       IF (ri_rs_kp%ri_rs%cutoff_radius_ri_ao > 0.0_dp) ao_radius(:) = ri_rs_kp%ri_rs%cutoff_radius_ri_ao
 
-      ! Components of K: K_l (1), K^c_l of every RI atom c (2 to n_atom + 1), K^Ũ_l (three Cartesian
-      ! components)
-      n_components = 1 + ri_rs_kp%ri_rs%n_atom + 3
       n_cubes(:) = (settings%counts + points_per_cube_edge - 1)/points_per_cube_edge
-      n_own_cubes = (PRODUCT(INT(n_cubes, int_8)) - rank_in_rank_group + n_ranks_in_rank_group - &
-                     1)/n_ranks_in_rank_group
+      ! ifort can distribute the PRODUCT reduction instead of the cube loop in an OpenMP DO.
+      n_total_cubes = PRODUCT(INT(n_cubes, int_8))
+      n_own_cubes = (n_total_cubes - rank_in_rank_group + n_ranks_in_rank_group - 1)/n_ranks_in_rank_group
       ALLOCATE (dE_dR_thread(3, ri_rs_kp%ri_rs%n_atom, 0:omp_get_max_threads() - 1), SOURCE=0.0_dp)
       ALLOCATE (virial_thread(3, 3, 0:omp_get_max_threads() - 1), SOURCE=0.0_dp)
       n_done = 0
@@ -3269,34 +3282,29 @@ CONTAINS
       !$OMP PARALLEL DEFAULT(NONE) SHARED(ri_rs_kp, cell, active_cells, row_start, rows_of, &
       !$OMP        value_start, ao_values, ao_gradients, cells_d, settings, aux_potentials, &
       !$OMP        envelopes, threshold, cutoffs, entry_start, cell_start, cell_row, cell_entry, &
-      !$OMP        B_lattice, lattice_value_start, first_l, last_l, n_own, n_cubes, &
-      !$OMP        n_ranks_in_rank_group, rank_in_rank_group, n_components, prefactor, &
+      !$OMP        B_lattice, lattice_value_start, first_l, last_l, n_own, n_cubes, n_total_cubes, &
+      !$OMP        n_ranks_in_rank_group, rank_in_rank_group, prefactor, &
       !$OMP        dE_dR_thread, virial_thread, n_done, next_progress, start_time, n_own_cubes, &
       !$OMP        ao_radius, n_active_cells, n_cells_d, kind_of_atom, max_ao_per_atom, &
       !$OMP        max_ri_per_atom) PRIVATE(A, c, center, cube, cube_center, &
       !$OMP        cube_radius, decay, distance, f, field_max, first_k, first_value, grad_g, &
-      !$OMP        gradients_at_points, i, i_dir, i_T, i_image, image_atom, image_cell, &
+      !$OMP        gradients_at_points, has_potential, i, i_T, i_image, image_atom, image_cell, &
       !$OMP        image_first_k, image_n_rows, image_center, j, k, l, mesh_index, n_ao, n_images, &
       !$OMP        n_P, n_points, n_rows, points, potential, product_rows, term, thread, U, val_g, &
       !$OMP        value_offset, values_at_points, n_selected, points_selected, row_field_max, &
-      !$OMP        selected_points, selected_rows, K_components, K_rows, B_sub, component_terms, &
-      !$OMP        grad_f, grad_f_rows, X, U_times_center, n_done_now)
+      !$OMP        selected_points, selected_rows, B_sub, grad_f, X, n_done_now)
       thread = omp_get_thread_num()
-      ALLOCATE (f(points_per_cube, n_own), U(points_per_cube, n_own, ri_rs_kp%ri_rs%n_atom), &
-                U_times_center(points_per_cube, n_own, 3), row_field_max(n_own), &
-                component_terms(3, n_components), &
+      ALLOCATE (f(points_per_cube, n_own), U(points_per_cube, n_own), row_field_max(n_own), &
                 selected_rows(MAXVAL(cell_start(2:, :) - cell_start(:n_cells_d, :))), &
-                image_atom(n_active_cells*ri_rs_kp%ri_rs%n_atom), grad_f_rows(3*points_per_cube, &
-                                                                              n_own), &
+                image_atom(n_active_cells*ri_rs_kp%ri_rs%n_atom), grad_f(3, points_per_cube, n_own), &
                 image_cell(n_active_cells*ri_rs_kp%ri_rs%n_atom), &
                 potential(points_per_cube, max_ri_per_atom), &
                 image_first_k(n_active_cells*ri_rs_kp%ri_rs%n_atom), &
                 image_n_rows(n_active_cells*ri_rs_kp%ri_rs%n_atom), &
                 image_center(3, n_active_cells*ri_rs_kp%ri_rs%n_atom), &
                 val_g(points_per_cube*max_ao_per_atom), grad_g(3*points_per_cube*max_ao_per_atom))
-      ALLOCATE (K_components(points_per_cube, n_own, n_components), SOURCE=0.0_dp)
       !$OMP DO SCHEDULE(DYNAMIC)
-      DO cube = rank_in_rank_group, INT(PRODUCT(INT(n_cubes, int_8)) - 1), n_ranks_in_rank_group
+      DO cube = rank_in_rank_group, INT(n_total_cubes - 1), n_ranks_in_rank_group
          !$OMP ATOMIC CAPTURE
          n_done = n_done + 1
          n_done_now = n_done
@@ -3324,8 +3332,9 @@ CONTAINS
          cube_radius = MAXVAL(NORM2(points(:, 1:n_points) - SPREAD(cube_center, 2, n_points), &
                                     DIM=1))
 
-         ! f_l(r_g) from the AO images (a, R) near the cube with rows l of this rank group
+         ! f_l and its gradient from the AO images with nonzero rows in this group
          f(1:n_points, :) = 0.0_dp
+         grad_f(:, 1:n_points, :) = 0.0_dp
          n_images = 0
          DO j = 1, n_active_cells
             DO a = 1, ri_rs_kp%ri_rs%n_atom
@@ -3350,31 +3359,51 @@ CONTAINS
                image_n_rows(n_images) = n_rows
                image_center(:, n_images) = center
                values_at_points(1:n_points, 1:n_ao) => val_g(1:n_points*n_ao)
+               gradients_at_points(1:3, 1:n_points, 1:n_ao) => grad_g(1:3*n_points*n_ao)
                values_at_points(:, :) = 0.0_dp
+               gradients_at_points(:, :, :) = 0.0_dp
                CALL evaluate_ao_basis_on_grid(values_at_points, points(:, 1:n_points), &
                                               ri_rs_kp%ri_rs%basis_set_AO(kind_of_atom(a))% &
-                                              gto_basis_set, center, cell, &
-                                              cutoff_squared=ao_radius(a)**2, &
-                                              minimum_image=.FALSE.)
-               ! f_l(r_g) += Σ_μ ϕ_μ^R(r_l) ϕ_μ^R(r_g) for the rows of the image
-               CALL enlarge_matrix(product_rows, n_points, n_rows)
+                                              gto_basis_set, center, cell, dphi=gradients_at_points, &
+                                              cutoff_squared=ao_radius(a)**2, minimum_image=.FALSE.)
                first_value = value_start(a, j) + (first_k - row_start(a, j))*n_ao
-               CALL dgemm('N', 'N', n_points, n_rows, n_ao, 1.0_dp, val_g, n_points, &
-                          ao_values(first_value + 1), n_ao, 0.0_dp, product_rows, &
-                          SIZE(product_rows, 1))
-               DO k = 1, n_rows
-                  l = rows_of(first_k + k - 1) - first_l + 1
-                  f(1:n_points, l) = f(1:n_points, l) + product_rows(1:n_points, k)
-               END DO
+               ! Contiguous rows can be accumulated directly, including all rows of dense images.
+               l = rows_of(first_k) - first_l + 1
+               IF (rows_of(first_k + n_rows - 1) - rows_of(first_k) == n_rows - 1) THEN
+                  CALL dgemm('N', 'N', n_points, n_rows, n_ao, 1.0_dp, val_g, n_points, &
+                             ao_values(first_value + 1), n_ao, 1.0_dp, f(1, l), points_per_cube)
+                  CALL dgemm('N', 'N', 3*n_points, n_rows, n_ao, 1.0_dp, grad_g, 3*n_points, &
+                             ao_values(first_value + 1), n_ao, 1.0_dp, grad_f(1, 1, l), 3*points_per_cube)
+               ELSE
+                  CALL enlarge_matrix(product_rows, 3*n_points, n_rows)
+                  CALL dgemm('N', 'N', n_points, n_rows, n_ao, 1.0_dp, val_g, n_points, &
+                             ao_values(first_value + 1), n_ao, 0.0_dp, product_rows, SIZE(product_rows, 1))
+                  DO k = 1, n_rows
+                     l = rows_of(first_k + k - 1) - first_l + 1
+                     f(1:n_points, l) = f(1:n_points, l) + product_rows(1:n_points, k)
+                  END DO
+                  CALL dgemm('N', 'N', 3*n_points, n_rows, n_ao, 1.0_dp, grad_g, 3*n_points, &
+                             ao_values(first_value + 1), n_ao, 0.0_dp, product_rows, SIZE(product_rows, 1))
+                  DO k = 1, n_rows
+                     l = rows_of(first_k + k - 1) - first_l + 1
+                     DO i = 1, n_points
+                        grad_f(:, i, l) = grad_f(:, i, l) + product_rows(3*i - 2:3*i, k)
+                     END DO
+                  END DO
+               END IF
             END DO
          END DO
          IF (n_images == 0) CYCLE
 
-         ! U^c_l(r_g) and Ũ_l(r_g) from the RI potentials of the cells T within the cutoff of the
-         ! rows
-         U(1:n_points, :, :) = 0.0_dp
-         U_times_center(1:n_points, :, :) = 0.0_dp
+         ! Screen with the original field. Weight its gradient once for all RI images.
+         has_potential = .FALSE.
          row_field_max(:) = MAXVAL(f(1:n_points, :)**2, DIM=1)
+         DO l = 1, n_own
+            DO i = 1, n_points
+               f(i, l) = (2.0_dp*settings%weight*prefactor)*f(i, l)
+               grad_f(:, i, l) = f(i, l)*grad_f(:, i, l)
+            END DO
+         END DO
          DO c = 1, ri_rs_kp%ri_rs%n_atom
             n_P = ri_rs_kp%i_RI_end_from_atom(c) - ri_rs_kp%i_RI_start_from_atom(c) + 1
             decay = envelopes(2, c)*ri_rs_kp%ri_rs%ri_metric%omega**2/ &
@@ -3405,7 +3434,7 @@ CONTAINS
                   points_selected(:, n_selected) = points(:, i)
                END DO
                IF (n_selected == 0) CYCLE
-               CALL contract_selected_ri_potentials(potential(1:n_selected, 1:n_P), &
+               CALL contract_selected_ri_potentials(potential(:, 1:n_P), &
                                                     points_selected(:, 1:n_selected), &
                                                     ri_rs_kp%ri_rs%basis_set_RI(kind_of_atom(c))% &
                                                     gto_basis_set, center, aux_potentials(c))
@@ -3419,31 +3448,26 @@ CONTAINS
                CALL dgemm('N', 'N', n_selected, n_rows, n_P, 1.0_dp, potential, &
                           SIZE(potential, 1), B_sub, SIZE(B_sub, 1), 0.0_dp, product_rows, &
                           SIZE(product_rows, 1))
+               ! Contract the screened product at this centre before reusing its storage.
+               IF (.NOT. has_potential) U(1:n_points, :) = 0.0_dp
+               has_potential = .TRUE.
+               term(:) = 0.0_dp
                DO k = 1, n_rows
                   l = cell_row(selected_rows(k)) - first_l + 1
                   DO i = 1, n_selected
-                     U(selected_points(i), l, c) = U(selected_points(i), l, c) + product_rows(i, k)
-                     U_times_center(selected_points(i), l, &
-                                    :) = U_times_center(selected_points(i), l, :) + &
-                          center*product_rows(i, k)
+                     j = selected_points(i)
+                     U(j, l) = U(j, l) + product_rows(i, k)
+                     term(:) = term + grad_f(:, j, l)*product_rows(i, k)
                   END DO
                END DO
+               dE_dR_thread(:, c, thread) = dE_dR_thread(:, c, thread) + term
+               CALL add_virial(virial_thread(:, :, thread), term, center)
             END DO
          END DO
-         ! K = 2 h³ prefactor f U, K^c = 2 h³ prefactor f U^c, K^Ũ = 2 h³ prefactor f Ũ
-         K_components(1:n_points, :, 1) = 2.0_dp*settings%weight*prefactor*f(1:n_points, :)* &
-                                          SUM(U(1:n_points, :, :), DIM=3)
-         DO c = 1, ri_rs_kp%ri_rs%n_atom
-            K_components(1:n_points, :, 1 + c) = 2.0_dp*settings%weight*prefactor*f(1:n_points, :)* &
-                                                 U(1:n_points, :, c)
-         END DO
-         DO i_dir = 1, 3
-            K_components(1:n_points, :, 1 + ri_rs_kp%ri_rs%n_atom + i_dir) = &
-               2.0_dp*settings%weight*prefactor*f(1:n_points, :)*U_times_center(1:n_points, :, i_dir)
-         END DO
+         IF (.NOT. has_potential) CYCLE
 
-         ! Terms of the grid points, the AO centres and the RI centres from every AO image
-         grad_f_rows(:, :) = 0.0_dp
+         ! Replace U by K for the AO centres and grid points.
+         U(1:n_points, :) = f(1:n_points, :)*U(1:n_points, :)
          DO i_image = 1, n_images
             a = image_atom(i_image)
             n_ao = ri_rs_kp%i_ao_end_from_atom(a) - ri_rs_kp%i_ao_start_from_atom(a) + 1
@@ -3463,15 +3487,14 @@ CONTAINS
                                            dphi=gradients_at_points, &
                                            cutoff_squared=ao_radius(a)**2, minimum_image=.FALSE.)
             ! K_l of the rows of the image
-            CALL enlarge_matrix(K_rows, n_points, n_rows)
+            CALL enlarge_matrix(product_rows, n_points, n_rows)
             DO k = 1, n_rows
-               K_rows(1:n_points, k) = K_components(1:n_points, &
-                                                    rows_of(first_k + k - 1) - first_l + 1, 1)
+               product_rows(1:n_points, k) = U(1:n_points, rows_of(first_k + k - 1) - first_l + 1)
             END DO
             ! X_μ(l) = Σ_g ϕ_μ(r_g) K_l(r_g), contracted with ∇ϕ_μ(r_l)
             CALL enlarge_matrix(X, n_ao, n_rows)
-            CALL dgemm('T', 'N', n_ao, n_rows, n_points, 1.0_dp, val_g, n_points, K_rows, &
-                       SIZE(K_rows, 1), 0.0_dp, X, SIZE(X, 1))
+            CALL dgemm('T', 'N', n_ao, n_rows, n_points, 1.0_dp, val_g, n_points, product_rows, &
+                       SIZE(product_rows, 1), 0.0_dp, X, SIZE(X, 1))
             DO k = 1, n_rows
                l = rows_of(first_k + k - 1)
                value_offset = first_value + (k - 1)*n_ao
@@ -3482,51 +3505,25 @@ CONTAINS
                CALL add_virial(virial_thread(:, :, thread), term, &
                                grid_atom_position(ri_rs_kp, l) - image_center(:, i_image))
             END DO
-            ! Gradient of the image part of f_l(r_g), Σ_μ ϕ_μ(r_l) ∇ϕ_μ(r_g), indexed (Cartesian
-            ! direction and point, row): term = Σ_lg K_l(r_g) times it is the term of the AO centre,
-            ! its sum over the images is ∇f_l(r_g)
-            CALL enlarge_matrix(grad_f, 3*n_points, n_rows)
-            CALL dgemm('N', 'N', 3*n_points, n_rows, n_ao, 1.0_dp, grad_g, 3*n_points, &
-                       ao_values(first_value + 1), n_ao, 0.0_dp, grad_f, SIZE(grad_f, 1))
-            term(:) = 0.0_dp
-            DO k = 1, n_rows
-               l = rows_of(first_k + k - 1) - first_l + 1
-               CALL dgemv('N', 3, n_points, 1.0_dp, grad_f(1, k), 3, K_rows(1, k), 1, 1.0_dp, &
-                          term, 1)
-               grad_f_rows(1:3*n_points, l) = grad_f_rows(1:3*n_points, l) + grad_f(1:3*n_points, k)
-            END DO
+            ! Y_μ(g) = Σ_l K_l(r_g) ϕ_μ(r_l). Reuse the AO value buffer and contract all
+            ! three derivatives with the same Y.
+            CALL dgemm('N', 'T', n_points, n_ao, n_rows, 1.0_dp, product_rows, SIZE(product_rows, 1), &
+                       ao_values(first_value + 1), n_ao, 0.0_dp, val_g, n_points)
+            CALL dgemv('N', 3, n_points*n_ao, 1.0_dp, grad_g, 3, val_g, 1, 0.0_dp, term, 1)
             ! AO centre of the image: -term at its position
             dE_dR_thread(:, a, thread) = dE_dR_thread(:, a, thread) - term
             CALL add_virial(virial_thread(:, :, thread), -term, image_center(:, i_image))
          END DO
-         ! term^i = Σ_lg K^i_l(r_g) ∇f_l(r_g) of the components i of the RI centres and of K^Ũ; K^i
-         ! and ∇f_l are zero beyond n_points and for rows without an image
-         CALL dgemm('N', 'N', 3, n_components - 1, points_per_cube*n_own, 1.0_dp, grad_f_rows, 3, &
-                    K_components(1, 1, 2), points_per_cube*n_own, 0.0_dp, component_terms, 3)
-         DO i = 1, n_components - 1
-            IF (i <= ri_rs_kp%ri_rs%n_atom) THEN
-               ! RI centre c = i; its virial is the term of K^Ũ below
-               dE_dR_thread(:, i, thread) = dE_dR_thread(:, i, thread) + component_terms(:, i)
-            ELSE
-               ! Σ_lg K^Ũ ∇f_l: the RI centres with their positions R_P + T, component i_dir of the
-               ! position
-               virial_thread(:, i - ri_rs_kp%ri_rs%n_atom, &
-                             thread) = virial_thread(:, i - ri_rs_kp%ri_rs%n_atom, thread) - &
-                         component_terms(:, i)
-            END IF
-         END DO
       END DO
       !$OMP END DO
       DEALLOCATE (row_field_max, selected_rows)
-      DEALLOCATE (f, U, U_times_center, K_components, grad_f_rows, image_atom, image_cell, &
+      DEALLOCATE (f, U, grad_f, image_atom, image_cell, &
                   image_first_k, image_n_rows, image_center, val_g, grad_g, potential)
       IF (ALLOCATED(product_rows)) DEALLOCATE (product_rows)
       IF (ALLOCATED(B_sub)) DEALLOCATE (B_sub)
-      IF (ALLOCATED(K_rows)) DEALLOCATE (K_rows)
       IF (ALLOCATED(X)) DEALLOCATE (X)
-      IF (ALLOCATED(grad_f)) DEALLOCATE (grad_f)
-      DEALLOCATE (component_terms)
       !$OMP END PARALLEL
+      CPASSERT(n_done == n_own_cubes)
       CALL write_ri_rs_progress(ri_rs_kp%ri_rs%unit_nr, 'd_lP quadrature cubes (rank 0)', &
                                 n_own_cubes, n_own_cubes, next_progress, start_time)
       dE_dR(:, :) = dE_dR + SUM(dE_dR_thread, DIM=3)
