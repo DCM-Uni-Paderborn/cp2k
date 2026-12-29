@@ -949,7 +949,9 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="CHI_PBC", &
-                          description="Calculate the succeptibility correction to the shift with PBC", &
+                          description="Calculate the susceptibility correction to the shift with PBC. If false, "// &
+                          "the correction can depend on the periodic image of the orbital centers and therefore on "// &
+                          "the choice of the lattice vectors. Set it to true for crystals.", &
                           usage="CHI_PBC T", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
@@ -1453,7 +1455,9 @@ CONTAINS
 
       CPASSERT(.NOT. ASSOCIATED(section))
       CALL section_create(section, __LOCATION__, name="POLAR", &
-                          description="Compute polarizabilities.", &
+                          description="Compute polarizabilities. With xTB and DFTB in a periodic cell the result"// &
+                          " depends on the periodic images chosen for the atoms if a molecule is not given whole or"// &
+                          " if charge is transferred between molecules in different images, see DFT%PERIODIC_EFIELD.", &
                           n_keywords=5, n_subsections=1, repeats=.FALSE., &
                           citations=[Putrino2002, Luber2014])
 
