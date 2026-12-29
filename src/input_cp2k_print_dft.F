@@ -613,6 +613,12 @@ CONTAINS
                           enum_i_vals=[mokp_ao_gto_basis, mokp_ao_overlap_matrix])
       CALL section_add_keyword(print_key, keyword)
       CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="SPINORS", &
+                          description="Include spinor energies, occupations and complex up/down coefficients "// &
+                          "in the scalar MO basis at each k point. Requires DFT%SOC.", &
+                          default_l_val=.FALSE.)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
       CALL section_add_subsection(section, print_key)
       CALL section_release(print_key)
 
@@ -720,7 +726,8 @@ CONTAINS
       CALL keyword_release(keyword)
       CALL keyword_create(keyword, __LOCATION__, name="FULL_KPOINT_GRID", &
                           description="For symmetry-reduced k-point SCF calculations, export MOs on the "// &
-                          "full unreduced k-point grid instead of the irreducible grid.", &
+                          "full unreduced k-point grid instead of the irreducible grid. This includes -k if "// &
+                          "the SCF calculates only one of k and -k.", &
                           usage="FULL_KPOINT_GRID <LOGICAL>", default_l_val=.FALSE., &
                           lone_keyword_l_val=.TRUE.)
       CALL section_add_keyword(subsection, keyword)
@@ -728,7 +735,9 @@ CONTAINS
       CALL keyword_create(keyword, __LOCATION__, name="REUSE_SCF_MOS", &
                           description="When FULL_KPOINT_GRID is active, try to reconstruct the full-grid "// &
                           "MO coefficients from the symmetry-reduced SCF orbitals before falling back to "// &
-                          "a full-grid diagonalization.", &
+                          "a full-grid diagonalization. Ignored for ROKS, HAIRY_PROBES, PLUS_U_METHOD LOWDIN "// &
+                          "or TENSORIAL, and ultrasoft or PAW pseudopotentials: the export then always uses "// &
+                          "the SCF orbitals.", &
                           usage="REUSE_SCF_MOS T", default_l_val=.TRUE.)
       CALL section_add_keyword(subsection, keyword)
       CALL keyword_release(keyword)
@@ -759,7 +768,9 @@ CONTAINS
       CALL keyword_create(keyword, __LOCATION__, name="REUSE_SCF_MOS", &
                           description="When FULL_KPOINT_GRID is active, try to reconstruct the full-grid "// &
                           "MO coefficients from the symmetry-reduced SCF orbitals before falling back to "// &
-                          "a full-grid diagonalization.", &
+                          "a full-grid diagonalization. Ignored for ROKS, PLUS_U_METHOD LOWDIN "// &
+                          "or TENSORIAL, and ultrasoft or PAW pseudopotentials: the export then always uses "// &
+                          "the SCF orbitals.", &
                           usage="REUSE_SCF_MOS T", default_l_val=.TRUE.)
       CALL section_add_keyword(subsection, keyword)
       CALL keyword_release(keyword)
@@ -3267,7 +3278,9 @@ CONTAINS
       NULLIFY (keyword)
 
       CALL cp_print_key_section_create(print_key, __LOCATION__, "STM", &
-                                       description="Controls the printing of cubes for the generation of STM images.", &
+                                       description="Controls the printing of cubes for the generation of STM images. "// &
+                                       "With GAPW, they are computed from the soft basis functions, without the "// &
+                                       "corrections inside the atomic spheres.", &
                                        print_level=debug_print_level, filename="")
       CALL keyword_create(keyword, __LOCATION__, name="stride", &
                           description="The stride (X,Y,Z) used to write the cube file "// &

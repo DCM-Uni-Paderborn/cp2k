@@ -14,7 +14,6 @@ MODULE ri_rs_kp_compute_Z_lP
                                               rskp_backend_gemm
    USE kinds,                           ONLY: dp,&
                                               int_8
-   USE kpoint_lattice_fft,              ONLY: fft_profile_enabled
    USE kpoint_transform,                ONLY: cell_to_k_transform
    USE local_gemm_api,                  ONLY: local_dmatrix,&
                                               local_gemm_pool_type,&
@@ -30,7 +29,8 @@ MODULE ri_rs_kp_compute_Z_lP
    USE ri_rs_kp_orbitals_on_grid,       ONLY: ao_image_values_on_grid
    USE ri_rs_kp_types,                  ONLY: ri_rs_kp_type,&
                                               ri_rs_translation_map_type
-   USE ri_rs_types,                     ONLY: rows_of_rank
+   USE ri_rs_types,                     ONLY: periodic_area_2d,&
+                                              rows_of_rank
 
 !$ USE omp_lib, ONLY: omp_get_max_threads, &
 !$                    omp_get_thread_num
@@ -60,13 +60,15 @@ CONTAINS
 !> \param local_index_of_q Compact owner-local index of each retained q, zero for omitted points.
 !> \param Z_lP_q Gaussian RI-RS coefficients at the retained q points.
 !> \param Z_lP_zero ...
+!> \param correction Optional contribution to the Gaussian fit, excluding the separate charge head
 ! **************************************************************************************************
    SUBROUTINE compute_Z_lP_q(ri_rs_kp, grid_points, local_index_of_q, &
-                             Z_lP_q, Z_lP_zero)
+                             Z_lP_q, Z_lP_zero, correction)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: grid_points
       INTEGER, INTENT(IN)                                :: local_index_of_q(:)
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: Z_lP_q(:, :, :), Z_lP_zero(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: correction(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_Z_lP_q'
 
@@ -121,7 +123,7 @@ CONTAINS
       head_count = SIZE(d_lP_R, 3) - head_first + 1
 
      CALL solve_for_Z_lP_q(ri_rs_kp, cells_R_D_llp, cells_R_d_lP, D_llp_R, d_lP_R(:, :, :n_regular), first_l, last_l, qpoints_scf, &
-                            local_index_of_q, Z_lP_q, distributed=.TRUE.)
+                            local_index_of_q, Z_lP_q, distributed=.TRUE., correction=correction)
       IF (ALLOCATED(D_gamma)) THEN
          CALL solve_for_Z_lP_q(ri_rs_kp, RESHAPE([0, 0, 0], [3, 1]), cells_R_d_lP(:, :head_count), D_gamma, &
                                d_lP_R(:, :, head_first:), first_l, last_l, &
@@ -163,9 +165,10 @@ CONTAINS
 !> \param charge_lq Q_l(q) of the additional charge column (first column of Z_lP_q)
 !> \param rhs_q right-hand sides in place of d_lP, in the layout of Z_lP_q; then Z_lP_q holds
 !>        the solution of the same regularized equations, e.g. B_lP(q) of manuscript Eq. (59)
+!> \param correction Additional right-hand sides in the owner-local layout of Z_lP_q
 ! **************************************************************************************************
    SUBROUTINE solve_for_Z_lP_q(ri_rs_kp, cells_R_D_llp, cells_R_d_lP, D_llp_R, d_lP_R, first_l, last_l, qpoints, &
-                               local_index_of_q, Z_lP_q, distributed, charge_lq, rhs_q)
+                               local_index_of_q, Z_lP_q, distributed, charge_lq, rhs_q, correction)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       INTEGER, DIMENSION(:, :), INTENT(IN)               :: cells_R_D_llp
       INTEGER, DIMENSION(:, :), INTENT(IN), OPTIONAL     :: cells_R_d_lP
@@ -177,6 +180,7 @@ CONTAINS
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: Z_lP_q(:, :, :)
       LOGICAL, INTENT(IN)                                :: distributed
       COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: charge_lq(:, :), rhs_q(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: correction(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'solve_for_Z_lP_q'
 
@@ -324,14 +328,12 @@ CONTAINS
 
          CALL timeset('ri_rs_D_R_to_q', d_timer)
          CALL cell_to_k_transform(D_llp_R, cells_R_D_llp, -qpoints(:, indices), &
-                                  ri_rs_kp%kpoints%nkp_grid, D_llp_batch(:, :, :SIZE(indices)), backend, &
-                                  profile_fft=fft_profile_enabled, profile_label='RI-RS D_R -> D_q')
+                                  ri_rs_kp%kpoints%nkp_grid, D_llp_batch(:, :, :SIZE(indices)), backend)
          CALL timestop(d_timer)
          IF (PRESENT(rhs_q)) RETURN
          CALL timeset('ri_rs_d_lP_R_to_q', d_timer)
          CALL cell_to_k_transform(d_lP_R, cells_R_d_lP, qpoints(:, indices), &
-                                  ri_rs_kp%kpoints%nkp_grid, rhs, backend, &
-                                  profile_fft=fft_profile_enabled, profile_label='RI-RS d_lP_R -> d_lP_q')
+                                  ri_rs_kp%kpoints%nkp_grid, rhs, backend)
          CALL timestop(d_timer)
       END SUBROUTINE transform_batch
 
@@ -399,19 +401,11 @@ CONTAINS
 
          ALLOCATE (SCALE(n_grid), active_grid_point(n_grid))
          IF (PRESENT(rhs_q)) d_lP_q(:, :) = rhs_q(:, :, local_index_of_q(iq))
+         IF (PRESENT(correction)) d_lP_q(:, :) = d_lP_q + correction(:, :, local_index_of_q(iq))
          IF (PRESENT(charge_lq)) THEN
             ! The scalar head of the Γ-point correction is separate. Keep all Gaussian RI functions.
             volume = ri_rs_kp%ri_rs%cell%deth
-            IF (ALL(ri_rs_kp%ri_rs%cell%perd == [1, 1, 0])) THEN
-               ! The separated 2D charge channel is normalized by layer area,
-               ! independent of the vacuum-cell height.
-               volume = NORM2([ri_rs_kp%ri_rs%cell%hmat(2, 1)*ri_rs_kp%ri_rs%cell%hmat(3, 2) - &
-                               ri_rs_kp%ri_rs%cell%hmat(3, 1)*ri_rs_kp%ri_rs%cell%hmat(2, 2), &
-                               ri_rs_kp%ri_rs%cell%hmat(3, 1)*ri_rs_kp%ri_rs%cell%hmat(1, 2) - &
-                               ri_rs_kp%ri_rs%cell%hmat(1, 1)*ri_rs_kp%ri_rs%cell%hmat(3, 2), &
-                               ri_rs_kp%ri_rs%cell%hmat(1, 1)*ri_rs_kp%ri_rs%cell%hmat(2, 2) - &
-                               ri_rs_kp%ri_rs%cell%hmat(2, 1)*ri_rs_kp%ri_rs%cell%hmat(1, 2)])
-            END IF
+            IF (COUNT(ri_rs_kp%ri_rs%cell%perd == 1) == 2) volume = periodic_area_2d(ri_rs_kp%ri_rs%cell)
             CPASSERT(volume > 0.0_dp)
             metric_head = pi/ri_rs_kp%ri_rs%ri_metric%omega**2
             d_lP_q(:, 1) = metric_head/SQRT(volume)*charge_lq(:, iq)
@@ -652,7 +646,7 @@ CONTAINS
       height = n_rows
       width = n_grid
       IF (ALLOCATED(D_gamma)) THEN
-         ! Limit translation scratch to 64 MiB and at most the size of the active AO images.
+         ! Limit host BLAS scratch to 64 MiB and at most the size of the active AO images.
          ! Square tiles let a rank owning the whole grid reuse each AO panel on both sides.
          block_elements = MIN(work_elements, INT(n_grid, int_8)*ri_rs_kp%n_ao*n_active)/SIZE(slot)
          IF (local_grid) THEN
@@ -667,14 +661,20 @@ CONTAINS
       progress_start = m_walltime()
       next_progress = 1
       n_done = 0_int_8
-      resident_width = INT(MAX(1_int_8, MIN(INT(width, int_8), work_elements/(INT(height, int_8)*SIZE(slot)))))
       worker_count = 1
 !$    worker_count = omp_get_max_threads()
       ! Budget 1 MiB per batch for partner indices and any nonlocal AO panels.
       block_elements = SIZE(slot)
       IF (.NOT. local_grid) block_elements = block_elements + INT(width, int_8)*ri_rs_kp%n_ao
       batch_size = MIN(n_active, MAX(1, INT(panel_elements/block_elements)))
-      IF (.NOT. local_grid) batch_size = MIN(batch_size, max_images)
+      resident_width = width
+      IF (.NOT. local_grid) THEN
+         batch_size = MIN(batch_size, max_images)
+         ! Amortize device transfers and GEMM launches over as many columns as fit
+         ! in the same panel budget. Local grids need matching row and column tiles.
+         resident_width = MIN(n_grid, MAX(width, (panel_elements/batch_size - SIZE(slot))/ri_rs_kp%n_ao))
+      END IF
+      resident_width = INT(MAX(1_int_8, MIN(INT(resident_width, int_8), work_elements/(INT(height, int_8)*SIZE(slot)))))
       n_panels = MERGE(0, batch_size, local_grid)
       CALL prepare_matrices(image_pool, worker_count, ri_rs_kp%ri_rs%para_env%num_pe, &
                             [INT(n_rows, int_8)*ri_rs_kp%n_ao, INT(resident_width, int_8)*ri_rs_kp%n_ao, &

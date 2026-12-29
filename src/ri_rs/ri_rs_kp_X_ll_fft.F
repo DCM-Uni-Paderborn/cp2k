@@ -12,27 +12,27 @@
 !> \author Jan Wilhelm
 ! **************************************************************************************************
 MODULE ri_rs_kp_X_ll_fft
-   USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit
    USE fft_api,                         ONLY: FFT_LIBRARY_BACKEND_FFTW,&
+                                              fft_3d_local,&
                                               fft_backend_in_use
    USE fft_tools,                       ONLY: BWFFT,&
                                               fft_allocate,&
                                               fft_deallocate
    USE kinds,                           ONLY: dp,&
                                               int_1,&
-                                              int_1_size,&
                                               int_8
-   USE kpoint_lattice_fft,              ONLY: &
-        fft_profile_enabled, k_grid_to_cell_execute, k_grid_to_cell_pair_major_batch, &
-        k_grid_to_cell_panel_width, k_grid_to_cell_prepare, k_grid_to_cell_release, &
-        k_grid_to_cell_work_type, lattice_fft_execute_pair_major, lattice_fft_profile_type, &
-        lattice_fft_real_sink_type
+   USE kpoint_lattice_fft,              ONLY: k_grid_to_cell_execute,&
+                                              k_grid_to_cell_pair_major_batch,&
+                                              k_grid_to_cell_panel_width,&
+                                              k_grid_to_cell_prepare,&
+                                              k_grid_to_cell_release,&
+                                              k_grid_to_cell_work_type,&
+                                              lattice_fft_real_sink_type
    USE kpoint_types,                    ONLY: kpoint_type
    USE local_gemm_api,                  ONLY: local_gemm_ctxt_type,&
                                               local_gemm_pool_type,&
                                               local_zmatrix,&
                                               prepare_matrices
-   USE machine,                         ONLY: m_walltime
    USE mathconstants,                   ONLY: twopi,&
                                               z_one,&
                                               z_zero
@@ -43,8 +43,7 @@ MODULE ri_rs_kp_X_ll_fft
                                               ll_segment_type,&
                                               ri_matrix_of_q_type,&
                                               ri_rs_kp_type
-   USE ri_rs_memory_budget,             ONLY: bytes_per_GB,&
-                                              complex_bytes
+   USE ri_rs_memory_budget,             ONLY: complex_bytes
    USE ri_rs_types,                     ONLY: ri_rs_env
 
 !$ USE omp_lib, ONLY: omp_get_max_threads, omp_get_thread_num
@@ -60,7 +59,8 @@ MODULE ri_rs_kp_X_ll_fft
              X_ll_k_to_cells, columns_per_mpi_batch, X_ll_fft_create, project_ri_matrix_to_X_ll, &
              project_X_ll_to_ri_basis, unpack_ll_columns, ri_columns_per_batch, &
              X_ll_fft_batch_bytes, ll_indices, image_weights_of_ll, ll_images_at_k_points, &
-             fill_conjugate_ll, mpi_batches_of_ll, pack_ll_columns, send_receive_ll_batch
+             fill_conjugate_ll, mpi_batches_of_ll, pack_ll_columns, send_receive_ll_batch, &
+             schedule_ll_columns
 
    ! RI columns per column_batch of the projection of (r_l, r_l') onto the RI basis
    INTEGER, PARAMETER :: ri_columns_per_batch = 64
@@ -224,9 +224,10 @@ CONTAINS
 !> \param norm_squared original full-matrix squared norm per cell
 !> \param square_scale prepare the scaled square of the physical field for the next FFT
 !> \param square_plan separate q-mesh input for the square when work receives a product with multiply_R
+!> \param k_columns compact input columns returned by compute_G_ll_k_from_MOs
 ! **************************************************************************************************
    SUBROUTINE X_ll_k_to_cells(values_k, work, values_R, multiply_R, product_scale, norm_squared, &
-                              square_scale, square_plan)
+                              square_scale, square_plan, k_columns)
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN)           :: values_k(:, :, :)
       TYPE(X_ll_fft_type), INTENT(INOUT), TARGET         :: work
       REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT), &
@@ -238,16 +239,11 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: square_scale
       TYPE(X_ll_fft_type), INTENT(INOUT), OPTIONAL, &
          TARGET                                          :: square_plan
+      INTEGER, INTENT(IN), OPTIONAL                      :: k_columns(:)
 
-      CHARACTER(LEN=14), PARAMETER :: stages(9) = [CHARACTER(LEN=14) :: 'initialize', 'geometry', &
-         'buffers', 'grid-fill', 'FFT-X/plan', 'FFT-Y/plan', 'FFT-Z/plan', 'extract', 'release']
-
-      INTEGER                                            :: i, n_cells, unit_nr
-      REAL(KIND=dp)                                      :: total_started
-      TYPE(lattice_fft_profile_type), ALLOCATABLE        :: profile
+      INTEGER                                            :: n_cells
       TYPE(ll_extraction_type)                           :: sink
 
-      IF (fft_profile_enabled) total_started = m_walltime()
       CPASSERT(ALLOCATED(work%batches))
       CPASSERT(SIZE(values_k, 1) == work%n_ll .AND. SIZE(values_k, 2) == 1)
       n_cells = SIZE(work%inverse%cell_slot)
@@ -281,39 +277,59 @@ CONTAINS
          CPASSERT(SIZE(norm_squared) == n_cells)
          ALLOCATE (sink%norms(2, n_cells), SOURCE=0.0_dp)
       END IF
-      IF (fft_profile_enabled) ALLOCATE (profile)
-      CALL k_grid_to_cell_execute(work%inverse, values_k, require_fft=.TRUE., profile=profile, &
-                                  max_workspace_bytes=X_ll_fft_batch_bytes, real_sink=sink)
+      CALL k_grid_to_cell_execute(work%inverse, values_k, require_fft=.TRUE., &
+                                  max_workspace_bytes=X_ll_fft_batch_bytes, real_sink=sink, &
+                                  k_columns=k_columns)
       IF (PRESENT(norm_squared)) THEN
          norm_squared = sink%norms(1, :) + sink%norms(2, work%mirror_cell)
-      END IF
-      unit_nr = 0
-      IF (fft_profile_enabled) unit_nr = cp_logger_get_default_io_unit()
-      IF (unit_nr > 0) THEN
-         WRITE (unit_nr, '(T2,A)') &
-            "K2R_FFT_PROFILE| Unordered (r_l, r_l'); logger-rank wall seconds, no MPI reduction"
-         WRITE (unit_nr, '(T2,A,3I10)') 'K2R_FFT_PROFILE| source shape: ', SHAPE(values_k)
-         WRITE (unit_nr, '(T2,A,6I8)') 'K2R_FFT_PROFILE| grid / padded: ', work%nmesh, profile%nfft
-         WRITE (unit_nr, '(T2,A,L2)') 'K2R_FFT_PROFILE| two real outputs per complex FFT: ', profile%two_real
-         WRITE (unit_nr, '(T2,A,L2)') 'K2R_FFT_PROFILE| extraction feeds next FFT input: ', ASSOCIATED(sink%fft)
-         WRITE (unit_nr, '(T2,A,2I16)') 'K2R_FFT_PROFILE| FFT transforms / real outputs: ', profile%transforms, profile%elements
-         WRITE (unit_nr, '(T2,A,2I16)') 'K2R_FFT_PROFILE| complex FFT elements / full: ', &
-            PRODUCT(INT(profile%nfft, int_8))*profile%transforms, PRODUCT(INT(profile%nfft, int_8))*profile%elements
-         WRITE (unit_nr, '(T2,A,2I16,2I8)') 'K2R_FFT_PROFILE| elements/batches/block min/max: ', &
-            profile%elements, profile%batches, profile%tile_min, profile%tile_max
-         WRITE (unit_nr, '(T2,A,L2)') 'K2R_FFT_PROFILE| pair-major FFT input/output: ', profile%pair_major
-         WRITE (unit_nr, '(T2,A)') 'K2R_FFT_PROFILE| FFT-X/plan reports full 3D batched FFT (Y/Z entries zero)'
-         DO i = 1, SIZE(stages)
-            WRITE (unit_nr, '(T2,A,A14,F14.6)') 'K2R_FFT_PROFILE| ', stages(i), profile%seconds(i)
-         END DO
-         WRITE (unit_nr, '(T2,A,F14.6)') 'K2R_FFT_PROFILE| total         ', m_walltime() - total_started
       END IF
    END SUBROUTINE X_ll_k_to_cells
 
 ! **************************************************************************************************
+!> \brief Assign native jobs to rank-blocked receive columns. If the consumer accepts
+!>        a column map, move each owner's representatives to its earliest free slots.
+!> \param work FFT input order and cyclic ownership
+!> \param source representative input of each mesh point
+!> \param schedule native job for each receive slot, zero for unused slots
+!> \param k_columns G input columns, zero for omitted conjugates, unallocated for the full mesh
+! **************************************************************************************************
+   SUBROUTINE schedule_ll_columns(work, source, schedule, k_columns)
+      TYPE(X_ll_fft_type), INTENT(IN)                    :: work
+      INTEGER, INTENT(IN)                                :: source(:)
+      INTEGER, ALLOCATABLE, INTENT(OUT)                  :: schedule(:)
+      INTEGER, ALLOCATABLE, INTENT(OUT), OPTIONAL        :: k_columns(:)
+
+      INTEGER                                            :: i, k, n_rank, rank, slot
+      INTEGER, ALLOCATABLE                               :: input(:), next_k(:)
+
+      ALLOCATE (schedule(SIZE(source)), SOURCE=0)
+      IF (.NOT. PRESENT(k_columns) .OR. work%n_G_ll_from_conjugate == 0) THEN
+         DO i = 1, SIZE(source)
+            IF (source(i) == i) schedule(i) = work%input_to_native(i)
+         END DO
+         RETURN
+      END IF
+
+      n_rank = SIZE(work%ll_counts)
+      ALLOCATE (input(SIZE(source)), next_k(0:n_rank - 1))
+      ALLOCATE (k_columns(SIZE(source)), SOURCE=0)
+      input(work%input_to_native) = [(i, i=1, SIZE(source))]
+      next_k(:) = [(i, i=1, n_rank)]
+      DO i = 1, SIZE(source)
+         IF (source(i) /= i) CYCLE
+         k = work%input_to_native(i)
+         rank = MODULO(k - 1, n_rank)
+         slot = input(next_k(rank))
+         next_k(rank) = next_k(rank) + n_rank
+         k_columns(i) = slot
+         schedule(slot) = k
+      END DO
+   END SUBROUTINE schedule_ll_columns
+
+! **************************************************************************************************
 !> \brief Schedule only the representatives in one rank-blocked reciprocal batch.
 !> \param work FFT input order and (r_l, r_l') ownership
-!> \param source representative slot for every FFT input column
+!> \param schedule native mesh job of each input column, zero for omitted jobs
 !> \param env (r_l, r_l') and reciprocal point owners
 !> \param first first FFT input column of the batch
 !> \param n_round number of FFT input columns of the batch
@@ -324,10 +340,10 @@ CONTAINS
 !> \param recv_counts ...
 !> \param recv_displs ...
 ! **************************************************************************************************
-   SUBROUTINE mpi_batches_of_ll(work, source, env, first, n_round, owner_shift, &
+   SUBROUTINE mpi_batches_of_ll(work, schedule, env, first, n_round, owner_shift, &
                                 jobs, n_owned, n_scheduled, recv_counts, recv_displs)
       TYPE(X_ll_fft_type), INTENT(IN)                    :: work
-      INTEGER, INTENT(IN)                                :: source(:)
+      INTEGER, INTENT(IN)                                :: schedule(:)
       TYPE(mp_para_env_type), INTENT(IN)                 :: env
       INTEGER, INTENT(IN)                                :: first, n_round, owner_shift
       INTEGER, INTENT(OUT)                               :: jobs(:), n_owned, n_scheduled, &
@@ -346,9 +362,9 @@ CONTAINS
          block_size = (n_round + n_rank - 1 - i_rank)/n_rank
          packed = 0
          DO i_input = block_first, block_first + block_size - 1
-            IF (source(i_input) /= i_input) CYCLE
+            IF (schedule(i_input) == 0) CYCLE
             packed = packed + 1
-            IF (sender == env%mepos) jobs(packed) = work%input_to_native(i_input)
+            IF (sender == env%mepos) jobs(packed) = schedule(i_input)
          END DO
          recv_counts(sender) = n_local*packed
          recv_displs(sender) = n_local*(block_first - first)
@@ -361,7 +377,7 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Receive one batch directly into its FFT input and expand the packed source blocks in place.
 !> \param work FFT input order and (r_l, r_l') ownership
-!> \param source representative slot for every FFT input column
+!> \param schedule native mesh job of each input column, zero for omitted jobs
 !> \param env (r_l, r_l') and reciprocal point owners
 !> \param first first FFT input column of the batch
 !> \param n_round number of FFT input columns of the batch
@@ -372,10 +388,10 @@ CONTAINS
 !> \param recv_displs ...
 !> \param X_ll_k partially filled inverse FFT input
 ! **************************************************************************************************
-   SUBROUTINE send_receive_ll_batch(work, source, env, first, n_round, owner_shift, &
+   SUBROUTINE send_receive_ll_batch(work, schedule, env, first, n_round, owner_shift, &
                                     n_owned, sent, recv_counts, recv_displs, X_ll_k)
       TYPE(X_ll_fft_type), INTENT(IN)                    :: work
-      INTEGER, INTENT(IN)                                :: source(:)
+      INTEGER, INTENT(IN)                                :: schedule(:)
       TYPE(mp_para_env_type), INTENT(IN)                 :: env
       INTEGER, INTENT(IN)                                :: first, n_round, owner_shift, n_owned
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN)           :: sent(:)
@@ -405,7 +421,7 @@ CONTAINS
          block_size = (n_round + n_rank - 1 - i_rank)/n_rank
          packed = block_first + recv_counts(sender)/n_local - 1
          DO i_input = block_first + block_size - 1, block_first, -1
-            IF (source(i_input) /= i_input) CYCLE
+            IF (schedule(i_input) == 0) CYCLE
             IF (i_input /= packed) X_ll_k(:, 1, i_input) = X_ll_k(:, 1, packed)
             packed = packed - 1
          END DO
@@ -603,14 +619,12 @@ CONTAINS
          lower(3), n_extract, n_k, n_ll, n_rank, n_round, n_segments, ngrid, nmesh(3), &
          partner_output, rank_end, reflected(3), row_first, row_last, width
       INTEGER(KIND=int_8)                                :: first_ll, ll_before, n_ll_in_batch, &
-                                                            n_ll_of_grid, nfft_grid, &
-                                                            spectrum_columns
+                                                            n_ll_of_grid, nfft_grid
       INTEGER, ALLOCATABLE :: extract_partner(:), extract_q(:), grid_linear(:), &
          input_to_native(:), native_to_input(:), partner_linear(:), q_position(:)
       INTEGER, POINTER                                   :: cells(:, :)
       LOGICAL                                            :: tie(3), weighted
-      REAL(KIND=dp)                                      :: cutoff_squared, hmat(3, 3), started, &
-                                                            total_started
+      REAL(KIND=dp)                                      :: cutoff_squared, hmat(3, 3)
       REAL(KIND=dp), ALLOCATABLE                         :: fractional_grid(:, :)
       TYPE(k_grid_to_cell_work_type), POINTER            :: forward
       TYPE(k_grid_to_cell_work_type), TARGET             :: forward_on_other_mesh
@@ -618,7 +632,6 @@ CONTAINS
       TYPE(ri_rs_env), POINTER                           :: ri_rs
       TYPE(X_ll_fft_batch_type), POINTER                 :: batch
 
-      IF (fft_profile_enabled) total_started = m_walltime()
       CPASSERT(.NOT. ALLOCATED(plan%batches))
       plan%gemm => ri_rs_kp%gemm
       ri_rs => ri_rs_kp%ri_rs
@@ -785,7 +798,6 @@ CONTAINS
                                                 X_ll_fft_batch_bytes, real_output=.TRUE.))
       CPASSERT(nfft_grid*width <= HUGE(0))
       ALLOCATE (extract_q(n_extract), extract_partner(n_extract), SOURCE=0)
-      spectrum_columns = 0_int_8
       ! When both q and -q are requested, one unpack produces both output columns.
       ALLOCATE (q_position(INT(nfft_grid)), SOURCE=0)
       DO ik = 1, SIZE(grid_linear)
@@ -801,18 +813,11 @@ CONTAINS
          IF (partner_output /= ik) extract_partner(n_extract) = partner_output
       END DO
       DEALLOCATE (q_position)
-      IF (fft_profile_enabled) THEN
-         DO i_extract = 1, n_extract
-            ik = extract_q(i_extract)
-            spectrum_columns = spectrum_columns + MERGE(1_int_8, 2_int_8, grid_linear(ik) == partner_linear(ik))
-         END DO
-      END IF
 
       plan%n_ll = n_ll
       plan%width = width
       plan%nmesh = nmesh
       plan%nfft_grid = nfft_grid
-      plan%spectrum_columns = spectrum_columns
       cutoff_squared = -1.0_dp
       IF (apply_cutoff .AND. ri_rs%cutoff_radius_v_w > 0.0_dp) THEN
          cutoff_squared = ri_rs%cutoff_radius_v_w**2
@@ -822,7 +827,6 @@ CONTAINS
       weighted = cutoff_squared > 0.0_dp .OR. ANY(half_shift /= 0)
       plan%product_phase(:) = 0.5_dp*plan%product_phase
       IF (weighted) plan%product_phase(:) = plan%product_phase/REAL(ll_stencil_denominator, dp)
-      IF (fft_profile_enabled) started = m_walltime()
       ALLOCATE (plan%batches((INT(n_ll, int_8) + width - 1)/width))
       DO ibatch = 1, SIZE(plan%batches)
          first = (ibatch - 1)*width + 1
@@ -839,8 +843,6 @@ CONTAINS
          END IF
          IF (batch%owns_input) CALL fft_allocate(batch%input, [INT(nfft_grid)*fft_count])
       END DO
-      IF (fft_profile_enabled) plan%profile%seconds(3) = plan%profile%seconds(3) + m_walltime() - started
-      IF (fft_profile_enabled) started = m_walltime()
       IF (weighted) ALLOCATE (plan%weight(n_ll, SIZE(cells, 2)))
       !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
       !$OMP SHARED(n_ll, first_ll, fractional_grid, ri_rs, cells, nmesh, half_shift, cutoff_squared, plan, hmat, weighted) &
@@ -858,13 +860,11 @@ CONTAINS
          END DO
       END DO
       !$OMP END PARALLEL DO
-      IF (fft_profile_enabled) plan%setup_seconds = plan%setup_seconds + m_walltime() - started
       CALL MOVE_ALLOC(grid_linear, plan%grid_linear)
       CALL MOVE_ALLOC(partner_linear, plan%partner_linear)
       CALL MOVE_ALLOC(input_to_native, plan%input_to_native)
       ALLOCATE (plan%extract_q, SOURCE=extract_q(:n_extract))
       ALLOCATE (plan%extract_partner, SOURCE=extract_partner(:n_extract))
-      IF (fft_profile_enabled) plan%profile%seconds(2) = m_walltime() - total_started - plan%profile%seconds(3)
    END SUBROUTINE X_ll_fft_create
 
 ! **************************************************************************************************
@@ -874,16 +874,14 @@ CONTAINS
 !> \param plan prepared geometry and product input
 !> \param values_k FFT output, overwriting the input density for HFX
 !> \param cell_active full-cell mask from the global norms of the Green's functions
-!> \param profile_label χ or self-energy
 !> \param values_R physical product retained for off-mesh self-energy projection
 !> \param output_indices selected output slots in exchange order, one per conjugate pair
 !> \param multiply_R for HFX, transform the density in values_k and multiply it by -V(R) first
 ! **************************************************************************************************
-   SUBROUTINE X_ll_fft_execute(plan, values_k, cell_active, profile_label, values_R, output_indices, multiply_R)
+   SUBROUTINE X_ll_fft_execute(plan, values_k, cell_active, values_R, output_indices, multiply_R)
       TYPE(X_ll_fft_type), INTENT(INOUT), TARGET         :: plan
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT)        :: values_k(:, :, :)
       LOGICAL, INTENT(IN)                                :: cell_active(:)
-      CHARACTER(LEN=*), INTENT(IN)                       :: profile_label
       REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: values_R(:, :, :)
       INTEGER, INTENT(IN), OPTIONAL                      :: output_indices(:)
       REAL(KIND=dp), CONTIGUOUS, INTENT(IN), OPTIONAL, &
@@ -894,14 +892,8 @@ CONTAINS
 
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: scratch(:)
       INTEGER                                            :: handle, ibatch, n_batches, n_extract, &
-                                                            n_workers, offset, panel_size, &
-                                                            unit_nr, width
-      INTEGER(KIND=int_8)                                :: extract_reads, stencil_bytes
+                                                            n_workers, offset, panel_size, width
       LOGICAL                                            :: mask_cells
-      REAL(KIND=dp)                                      :: elapsed, other_seconds, &
-                                                            prepared_seconds, started, &
-                                                            total_started
-      TYPE(lattice_fft_profile_type), ALLOCATABLE        :: profile
       TYPE(ll_extraction_type)                           :: sink
 
       CALL timeset(routineN, handle)
@@ -924,28 +916,20 @@ CONTAINS
          CPASSERT(SIZE(values_k, 3) == SIZE(plan%input_to_native))
          CPASSERT(ALL(SHAPE(multiply_R) == [plan%n_ll, 1, SIZE(cell_active)]))
          ! Only FFTW supports independent concurrent transforms of disjoint density rows.
-         IF (.NOT. fft_profile_enabled .AND. fft_backend_in_use() == FFT_LIBRARY_BACKEND_FFTW) THEN
+         IF (fft_backend_in_use() == FFT_LIBRARY_BACKEND_FFTW) THEN
 !$          n_workers = MAX(1, MIN(omp_get_max_threads(), width/panel_alignment))
          END IF
          IF (n_workers == 1) CALL X_ll_k_to_cells(values_k, plan, multiply_R=multiply_R, product_scale=-1.0_dp)
       END IF
-      IF (fft_profile_enabled) THEN
-         total_started = m_walltime()
-         ALLOCATE (profile, SOURCE=plan%profile)
-         prepared_seconds = SUM(profile%seconds(1:3))
-      END IF
       IF (n_workers > 1) width = panel_alignment*(width/n_workers/panel_alignment)
       panel_size = INT(plan%nfft_grid)*((width + 1)/2)
-      extract_reads = 0_int_8
       mask_cells = .NOT. ALL(cell_active)
-      IF (fft_profile_enabled) started = m_walltime()
       CALL fft_allocate(scratch, [n_workers*panel_size])
-      IF (fft_profile_enabled) profile%seconds(3) = profile%seconds(3) + m_walltime() - started
       IF (n_workers == 1) THEN
          ! Keep the threaded FFT and extraction outside any enclosing OpenMP region.
          DO ibatch = 1, SIZE(plan%batches)
             CALL transform_batch(plan, ibatch, width, scratch, values_k, cell_active, mask_cells, n_extract, &
-                                 output_indices, values_R, profile=profile, extract_reads=extract_reads)
+                                 output_indices, values_R)
          END DO
       ELSE
          ! Even a single planned panel can be split into disjoint worker panels.
@@ -970,52 +954,7 @@ CONTAINS
          !$OMP END PARALLEL
       END IF
 
-      IF (fft_profile_enabled) started = m_walltime()
       CALL fft_deallocate(scratch)
-      unit_nr = 0
-      IF (fft_profile_enabled) THEN
-         profile%seconds(9) = m_walltime() - started
-         elapsed = m_walltime() - total_started + prepared_seconds
-         other_seconds = MAX(0.0_dp, elapsed - profile%seconds(4) - SUM(profile%seconds(5:8)))
-         unit_nr = cp_logger_get_default_io_unit()
-      END IF
-      IF (unit_nr > 0) THEN
-         WRITE (unit_nr, '(T2,A)') &
-            "R2K_FFT_PROFILE| GW unordered-(r_l, r_l') panels; logger-rank wall seconds"
-         WRITE (unit_nr, '(T2,A,A)') 'R2K_FFT_PROFILE| operation: ', profile_label
-         WRITE (unit_nr, '(T2,A,L2)') 'R2K_FFT_PROFILE| input packed by K2R extraction: ', .TRUE.
-         WRITE (unit_nr, '(T2,A,2I10)') 'R2K_FFT_PROFILE| active / full input cells: ', &
-            SUM(MERGE(1, 0, cell_active)), SIZE(cell_active)
-         WRITE (unit_nr, '(T2,A,3I10)') 'R2K_FFT_PROFILE| source shape: ', plan%n_ll, 1, SIZE(cell_active)
-         WRITE (unit_nr, '(T2,A,2I10)') 'R2K_FFT_PROFILE| extracted / full q points: ', &
-            SIZE(values_k, 3), SIZE(plan%inverse%k_slot)
-         WRITE (unit_nr, '(T2,A,2I10)') 'R2K_FFT_PROFILE| unpack q jobs / conjugate reuses: ', &
-            n_extract, SIZE(values_k, 3) - n_extract
-         WRITE (unit_nr, '(T2,A,2F14.6)') 'R2K_FFT_PROFILE| extract read/write [GB, logical]: ', &
-            complex_bytes*REAL(extract_reads, dp)/bytes_per_GB, &
-            complex_bytes*REAL(profile%elements, dp)*REAL(SIZE(values_k, 3), dp)/bytes_per_GB
-         WRITE (unit_nr, '(T2,A)') 'R2K_FFT_PROFILE| pair-major FFT-X/plan includes the full 3D batched FFT'
-         WRITE (unit_nr, '(T2,A,6I8)') 'R2K_FFT_PROFILE| grid / padded: ', plan%nmesh, plan%inverse%nfft
-         WRITE (unit_nr, '(T2,A,L2)') "R2K_FFT_PROFILE| two real (r_l, r_l') per complex FFT: ", .TRUE.
-         WRITE (unit_nr, '(T2,A,2I16)') "R2K_FFT_PROFILE| FFT transforms / real (r_l, r_l'): ", &
-            profile%transforms, profile%elements
-         WRITE (unit_nr, '(T2,A,2I16)') 'R2K_FFT_PROFILE| complex FFT elements / full: ', &
-            plan%nfft_grid*profile%transforms, plan%nfft_grid*profile%elements
-         WRITE (unit_nr, '(T2,A,2I16,2I8)') 'R2K_FFT_PROFILE| elements/batches/block min/max: ', &
-            profile%elements, profile%batches, profile%tile_min, profile%tile_max
-         WRITE (unit_nr, '(T2,A,9F12.6)') 'R2K_FFT_PROFILE| init/geometry/buffers/fill/X/Y/Z/extract/release: ', profile%seconds
-         WRITE (unit_nr, '(T2,A,F14.6)') 'R2K_FFT_PROFILE| stencil-setup (included in geometry): ', plan%setup_seconds
-         stencil_bytes = 0_int_8
-         IF (ALLOCATED(plan%weight)) stencil_bytes = int_1_size*SIZE(plan%weight, KIND=int_8)
-         WRITE (unit_nr, '(T2,A,I16)') 'R2K_FFT_PROFILE| cached real stencil [bytes]: ', stencil_bytes
-         WRITE (unit_nr, '(T2,A,L2)') 'R2K_FFT_PROFILE| reused stencil cache: ', plan%cache_hit
-         WRITE (unit_nr, '(T2,A,5F12.6)') 'R2K_FFT_PROFILE| grid-fill/FFT+plan/extract/other/total: ', &
-            profile%seconds(4), SUM(profile%seconds(5:7)), profile%seconds(8), other_seconds, elapsed
-         WRITE (unit_nr, '(T2,A,F14.6)') 'R2K_FFT_PROFILE| total         ', elapsed
-      END IF
-      plan%profile = lattice_fft_profile_type()
-      plan%setup_seconds = 0.0_dp
-      plan%cache_hit = .TRUE.
       CALL timestop(handle)
    END SUBROUTINE X_ll_fft_execute
 
@@ -1032,11 +971,9 @@ CONTAINS
 !> \param output_indices selected output slots in exchange order
 !> \param values_R optional real-space values to mask
 !> \param product_sink worker-local inverse transform and product
-!> \param profile timings for the single-worker path
-!> \param extract_reads spectrum reads counted when profiling
 ! **************************************************************************************************
    SUBROUTINE transform_batch(plan, batch, width, buffer, values_k, cell_active, mask_cells, n_extract, &
-                              output_indices, values_R, product_sink, profile, extract_reads)
+                              output_indices, values_R, product_sink)
       TYPE(X_ll_fft_type), INTENT(IN)                    :: plan
       INTEGER, INTENT(IN)                                :: batch, width
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT), &
@@ -1047,28 +984,24 @@ CONTAINS
       INTEGER, INTENT(IN), OPTIONAL                      :: output_indices(:)
       REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: values_R(:, :, :)
       TYPE(ll_extraction_type), INTENT(INOUT), OPTIONAL  :: product_sink
-      TYPE(lattice_fft_profile_type), INTENT(INOUT), &
-         OPTIONAL                                        :: profile
-      INTEGER(KIND=int_8), INTENT(INOUT), OPTIONAL       :: extract_reads
 
       COMPLEX(KIND=dp)                                   :: a, b
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: fft_in(:), input(:, :), output(:, :)
       INTEGER                                            :: count, fft_count, first, i, i_extract, &
                                                             icell, ik, partner_output, &
                                                             partner_slot, slot
-      REAL(KIND=dp)                                      :: t_start
 
       first = (batch - 1)*width + 1
       count = MIN(width, plan%n_ll - first + 1)
-      fft_count = (count + 1)/2
       IF (PRESENT(product_sink)) THEN
          fft_in => product_sink%panel
          CALL k_grid_to_cell_pair_major_batch(plan%inverse, values_k, INT(first, int_8), count, &
-                                              pack_real=.TRUE., real_sink=product_sink, buffer=fft_in, scratch=buffer)
+                                              pack_real=.TRUE., real_sink=product_sink, buffer=fft_in, scratch=buffer, &
+                                              fft_count=fft_count)
       ELSE
          fft_in => plan%batches(batch)%input
+         fft_count = (count + 1)/2
       END IF
-      IF (PRESENT(profile)) t_start = m_walltime()
       IF (mask_cells) THEN
          input(1:fft_count, 1:INT(plan%nfft_grid)) => fft_in
          !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) IF(.NOT. PRESENT(product_sink)) &
@@ -1080,10 +1013,8 @@ CONTAINS
          END DO
          !$OMP END PARALLEL DO
       END IF
-      IF (PRESENT(profile)) profile%seconds(4) = profile%seconds(4) + m_walltime() - t_start
-      CALL lattice_fft_execute_pair_major(BWFFT, plan%inverse%nfft, count, fft_count, fft_in, buffer, profile)
+      CALL fft_3d_local(BWFFT, plan%inverse%nfft, fft_count, .TRUE., .TRUE., fft_in, buffer)
       output(1:fft_count, 1:INT(plan%nfft_grid)) => buffer
-      IF (PRESENT(profile)) t_start = m_walltime()
       !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) IF(.NOT. PRESENT(product_sink)) &
       !$OMP SHARED(values_k, output, plan, first, count, fft_count, n_extract, output_indices) &
       !$OMP PRIVATE(ik, slot, partner_slot, partner_output, i, A, b)
@@ -1114,11 +1045,6 @@ CONTAINS
          END IF
       END DO
       !$OMP END PARALLEL DO
-      IF (PRESENT(profile)) THEN
-         profile%seconds(8) = profile%seconds(8) + m_walltime() - t_start
-         extract_reads = extract_reads + INT(count/2, int_8)*plan%spectrum_columns + &
-                         INT(MODULO(count, 2), int_8)*INT(n_extract, int_8)
-      END IF
    END SUBROUTINE transform_batch
 
 ! **************************************************************************************************
@@ -1190,10 +1116,9 @@ CONTAINS
 !> \param i_time time slice of χ_q
 !> \param batch_width Maximum q points per destination and exchange
 !> \param n_workers OpenMP workers and column_batch workspaces
-!> \param projection_seconds logger-rank projection wall time, excluding transfers
 ! **************************************************************************************************
    SUBROUTINE project_X_ll_to_ri_basis(X_ll_q, para_env, fft, q_counts, n_grid, n_aux, &
-                                       Z_q, chi_q, i_time, batch_width, n_workers, projection_seconds)
+                                       Z_q, chi_q, i_time, batch_width, n_workers)
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN), TARGET   :: X_ll_q(:, :, :)
       TYPE(mp_para_env_type), INTENT(IN)                 :: para_env
       TYPE(X_ll_fft_type), INTENT(IN)                    :: fft
@@ -1201,7 +1126,6 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(IN) :: Z_q(n_grid, n_aux, q_counts(para_env%mepos))
       TYPE(ri_matrix_of_q_type), INTENT(INOUT)           :: chi_q(:)
       INTEGER, INTENT(IN)                                :: i_time, batch_width, n_workers
-      REAL(KIND=dp), INTENT(OUT)                         :: projection_seconds
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'project_X_ll_to_ri_basis'
 
@@ -1209,12 +1133,8 @@ CONTAINS
                                                             work(:, :)
       COMPLEX(KIND=dp), ALLOCATABLE, TARGET              :: buffer(:)
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: received(:)
-      INTEGER                                            :: capacity, first_col, first_q, first_row, &
-                                                            handle, i_job, i_needed, last_col, &
-                                                            last_ri_batch, n_cols, n_recv, n_rows, &
-                                                            t
-      REAL(KIND=dp)                                      :: started
-      INTEGER :: recv_displs(0:para_env%num_pe - 1)
+      INTEGER :: capacity, first_col, first_q, first_row, handle, i_job, i_needed, last_col, &
+         last_ri_batch, n_cols, n_recv, n_rows, t, recv_displs(0:para_env%num_pe - 1)
 
       CALL timeset(routineN, handle)
 
@@ -1229,12 +1149,10 @@ CONTAINS
       ALLOCATE (work(n_rows, MERGE(n_aux, 0, capacity > 0)), &
                 chi_batch(MERGE(n_aux, 0, capacity > 0), n_aux))
       last_ri_batch = 1 + (n_aux - 1)/ri_columns_per_batch*ri_columns_per_batch
-      projection_seconds = 0.0_dp
       CALL fft%gemm%prepare(n_workers)
       DO first_q = 1, MAXVAL(q_counts), batch_width
          CALL receive_ll_batch(X_ll_q, para_env, fft, q_counts, first_q, batch_width, buffer, received, recv_displs, n_recv)
          IF (n_recv == 0) CYCLE
-         IF (fft_profile_enabled) started = m_walltime()
          !$OMP PARALLEL DEFAULT(NONE) IF(n_workers > 1) NUM_THREADS(n_workers) &
          !$OMP SHARED(chi_batch, chi_q, fft, first_q, first_row, i_time, last_ri_batch, n_aux, n_grid, n_recv, n_rows) &
          !$OMP SHARED(received, recv_displs, work, Z_q) &
@@ -1273,7 +1191,6 @@ CONTAINS
          END DO
          DEALLOCATE (column_batch)
          !$OMP END PARALLEL
-         IF (fft_profile_enabled) projection_seconds = projection_seconds + m_walltime() - started
       END DO
 
       CALL timestop(handle)
@@ -1311,7 +1228,8 @@ CONTAINS
                                                             X_columns(:, :), ZX(:, :, :)
       INTEGER :: first_col, handle, i_first, i_q, i_z, n_aux_cols, n_cols, n_ll, n_owned, n_q, &
          n_q_local, n_rank, n_round, n_rows, n_scheduled, n_threads, ri_block, t
-      INTEGER, ALLOCATABLE                               :: jobs(:), recv_counts(:), recv_displs(:)
+      INTEGER, ALLOCATABLE                               :: jobs(:), recv_counts(:), recv_displs(:), &
+                                                            schedule(:)
 
       CALL timeset(routineN, handle)
 
@@ -1324,6 +1242,7 @@ CONTAINS
       n_rows = work%last_col - work%first_col + 1
       ALLOCATE (sent(MAX(1, n_ll*MIN(n_q_local, work%k_batch))), ZX(n_rows, n_RI, MIN(n_q_local, work%k_batch)), &
                 jobs(work%k_batch), recv_counts(0:n_rank - 1), recv_displs(0:n_rank - 1))
+      CALL schedule_ll_columns(work, work%q_source, schedule)
       n_threads = 1
 !$    n_threads = omp_get_max_threads()
       CALL work%gemm%prepare(n_threads)
@@ -1331,7 +1250,7 @@ CONTAINS
 
       DO i_first = 1, n_q, n_rank*work%k_batch
          n_round = MIN(n_rank*work%k_batch, n_q - i_first + 1)
-         CALL mpi_batches_of_ll(work, work%q_source, para_env, i_first, n_round, 1, &
+         CALL mpi_batches_of_ll(work, schedule, para_env, i_first, n_round, 1, &
                                 jobs, n_owned, n_scheduled, recv_counts, recv_displs)
          IF (n_scheduled == 0) CYCLE
 
@@ -1367,7 +1286,7 @@ CONTAINS
          DEALLOCATE (column_batch, X_columns)
          !$OMP END PARALLEL
 
-         CALL send_receive_ll_batch(work, work%q_source, para_env, i_first, n_round, 1, &
+         CALL send_receive_ll_batch(work, schedule, para_env, i_first, n_round, 1, &
                                     n_owned, sent, recv_counts, recv_displs, X_ll_q)
       END DO
       CALL fill_conjugate_ll(work%q_source, X_ll_q)
