@@ -109,15 +109,18 @@ $$
 
 $K^\sigma_{\mu\nu}(\mathbf{k})$ is the exact derivative of $E_\text{x}$ with respect to the density
 matrix. The forces and the stress tensor are the analytic derivatives of $E_\text{x}$ with respect
-to the atomic positions and the cell; the grid points move with their atoms. For `COULOMB`, the
-interaction diverges as $1/q^2$ for $\mathbf{q} \to \mathbf{0}$. This term is left out of the sum
-over the mesh and added analytically to $E_\text{x}$ and $K^\sigma_{\mu\nu}(\mathbf{k})$. For
-`MIX_CL`, the term is $a + b$ times the one of `COULOMB`; for `SHORTRANGE`, there is no such term.
-The long-range part $b\,\text{erf}(\omega_\text{x} r)/r$ (also in `SHORTRANGE`, where $a = 1$,
-$b = -1$) has the finite value $-\pi b/(\Omega\,\omega_\text{x}^2)$ at $\mathbf{q} + \mathbf{G} =
-\mathbf{0}$ ($\Omega$: cell volume). It is also left out of the sum and added analytically, since it
-would make the RI Coulomb matrix at $\mathbf{q} = \mathbf{0}$ indefinite for $b > 0$. The formulas
-are written for one spin $\sigma$ (UKS); in a spin-restricted calculation both spins are equal.
+to the atomic positions and the cell. The grid points move with their atoms. The formulas above are
+written for one spin $\sigma$ (UKS). In a spin-restricted calculation both spins are equal.
+
+The Coulomb singularity at $\mathbf{q}=\mathbf{0}$ is integrated separately. Its coefficient is
+proportional to $a+b$, so it vanishes for `SHORTRANGE`. In three dimensions the $1/q^2$ correction
+uses the AO overlap. In a slab the $1/|\mathbf{q}|$ correction uses the charges of the fitted pair
+densities, as in RI-RS RPA. It enters $\mathbf{V}^\text{x}(\mathbf{0})$ before the RI fit.
+
+The $b\,\text{erf}(\omega_\text{x} r)/r$ part also has a finite charge term at
+$\mathbf{q}+\mathbf{G}=\mathbf{0}$. It is $-\pi b/(\Omega\,\omega_\text{x}^2)$ for a bulk cell of
+volume $\Omega$ and $-2\sqrt{\pi} b/(A\,\omega_\text{x})$ for a slab of area $A$. CP2K evaluates
+this term with the AO overlap and retains the integral along the slab normal in the Ewald sum.
 
 The formula for $V^\text{x}_{\ell\ell'}(\mathbf{q})$ is the one of the exchange energy of RI-RS RPA
 in CP2K. The formulas for $D^\sigma_{\ell\ell'}(\mathbf{k})$, $K^\sigma_{\mu\nu}(\mathbf{k})$ and
@@ -243,11 +246,20 @@ For PBE0, use `POTENTIAL_TYPE COULOMB` and the PBE functional with `SCALE_X 0.75
 - **ADMM**: RI-RS HFX works together with [ADMM](./admm) (`ADMM2`, `ADMMQ`, `ADMMP`, `ADMMS`), which
   makes the calculation much faster for large basis sets, also for the band structure
   ([BAND_STRUCTURE](#CP2K_INPUT.FORCE_EVAL.DFT.PRINT.BAND_STRUCTURE)).
-- **k-point mesh**: at least 2 k-points along every direction are needed, for example
-  `SCHEME MONKHORST-PACK 2 2 2`, and the cell has to be periodic in all three directions. A
-  calculation at the $\Gamma$-point alone is run without the section
-  [DFT/KPOINTS](#CP2K_INPUT.FORCE_EVAL.DFT.KPOINTS), see
-  [Molecules and large cells without k-points](#molecules-and-large-cells-without-k-points).
+- **k-point mesh**. Use a regular mesh for bulk cells (`PERIODIC XYZ`) or slabs (`XY`, `XZ`, `YZ`).
+  Any periodic direction can have a single k-point. At $\Gamma$, both `SCHEME GAMMA` and
+  `SCHEME MONKHORST-PACK 1 1 1` use the k-point implementation, including forces and stress.
+  Omitting [DFT/KPOINTS](#CP2K_INPUT.FORCE_EVAL.DFT.KPOINTS) selects the separate implementation for
+  [molecules and large cells](#molecules-and-large-cells-without-k-points).
+- **Slabs**. Set the same periodic directions in `CELL` and `DFT/POISSON` and use a suitable Poisson
+  solver. For example, use `PERIODIC XY`, `POISSON_SOLVER ANALYTIC` and
+  `SCHEME MONKHORST-PACK 6 6 1`. The nonperiodic component must be zero on the SCF mesh and along
+  the band path. Forces include the normal component. Analytic stress is available in the periodic
+  plane. For a band structure after a single-point $\Gamma$ calculation, specify `SCHEME GAMMA`
+  explicitly. With `POTENTIAL_TYPE COULOMB`, check convergence with respect to the in-plane k-point
+  mesh. For example, in a Hartree-Fock calculation on CH$_4$ with `SCHEME GAMMA`, the total energy
+  differed from the four-center result for the isolated molecule by 1.81 eV in an $8 \times 8$ Å$^2$
+  cell and 1.22 eV in a $12 \times 12$ Å$^2$ cell.
 - **Integrals** $d_{\ell P}$:
   [D_LP_COMPUTATION](#CP2K_INPUT.FORCE_EVAL.DFT.XC.HF.RI_RS.D_LP_COMPUTATION) selects how they are
   computed. `ANALYTIC` uses analytic three-center integrals with lattice sums, `NUMERIC` integrates
@@ -265,7 +277,8 @@ Without the section [DFT/KPOINTS](#CP2K_INPUT.FORCE_EVAL.DFT.KPOINTS), the cell 
 or periodic in one, two or three directions
 ([PERIODIC](#CP2K_INPUT.FORCE_EVAL.SUBSYS.CELL.PERIODIC)). The exchange matrix of the SCF and the
 exchange energy are available, for restricted and unrestricted Kohn-Sham calculations and together
-with [ADMM](./admm). Forces and the stress tensor are not implemented yet; CP2K stops if they are
+with [ADMM](./admm). Real-time TDDFT at fixed atomic positions (`RUN_TYPE RT_PROPAGATION`) is
+implemented as well. Forces and the stress tensor are not implemented yet; CP2K stops if they are
 requested. The RI basis, the RI-RS grid and the fit coefficients are those of the
 [RI-RS *GW*](../../electronic_structure/band/gw) and of the
 [RI-RS RPA](../../post_hartree_fock/rpa-kpoints) without k-points.
@@ -273,7 +286,8 @@ requested. The RI basis, the RI-RS grid and the fit coefficients are those of th
 ### Differences to the k-point formulas
 
 The formulas of the [theory recap](#brief-theory-recap) hold with the single point
-$\mathbf{q}=\mathbf{0}$ and $N_k = 1$. All matrices are real, and in a periodic cell
+$\mathbf{q}=\mathbf{0}$ and $N_k = 1$. All matrices are real (in real-time TDDFT, the real and the
+imaginary part of the density matrix are treated one after the other), and in a periodic cell
 $\phi_\mu(\mathbf{r}_\ell)$ is the sum of the AO $\mu$ over all cells:
 
 $$
