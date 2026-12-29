@@ -51,10 +51,13 @@ MODULE skala_gpw_functional
         skala_response_reference_invalidate, skala_response_reference_invalidate_subchunks, &
         skala_weight_grad_cache_type, smooth_partition_atomic_weight_scale_derivative, &
         smooth_partition_derivative_action, smooth_partition_weights, sort_chunks_by_padded_rows
-   USE skala_model_selection,           ONLY: &
-        describe_skala_backend, get_skala_native_section, &
-        require_skala_model_key, resolve_skala_execution_target, resolve_skala_model_path, &
-        skala_model_info_type, skala_backend_none
+   USE skala_model_selection,           ONLY: describe_skala_backend,&
+                                              get_skala_native_section,&
+                                              require_skala_model_key,&
+                                              resolve_skala_execution_target,&
+                                              resolve_skala_model_path,&
+                                              skala_backend_none,&
+                                              skala_model_info_type
    USE skala_torch_api,                 ONLY: skala_torch_model_get_exc,&
                                               skala_torch_model_get_exc_device,&
                                               skala_torch_model_get_exc_segments,&
@@ -3037,9 +3040,9 @@ CONTAINS
 
       ngrad_buffer_per_point = ngrad_per_point
       IF (collapse_spin_grads) ngrad_buffer_per_point = ncollapsed_grad_per_point
-      CPASSERT(MOD(SIZE(TARGET), ngrad_buffer_per_point) == 0)
-      target_points = SIZE(TARGET)/ngrad_buffer_per_point
-      CPASSERT(target_points == SIZE(features%route_chunk_offsets) - 1)
+      ! The exchange buffer never shrinks: after a change of the geometry it can be larger than needed.
+      target_points = SIZE(features%route_chunk_offsets) - 1
+      CPASSERT(SIZE(TARGET) >= target_points*ngrad_buffer_per_point)
 
 !$OMP PARALLEL DO DEFAULT(NONE) &
 !$OMP SHARED(collapse_spin_grads, density_values, features, grad_values, kin_values, &

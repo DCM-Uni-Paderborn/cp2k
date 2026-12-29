@@ -999,12 +999,8 @@ CONTAINS
                END IF
 
                ! NLCC for separate hard and soft one-center densities.
-               donlcc = .FALSE.
-               IF (nlcc) THEN
-                  NULLIFY (rho_nlcc)
-                  rho_nlcc => my_kind_set(ikind)%nlcc_pot
-                  IF (ASSOCIATED(rho_nlcc)) donlcc = .TRUE.
-               END IF
+               rho_nlcc => my_kind_set(ikind)%nlcc_pot
+               donlcc = nlcc .AND. ASSOCIATED(rho_nlcc)
             END IF
 
             ! Distribute the atoms of this kind
@@ -2221,9 +2217,10 @@ CONTAINS
 !$OMP END CRITICAL(skala_atom_composite_adjoint_compact)
 !$OMP END PARALLEL
             CALL timestop(adjoint_handle)
-            ALLOCATE (adjoint_local_flat(skala_state%native_atom%native_need_nfg, smooth_rho_r(1)%pw_grid%ngpts_local))
+            ! With blocked FFTs the local real-space and reciprocal-space sizes can differ.
+            ngl = PRODUCT(smooth_rho_r(1)%pw_grid%npts_local)
+            ALLOCATE (adjoint_local_flat(skala_state%native_atom%native_need_nfg, ngl))
  CALL native_grid_exchange_scatter(smooth_rho_r(1)%pw_grid%para%group, adjoint_compact, adjoint_local_flat, skala_state=skala_state)
-            ngl = smooth_rho_r(1)%pw_grid%ngpts_local
             ALLOCATE (smooth_density_adjoint_storage(ngl, adjoint_nchannels), &
                       smooth_grad_adjoint_storage(ngl, 3, adjoint_nchannels), &
                       smooth_kin_adjoint_storage(ngl, adjoint_nchannels))
@@ -4586,12 +4583,8 @@ CONTAINS
             END IF
 
             ! NLCC: prepare rho and drho of the core charge for this KIND
-            donlcc = .FALSE.
-            IF (nlcc) THEN
-               NULLIFY (rho_nlcc)
-               rho_nlcc => my_kind_set(ikind)%nlcc_pot
-               IF (ASSOCIATED(rho_nlcc)) donlcc = .TRUE.
-            END IF
+            rho_nlcc => my_kind_set(ikind)%nlcc_pot
+            donlcc = nlcc .AND. ASSOCIATED(rho_nlcc)
 
             ! Distribute the atoms of this kind
 
