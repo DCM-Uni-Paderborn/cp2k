@@ -112,6 +112,7 @@ PROGRAM skala_grid_unittest
    grid%bounds_local = grid%bounds
    grid%bounds_local(:, 3) = [first_z, last_z]
    nr = PRODUCT(grid%npts(1:2))*(last_z - first_z + 1)
+   grid%npts_local = grid%bounds_local(2, :) - grid%bounds_local(1, :) + 1
    grid%ngpts_local = nr
    grid%dvol = cell%deth/REAL(PRODUCT(grid%npts), dp)
    DO i = 1, 3
