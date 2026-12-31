@@ -7,6 +7,7 @@ xTB/regtest-tblite-gxtb                                    tblite_gxtb
 xTB/regtest-tblite-gxtb-spglib                             tblite_gxtb spglib
 xTB/regtest-tblite-gxtb-complex                            tblite_gxtb spglib
 xTB/regtest-tblite-gxtb-acceleration                       tblite_gxtb_acceleration
+QS/regtest-prokyon                                          prokyon
 QMMM/QS/regtest-mpi                                         parallel mpiranks>2
 QS/regtest-libgint                                          libGint libint offload_cuda
 MIMIC/regtest-qmmm                                          mimic mpiranks==4

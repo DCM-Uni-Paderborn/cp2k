@@ -141,6 +141,7 @@ option(CP2K_USE_MPI "Enable MPI support" ${CP2K_USE_EVERYTHING})
 option(CP2K_USE_LIBXS
        "Enable LIBXS support; required if OpenCL backend enabled"
        ${CP2K_USE_EVERYTHING})
+option(CP2K_USE_PROKYON "Enable Prokyon support" ${CP2K_USE_EVERYTHING})
 option(CP2K_USE_SPGLIB "Enable Spglib support" ${CP2K_USE_EVERYTHING})
 option(CP2K_USE_TREXIO "Enable TREXIO support" ${CP2K_USE_EVERYTHING})
 option(CP2K_USE_VORI "Enable Libvori support" ${CP2K_USE_EVERYTHING})
@@ -937,6 +938,10 @@ if(CP2K_USE_ACE)
                       INTERFACE_LINK_LIBRARIES)
 endif()
 
+if(CP2K_USE_PROKYON)
+  find_package(prokyon CONFIG REQUIRED COMPONENTS Fortran)
+endif()
+
 if(CP2K_USE_TBLITE)
   if(CP2K_TBLITE_PROVIDER STREQUAL "SAVE")
     # Import installed dependencies before SAVE's source-build find modules.
@@ -1331,6 +1336,11 @@ if(CP2K_USE_ACE)
   )
 endif()
 
+if(CP2K_USE_PROKYON)
+  message("  - Prokyon\n" "    - Version: ${prokyon_VERSION}\n"
+          "    - CMake package: ${prokyon_DIR}\n")
+endif()
+
 if(CP2K_USE_LIBSMEAGOL)
   message("  - LibSMEAGOL\n"
           "    - Include directories: ${CP2K_LIBSMEAGOL_INCLUDE_DIRS}\n"
@@ -1432,6 +1442,10 @@ endif()
 
 if(NOT CP2K_USE_ACE)
   message("  - ACE (libpace)")
+endif()
+
+if(NOT CP2K_USE_PROKYON)
+  message("  - Prokyon")
 endif()
 
 if(NOT CP2K_USE_TBLITE)
