@@ -19,6 +19,7 @@ MODULE kpoint_restart_transfer
    USE basis_set_types,                 ONLY: get_gto_basis_set,&
                                               gto_basis_set_type
    USE cell_types,                      ONLY: cell_type
+   USE cp_cfm_types,                    ONLY: cp_fm_to_cfm
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_copy,&
                                               dbcsr_create,&
@@ -29,7 +30,6 @@ MODULE kpoint_restart_transfer
    USE cp_dbcsr_contrib,                ONLY: dbcsr_dot
    USE cp_fm_basic_linalg,              ONLY: cp_fm_scale
    USE cp_fm_struct,                    ONLY: cp_fm_struct_type
-   USE cp_cfm_types, ONLY: cp_fm_to_cfm
    USE cp_fm_types,                     ONLY: cp_fm_create,&
                                               cp_fm_get_info,&
                                               cp_fm_get_submatrix,&
@@ -69,8 +69,8 @@ MODULE kpoint_restart_transfer
    IMPLICIT NONE
    PRIVATE
 
-   CHARACTER(len=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_restart_transfer'
-   CHARACTER(len=32), PARAMETER         :: restart_magic = "CP2K_KPOINT_RESTART_V2"
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_restart_transfer'
+   CHARACTER(LEN=32), PARAMETER         :: restart_magic = "CP2K_KPOINT_RESTART_V2"
    INTEGER, PARAMETER, PUBLIC           :: kpoint_restart_v2_version = 2, kpoint_restart_transfer_version = 3
    REAL(KIND=dp), PARAMETER             :: metadata_tol = 1.0e-10_dp
    REAL(KIND=dp), PARAMETER             :: hermiticity_tol = 1.0e-10_dp
@@ -1567,11 +1567,9 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_kpoint_restart_v2'
 
-      REAL(KIND=dp) :: kts_mu(2, SIZE(denmat, 1))
-      INTEGER :: ikp
       CHARACTER(LEN=32)                                  :: magic_file
       CHARACTER(LEN=default_string_length)               :: kp_scheme_file, kp_scheme_target
-      INTEGER :: charge_file, handle, iatom, ios, irecord, ispin, j, multiplicity_file, &
+      INTEGER :: charge_file, handle, iatom, ikp, ios, irecord, ispin, j, multiplicity_file, &
          nao_current, nao_file, natom_current, natom_file, nrecords, nset_max_current, &
          nset_max_file, nshell_max_current, nshell_max_file, nspin_file, record_file, &
          smear_method_file, spin_file, symmetry_backend_file, symmetry_backend_target, &
@@ -1594,6 +1592,7 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :)  :: payload_i, payload_r
       REAL(KIND=dp), DIMENSION(3)                        :: kp_shift_file, kp_shift_target
       REAL(KIND=dp), DIMENSION(3, 3)                     :: hmat_file
+      REAL(KIND=dp)                                      :: kts_mu(2, SIZE(denmat, 1))
 
       CALL timeset(routineN, handle)
       accepted = .FALSE.
@@ -2516,8 +2515,8 @@ CONTAINS
       END DO
 
       CALL kpoint_density_from_components(kpoints, denmat_tmp, .FALSE., &
-                                    tempmat=overlap_rs(1, 1)%matrix, sab_nl=sab_nl, &
-                                    fmwork=fmwork, pmat_ext=pmat_tmp)
+                                          tempmat=overlap_rs(1, 1)%matrix, sab_nl=sab_nl, &
+                                          fmwork=fmwork, pmat_ext=pmat_tmp)
       need_renormalization = .FALSE.
       DO ispin = 1, nspin
          spin_trace = 0.0_dp
@@ -2564,8 +2563,8 @@ CONTAINS
 
       IF (.NOT. cross_mesh .AND. need_renormalization) THEN
          CALL kpoint_density_from_components(kpoints, denmat_tmp, .FALSE., &
-                                       tempmat=overlap_rs(1, 1)%matrix, sab_nl=sab_nl, &
-                                       fmwork=fmwork, pmat_ext=pmat_tmp)
+                                             tempmat=overlap_rs(1, 1)%matrix, sab_nl=sab_nl, &
+                                             fmwork=fmwork, pmat_ext=pmat_tmp)
          DO ispin = 1, nspin
             spin_trace = 0.0_dp
             DO ic = 1, nimages

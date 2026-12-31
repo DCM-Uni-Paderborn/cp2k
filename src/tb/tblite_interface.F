@@ -347,8 +347,9 @@ MODULE tblite_interface
    PUBLIC :: tb_derive_dH_off
    PUBLIC :: tb_gxtb_gamma_gradient, tb_gxtb_kpoint_gradient
 #if defined(__TBLITE_GXTB)
-   PUBLIC :: tb_apply_gxtb_kpoint_cfm, tb_apply_gxtb_kpoint_fm, tb_mix_gxtb_gamma_fm, tb_prepare_gxtb_kpoint_mixer, &
-             tb_sync_gxtb_kpoint_density, tb_gxtb_kpoint_exchange_gradient
+   PUBLIC :: tb_apply_gxtb_kpoint_cfm, tb_apply_gxtb_kpoint_fm, tb_mix_gxtb_gamma_fm, &
+             tb_prepare_gxtb_kpoint_mixer, tb_sync_gxtb_kpoint_density, &
+             tb_gxtb_kpoint_exchange_gradient
 #endif
 
 CONTAINS
@@ -1756,13 +1757,13 @@ CONTAINS
                                                             nspin
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL                                            :: my_kpgrp, use_real_wfn
-      TYPE(cp_fm_type), DIMENSION(2) :: parts
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_part
       TYPE(copy_info_type), ALLOCATABLE, &
          DIMENSION(:, :, :)                              :: info
       TYPE(cp_fm_pool_type), POINTER                     :: ao_ao_fm_pool
       TYPE(cp_fm_type)                                   :: fmdummy
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:)        :: fmwork
+      TYPE(cp_fm_type), DIMENSION(2)                     :: parts
       TYPE(kpoint_env_type), POINTER                     :: kp
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
@@ -1877,7 +1878,7 @@ CONTAINS
       INTEGER, DIMENSION(2)                              :: kp_range
       LOGICAL                                            :: use_real_wfn
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_part
-      TYPE(cp_fm_type), DIMENSION(2) :: parts
+      TYPE(cp_fm_type), DIMENSION(2)                     :: parts
       TYPE(kpoint_env_type), POINTER                     :: kp
       TYPE(mp_para_env_type), POINTER                    :: para_env_kp
 
@@ -5067,8 +5068,8 @@ CONTAINS
 !> \param reused ...
 ! **************************************************************************************************
       SUBROUTINE cached_build(RESULT, reused)
-      TYPE(acp_image_type), INTENT(OUT)                  :: result
-      LOGICAL, INTENT(OUT)                               :: reused
+         TYPE(acp_image_type), INTENT(OUT)                  :: result
+         LOGICAL, INTENT(OUT)                               :: reused
 
          CALL projector_cache_lookup(tb%acp_projector_cache, tb%mol, tb%calc%bas, tb%bcache, &
                                      tb%calc%acp, tb%acache, translations, RESULT, reused)
@@ -5082,7 +5083,7 @@ CONTAINS
 !> \param RESULT ...
 ! **************************************************************************************************
       SUBROUTINE direct_build(RESULT)
-      TYPE(acp_image_type), INTENT(OUT)                  :: result
+         TYPE(acp_image_type), INTENT(OUT)                  :: result
 
          ! The common bridge bypasses any provider cache when that API exists.
          CALL cp2k_build_acp_projectors(tb%calc, tb%mol, tb%bcache, tb%acache, translations, RESULT)
@@ -5974,9 +5975,9 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_overlap_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          CALL dbcsr_set(rmatrix, 0.0_dp)
          CALL dbcsr_set(cmatrix, 0.0_dp)
@@ -6003,15 +6004,15 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE qualify_kgroup_oracle()
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full
-      COMPLEX(KIND=dp), ALLOCATABLE, &
-         DIMENSION(:, :, :, :)                           :: density_full, fock_full, &
-                                                            fock_reduced_oracle
-      INTEGER                                            :: ifull_local, ispin_local, &
-                                                            local_source_local, source_local
-      REAL(KIND=dp)                                      :: energy_delta, energy_oracle, fock_delta, &
-                                                            vsh_delta
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: vsh_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full
+         COMPLEX(KIND=dp), ALLOCATABLE, &
+            DIMENSION(:, :, :, :)                           :: density_full, fock_full, &
+                                                               fock_reduced_oracle
+         INTEGER                                            :: ifull_local, ispin_local, &
+                                                               local_source_local, source_local
+         REAL(KIND=dp)                                      :: energy_delta, energy_oracle, &
+                                                               fock_delta, vsh_delta
+         REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: vsh_oracle
 
          IF (service_rank) THEN
             ALLOCATE (density_full(nao, nao, nspin, kmap%nfull), &
@@ -6849,9 +6850,9 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_overlap_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          IF (ALLOCATED(overlap_cached_valid)) THEN
             IF (overlap_cached_valid(ifull_local)) THEN
@@ -6892,15 +6893,15 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE qualify_partial_root_oracle()
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full
-      COMPLEX(KIND=dp), ALLOCATABLE, &
-         DIMENSION(:, :, :, :)                           :: density_full, fock_full, &
-                                                            fock_reduced_oracle
-      INTEGER                                            :: ifull_local, ispin_local, &
-                                                            local_source_local, source_local
-      REAL(KIND=dp)                                      :: energy_delta, energy_oracle, fock_delta, &
-                                                            vsh_delta
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: vsh_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full
+         COMPLEX(KIND=dp), ALLOCATABLE, &
+            DIMENSION(:, :, :, :)                           :: density_full, fock_full, &
+                                                               fock_reduced_oracle
+         INTEGER                                            :: ifull_local, ispin_local, &
+                                                               local_source_local, source_local
+         REAL(KIND=dp)                                      :: energy_delta, energy_oracle, &
+                                                               fock_delta, vsh_delta
+         REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: vsh_oracle
 
          IF (service_rank) THEN
             ALLOCATE (density_full(nao, nao, nspin, kmap%nfull), &
@@ -7443,8 +7444,8 @@ CONTAINS
 ! **************************************************************************************************
       LOGICAL FUNCTION block_helper_qualification_requested() RESULT(requested)
 
-      CHARACTER(LEN=32)                                  :: value
-      INTEGER                                            :: status
+         CHARACTER(LEN=32)                                  :: value
+         INTEGER                                            :: status
 
          requested = .FALSE.
          value = ""
@@ -7472,7 +7473,8 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE push_stream_blocks()
 
-      INTEGER                                            :: ifull_local, source_local, star_position
+         INTEGER                                            :: ifull_local, source_local, &
+                                                               star_position
 
          IF (fused_symmetry) THEN
             DO source_local = 1, nred
@@ -7505,7 +7507,8 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE pull_stream_blocks()
 
-      INTEGER                                            :: ifull_local, source_local, star_position
+         INTEGER                                            :: ifull_local, source_local, &
+                                                               star_position
 
          IF (fused_symmetry) THEN
             DO source_local = 1, nred
@@ -7542,10 +7545,10 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE validate_stream_density()
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: expanded, transformed
-      INTEGER                                            :: ifull_local, iop_local, ispin_local, &
-                                                            source_local
-      REAL(KIND=dp)                                      :: residual, scale, symmetry_tolerance
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: expanded, transformed
+         INTEGER                                            :: ifull_local, iop_local, ispin_local, &
+                                                               source_local
+         REAL(KIND=dp)                                      :: residual, scale, symmetry_tolerance
 
          ALLOCATE (expanded(nao, nao), transformed(nao, nao))
          symmetry_tolerance = MAX(1.0E-10_dp, 100.0_dp*kpoints%eps_geo)
@@ -7578,13 +7581,14 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE validate_stream_overlap()
 
-      CHARACTER(LEN=256)                                 :: error_message
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: adjoint, transformed
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_reduced
-      INTEGER                                            :: ifull_local, iop_local, source_local
-      REAL(KIND=dp)                                      :: adjoint_residual, covariance_residual, &
-                                                            lhs, max_adjoint_residual, &
-                                                            max_covariance_residual, rhs, scale
+         CHARACTER(LEN=256)                                 :: error_message
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: adjoint, transformed
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_reduced
+         INTEGER                                            :: ifull_local, iop_local, source_local
+         REAL(KIND=dp)                                      :: adjoint_residual, &
+                                                               covariance_residual, lhs, &
+                                                               max_adjoint_residual, &
+                                                               max_covariance_residual, rhs, scale
 
          ALLOCATE (adjoint(nao, nao), transformed(nao, nao), &
                    overlap_reduced(nao, nao, kmap%nred))
@@ -7651,15 +7655,15 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE qualify_stream_oracle()
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full
-      COMPLEX(KIND=dp), ALLOCATABLE, &
-         DIMENSION(:, :, :, :)                           :: density_full, fock_full, fock_reduced
-      INTEGER                                            :: ifull_local, ispin_local, source_local
-      REAL(KIND=dp) :: duality_full, duality_reduced, duality_relative, energy_delta, &
-         energy_oracle, fock_delta, hermitian_residual, oracle_duality_residual, &
-         oracle_fold_covariance_residual, oracle_full_covariance_residual, &
-         stream_covariance_residual, stream_duality_residual, vsh_delta
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: vsh_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full
+         COMPLEX(KIND=dp), ALLOCATABLE, &
+            DIMENSION(:, :, :, :)                           :: density_full, fock_full, fock_reduced
+         INTEGER                                            :: ifull_local, ispin_local, source_local
+         REAL(KIND=dp) :: duality_full, duality_reduced, duality_relative, energy_delta, &
+            energy_oracle, fock_delta, hermitian_residual, oracle_duality_residual, &
+            oracle_fold_covariance_residual, oracle_full_covariance_residual, &
+            stream_covariance_residual, stream_duality_residual, vsh_delta
+         REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: vsh_oracle
 
          ALLOCATE (density_full(nao, nao, nspin, kmap%nfull), &
                    fock_full(nao, nao, nspin, kmap%nfull), &
@@ -7787,11 +7791,11 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_stream_block(ifull_local, include_density)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
-      LOGICAL, INTENT(IN)                                :: include_density
+         INTEGER, INTENT(IN)                                :: ifull_local
+         LOGICAL, INTENT(IN)                                :: include_density
 
-      INTEGER                                            :: ispin_local, source_local
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         INTEGER                                            :: ispin_local, source_local
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          source_local = kmap%source(ifull_local)
          IF (include_density) THEN
@@ -7838,9 +7842,9 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_direct_overlap_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          IF (ALLOCATED(overlap_cached_valid)) THEN
             IF (overlap_cached_valid(ifull_local)) THEN
@@ -7883,11 +7887,11 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE fold_stream_fock_block(ifull_local, require_hermitian)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
-      LOGICAL, INTENT(IN)                                :: require_hermitian
+         INTEGER, INTENT(IN)                                :: ifull_local
+         LOGICAL, INTENT(IN)                                :: require_hermitian
 
-      INTEGER                                            :: ispin_local, source_local
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         INTEGER                                            :: ispin_local, source_local
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          IF (.NOT. ALL(ieee_is_finite(REAL(fock_block, KIND=dp))) .OR. &
              .NOT. ALL(ieee_is_finite(AIMAG(fock_block)))) THEN
@@ -8879,8 +8883,8 @@ CONTAINS
          CALL fm_pool_create_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
       CALL kpoint_density_from_components(kpoints, exchange_w_rs, .TRUE., &
-                                    matrix_s(1, 1)%matrix, sab_nl, fmwork, &
-                                    pmat_ext=pmat_ext, overlap_rs=matrix_s)
+                                          matrix_s(1, 1)%matrix, sab_nl, fmwork, &
+                                          pmat_ext=pmat_ext, overlap_rs=matrix_s)
       DO ic = 1, nc
          CALL fm_pool_give_back_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
@@ -8951,7 +8955,7 @@ CONTAINS
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: overlap_cached_valid
       REAL(KIND=dp)                                      :: hermitian_error
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: k_gradient, k_sigma, overlap_part
-      TYPE(cp_fm_pool_type), POINTER     :: ao_ao_fm_pool
+      TYPE(cp_fm_pool_type), POINTER                     :: ao_ao_fm_pool
       TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:)        :: fmwork
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :, :)  :: pmat_ext
@@ -9215,8 +9219,8 @@ CONTAINS
          CALL fm_pool_create_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
       CALL kpoint_density_from_components(kpoints, exchange_w_rs, .TRUE., &
-                                    matrix_s(1, 1)%matrix, sab_nl, fmwork, &
-                                    pmat_ext=pmat_ext, overlap_rs=matrix_s)
+                                          matrix_s(1, 1)%matrix, sab_nl, fmwork, &
+                                          pmat_ext=pmat_ext, overlap_rs=matrix_s)
       DO ic = 1, nc
          CALL fm_pool_give_back_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
@@ -9249,7 +9253,8 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE push_reverse_blocks()
 
-      INTEGER                                            :: ifull_local, source_local, star_position
+         INTEGER                                            :: ifull_local, source_local, &
+                                                               star_position
 
          IF (fused_symmetry) THEN
             DO source_local = 1, nred
@@ -9282,7 +9287,8 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE pull_reverse_blocks()
 
-      INTEGER                                            :: ifull_local, source_local, star_position
+         INTEGER                                            :: ifull_local, source_local, &
+                                                               star_position
 
          IF (fused_symmetry) THEN
             DO source_local = 1, nred
@@ -9306,10 +9312,10 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE pull_reverse_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      INTEGER                                            :: source_local
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         INTEGER                                            :: source_local
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          CALL prepare_reverse_block(ifull_local)
          overlap_adjoint = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
@@ -9340,10 +9346,10 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_reverse_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      INTEGER                                            :: ispin_local, source_local
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         INTEGER                                            :: ispin_local, source_local
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          source_local = kmap%source(ifull_local)
          DO ispin_local = 1, nspin
@@ -9384,9 +9390,9 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_direct_overlap_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          IF (ALLOCATED(overlap_cached_valid)) THEN
             IF (overlap_cached_valid(ifull_local)) THEN
@@ -9423,14 +9429,14 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE qualify_bounded_reverse()
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full, overlap_grad_full, &
-                                                            overlap_grad_oracle
-      COMPLEX(KIND=dp), ALLOCATABLE, &
-         DIMENSION(:, :, :, :)                           :: density_full
-      INTEGER                                            :: ifull_local
-      REAL(KIND=dp)                                      :: force_residual, response_residual, &
-                                                            response_scale, stress_residual
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: gradient_oracle, sigma_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full, overlap_grad_full, &
+                                                               overlap_grad_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, &
+            DIMENSION(:, :, :, :)                           :: density_full
+         INTEGER                                            :: ifull_local
+         REAL(KIND=dp)                                      :: force_residual, response_residual, &
+                                                               response_scale, stress_residual
+         REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: gradient_oracle, sigma_oracle
 
          ALLOCATE (density_full(nao, nao, nspin, kmap%nfull), &
                    overlap_full(nao, nao, kmap%nfull), &
@@ -10265,8 +10271,8 @@ CONTAINS
          CALL fm_pool_create_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
       CALL kpoint_density_from_components(kpoints, exchange_w_rs, .TRUE., &
-                                    matrix_s(1, 1)%matrix, sab_nl, fmwork, &
-                                    pmat_ext=pmat_ext, overlap_rs=matrix_s)
+                                          matrix_s(1, 1)%matrix, sab_nl, fmwork, &
+                                          pmat_ext=pmat_ext, overlap_rs=matrix_s)
       DO ic = 1, nc
          CALL fm_pool_give_back_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
@@ -10301,12 +10307,12 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_reverse_block(ifull_local, reduce_to_root)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
-      LOGICAL, INTENT(IN)                                :: reduce_to_root
+         INTEGER, INTENT(IN)                                :: ifull_local
+         LOGICAL, INTENT(IN)                                :: reduce_to_root
 
-      INTEGER                                            :: ispin_local, local_source_local, &
-                                                            source_local
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         INTEGER                                            :: ispin_local, local_source_local, &
+                                                               source_local
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          density_block = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
          source_local = kmap%source(ifull_local)
@@ -10348,9 +10354,9 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE prepare_overlap_block(ifull_local)
 
-      INTEGER, INTENT(IN)                                :: ifull_local
+         INTEGER, INTENT(IN)                                :: ifull_local
 
-      REAL(KIND=dp)                                      :: local_hermitian_error
+         REAL(KIND=dp)                                      :: local_hermitian_error
 
          IF (ALLOCATED(overlap_cached_valid)) THEN
             IF (overlap_cached_valid(ifull_local)) THEN
@@ -10387,14 +10393,14 @@ CONTAINS
 ! **************************************************************************************************
       SUBROUTINE qualify_partial_root_reverse()
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full, overlap_grad_full, &
-                                                            overlap_grad_oracle
-      COMPLEX(KIND=dp), ALLOCATABLE, &
-         DIMENSION(:, :, :, :)                           :: density_full
-      INTEGER                                            :: ifull_local
-      REAL(KIND=dp)                                      :: force_residual, response_residual, &
-                                                            response_scale, stress_residual
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: gradient_oracle, sigma_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: overlap_full, overlap_grad_full, &
+                                                               overlap_grad_oracle
+         COMPLEX(KIND=dp), ALLOCATABLE, &
+            DIMENSION(:, :, :, :)                           :: density_full
+         INTEGER                                            :: ifull_local
+         REAL(KIND=dp)                                      :: force_residual, response_residual, &
+                                                               response_scale, stress_residual
+         REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: gradient_oracle, sigma_oracle
 
          IF (service_rank) THEN
             ALLOCATE (density_full(nao, nao, nspin, kmap%nfull), &
@@ -10626,10 +10632,11 @@ CONTAINS
    SUBROUTINE tb_apply_gxtb_kpoint_cfm(qs_env, ik, ispin, fock)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       INTEGER, INTENT(IN)                                :: ik, ispin
-      TYPE(cp_cfm_type), INTENT(INOUT)                    :: fock
+      TYPE(cp_cfm_type), INTENT(INOUT)                   :: fock
+
+      COMPLEX(KIND=dp), PARAMETER                        :: add = (1.0_dp, 0.0_dp)
 
       TYPE(tblite_type), POINTER                         :: tb
-      COMPLEX(KIND=dp), PARAMETER                        :: add = (1.0_dp, 0.0_dp)
 
       tb => qs_env%tb_tblite
       IF (.NOT. ASSOCIATED(tb)) RETURN
@@ -10647,7 +10654,6 @@ CONTAINS
          CALL cp_cfm_set_submatrix(fock, tb%exchange_fock_kp(:, :, ispin, ik), beta=add)
       END IF
    END SUBROUTINE tb_apply_gxtb_kpoint_cfm
-
 
 ! **************************************************************************************************
 !> \brief ...
@@ -10866,8 +10872,8 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3)                        :: pulay_force
       REAL(KIND=dp), DIMENSION(3, 3)                     :: native_radial_dot, pulay_virial
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind, kind_of
-      INTEGER, DIMENSION(:, :, :), POINTER                :: cell_to_index
-      INTEGER, DIMENSION(:, :), POINTER                   :: index_to_cell
+      INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
+      INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: owork
 #if defined(__TBLITE_GXTB)
       INTEGER :: acp_mesh_mode, acp_projector_cache_mode, acceleration_batch_size, &
@@ -10876,7 +10882,8 @@ CONTAINS
       LOGICAL :: acceleration_batch_env_override, acceleration_forward_qualification
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: gxtb_index_to_cell
       INTEGER, DIMENSION(:, :, :), POINTER               :: gxtb_cell_to_index
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_h, projector_translations, translations
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dense_h, projector_translations, &
+                                                            translations
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: dense_dipole, dense_quadrupole
       TYPE(error_type), ALLOCATABLE                      :: error
       TYPE(acp_image_type)                               :: acp_images
@@ -11111,14 +11118,14 @@ CONTAINS
                                 sab_orb, .TRUE.)
          CALL set_ks_env(ks_env, matrix_s_kp=matrix_s)
 
-      ! initialize H matrix
-      CALL dbcsr_allocate_matrix_set(matrix_h, 1, nimg)
-      DO img = 1, nimg
-         ALLOCATE (matrix_h(1, img)%matrix)
-         CALL dbcsr_copy(matrix_h(1, img)%matrix, matrix_s(1, img)%matrix, name="HAMILTONIAN MATRIX")
-         CALL dbcsr_set(matrix_h(1, img)%matrix, 0.0_dp)
-      END DO
-      CALL set_ks_env(ks_env, matrix_h_kp=matrix_h)
+         ! initialize H matrix
+         CALL dbcsr_allocate_matrix_set(matrix_h, 1, nimg)
+         DO img = 1, nimg
+            ALLOCATE (matrix_h(1, img)%matrix)
+            CALL dbcsr_copy(matrix_h(1, img)%matrix, matrix_s(1, img)%matrix, name="HAMILTONIAN MATRIX")
+            CALL dbcsr_set(matrix_h(1, img)%matrix, 0.0_dp)
+         END DO
+         CALL set_ks_env(ks_env, matrix_h_kp=matrix_h)
       END IF
 #if defined(__TBLITE_GXTB)
       IF (use_gxtb_gamma) THEN
@@ -12216,16 +12223,18 @@ CONTAINS
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: ks_matrix
 
 #if defined(__TBLITE)
-      INTEGER                                           :: i, im, ispin, ikind, iatom, jatom, irow, icol, img, slot
-      INTEGER                                           :: nimg, nspin, nsgf, natorb, natom_kind, ndip, nquad
+      INTEGER                                            :: i, im, ispin, ikind, iatom, jatom, &
+                                                            irow, icol, img, slot
+      INTEGER                                            :: nimg, nspin, nsgf, natorb, natom_kind, &
+                                                            ndip, nquad
 #if defined(__TBLITE_GXTB)
-      INTEGER                                           :: first_i, first_j, is, ni, nj
+      INTEGER                                            :: first_i, first_j, is, ni, nj
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: ksblock
 #endif
-      INTEGER, DIMENSION(3)                             :: cell
-      INTEGER, DIMENSION(25)                            :: nao
-      INTEGER, DIMENSION(:, :, :), POINTER              :: cell_to_index
-      LOGICAL                                           :: found
+      INTEGER, DIMENSION(3)                              :: cell
+      INTEGER, DIMENSION(25)                             :: nao
+      INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
+      LOGICAL                                            :: found
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: sblock
       REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: vat
       REAL(KIND=dp), DIMENSION(:, :, :), ALLOCATABLE     :: vsh, vmp
@@ -12410,10 +12419,13 @@ CONTAINS
 #if defined(__TBLITE)
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'tb_get_multipole'
 
-      INTEGER                                           :: handle, nimg, maxsgf, img, i, idx, slot, ic, im
-      INTEGER                                           :: ikind, jkind, iatom, jatom, irow, icol, ityp, jtyp
-      INTEGER                                           :: iset, jset, inda, indb, ia, ib, ij, ni, nj
-      LOGICAL                                           :: do_kpoints
+      INTEGER                                            :: handle, nimg, maxsgf, img, i, idx, &
+                                                            slot, ic, im
+      INTEGER                                            :: ikind, jkind, iatom, jatom, irow, &
+                                                            icol, ityp, jtyp
+      INTEGER                                            :: iset, jset, inda, indb, ia, ib, ij, &
+                                                            ni, nj
+      LOGICAL                                            :: do_kpoints
       INTEGER, DIMENSION(3)                              :: cell
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
       REAL(KIND=dp)                                      :: r2
@@ -12850,7 +12862,8 @@ CONTAINS
       TYPE(tblite_type), POINTER                         :: tb
 
 #if defined(__TBLITE_GXTB)
-      INTEGER                                            :: acp_mode, img, nao, nimg, nimg_response, nspin
+      INTEGER                                            :: acp_mode, img, nao, nimg, &
+                                                            nimg_response, nspin
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index, response_cell_to_index
       INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: response_index_to_cell
@@ -12875,7 +12888,7 @@ CONTAINS
       ! Re-evaluating the shared integral derivative with independently allocated work arrays can
       ! select different small-matrix kernels, so the final derivative oracle uses a roundoff-level
       ! architecture-portable gate.
-      REAL(KIND=dp), PARAMETER                           :: acp_derivative_gate = 1.0E-7_dp
+      REAL(KIND=dp), PARAMETER :: acp_derivative_gate = 1.0E-7_dp
       TYPE(acp_image_type)                               :: acp_qualification_images
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_p, matrix_s, matrix_w
@@ -13775,7 +13788,6 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief save stress tensor
 !> \param qs_env ...
-!> \param tb ...
 ! **************************************************************************************************
    SUBROUTINE tb_zero_force(qs_env)
 
@@ -13807,6 +13819,11 @@ CONTAINS
 
    END SUBROUTINE tb_zero_force
 
+! **************************************************************************************************
+!> \brief ...
+!> \param qs_env ...
+!> \param tb ...
+! **************************************************************************************************
    SUBROUTINE tb_add_stress(qs_env, tb)
 
       TYPE(qs_environment_type)                          :: qs_env
