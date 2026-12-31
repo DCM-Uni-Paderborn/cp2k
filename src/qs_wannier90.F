@@ -35,10 +35,12 @@ MODULE qs_wannier90
                                               dbcsr_deallocate_matrix_set
    USE cp_files,                        ONLY: close_file,&
                                               open_file
-   USE cp_fm_types, ONLY: cp_fm_create, cp_fm_release, cp_fm_type
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
+   USE cp_fm_types,                     ONLY: cp_fm_create,&
+                                              cp_fm_release,&
+                                              cp_fm_type
    USE cp_log_handling,                 ONLY: cp_get_default_logger,&
                                               cp_logger_get_default_io_unit,&
                                               cp_logger_type
@@ -373,9 +375,9 @@ CONTAINS
       TYPE(cp_cfm_type)                                  :: fmk1_cfm, fmk2_cfm, mmn_cfm, omat_cfm, &
                                                             tmp_cfm
       TYPE(cp_cfm_type), POINTER                         :: cmo_coeff_source
-      TYPE(cp_fm_type) :: mat_real
       TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct_ao, matrix_struct_mmn, &
                                                             matrix_struct_work
+      TYPE(cp_fm_type)                                   :: mat_real
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks, matrix_s, soc_matrices
       TYPE(dbcsr_type), POINTER                          :: cmatrix, cmatrix_full, loop_imag, &
                                                             loop_real, rmatrix, rmatrix_full
