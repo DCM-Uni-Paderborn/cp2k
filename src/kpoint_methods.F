@@ -27,8 +27,7 @@ MODULE kpoint_methods
                                               cp_cfm_get_submatrix,&
                                               cp_cfm_release,&
                                               cp_cfm_to_cfm,&
-                                              cp_cfm_type,&
-                                              cp_fm_to_cfm
+                                              cp_cfm_type
    USE cp_control_types,                ONLY: hairy_probes_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_copy, dbcsr_create, dbcsr_deallocate_matrix, dbcsr_distribution_get, &
@@ -40,10 +39,8 @@ MODULE kpoint_methods
    USE cp_dbcsr_contrib,                ONLY: dbcsr_dot_batch
    USE cp_dbcsr_cp2k_link,              ONLY: cp_dbcsr_alloc_block_from_nbl,&
                                               cp_dbcsr_create_set_from_nbl
-   USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
-                                              copy_fm_to_dbcsr,&
-                                              dbcsr_deallocate_matrix_set,&
-                                              dbcsr_fm_copy_plan_type
+   USE cp_dbcsr_operations,             ONLY: copy_fm_to_dbcsr,&
+                                              dbcsr_deallocate_matrix_set
    USE cp_dbcsr_redistribution,         ONLY: cp_array_to_dbcsr_blocks
    USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale
    USE cp_fm_pool_types,                ONLY: cp_fm_pool_p_type,&
@@ -176,7 +173,7 @@ MODULE kpoint_methods
    PUBLIC :: kpoint_smearing_edge_status
    PUBLIC :: kpoint_density_matrices, kpoint_density_transform, calibrate_symmetry_phases
    PUBLIC :: kpoint_ot_energy_weighted_density
-   PUBLIC :: rskp_transform, rsmat_to_kp, lowdin_kp_trans, lowdin_kp_mo_coeff
+   PUBLIC :: rskp_transform, lowdin_kp_trans, lowdin_kp_mo_coeff
    PUBLIC :: bvk_wigner_seitz_weights, bvk_wigner_seitz_weights_scale_images
    PUBLIC :: bvk_supercell_from_images, bvk_supercell_to_images
 
@@ -2022,79 +2019,6 @@ CONTAINS
    END SUBROUTINE kpoint_density_matrix_job
 
 ! **************************************************************************************************
-!> \brief Bloch sum M_μν(k) of the real-space image matrices M_μν(R) at one k point
-!>        (rskp_transform), as a complex full matrix
-!> \param mat_rs image matrices M_μν(R), indexed (spin, image)
-!> \param ispin spin of M
-!> \param xkp k point in reciprocal fractional coordinates
-!> \param cell_to_index_scf image index of every cell R
-!> \param sab_nl neighbour list of the sparsity pattern of M
-!> \param fm_work_real work matrix of the AO x AO layout of cfm_kp, holds Re M_μν(k)
-!> \param fm_work_imag work matrix of the AO x AO layout of cfm_kp, holds Im M_μν(k)
-!> \param cfm_kp M_μν(k)
-!> \param imag_rs_mat M_μν(R) is the imaginary part of a Hermitian matrix (default .FALSE.)
-!> \param copy_plans DBCSR -> fm routing of the real and imaginary part, reused by a caller that
-!>        loops over k points
-! **************************************************************************************************
-   SUBROUTINE rsmat_to_kp(mat_rs, ispin, xkp, cell_to_index_scf, sab_nl, fm_work_real, fm_work_imag, &
-                          cfm_kp, imag_rs_mat, copy_plans)
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: mat_rs
-      INTEGER                                            :: ispin
-      REAL(KIND=dp), DIMENSION(3)                        :: xkp
-      INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index_scf
-      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         POINTER                                         :: sab_nl
-      TYPE(cp_fm_type), INTENT(INOUT)                    :: fm_work_real, fm_work_imag
-      TYPE(cp_cfm_type)                                  :: cfm_kp
-      LOGICAL, OPTIONAL                                  :: imag_rs_mat
-      TYPE(dbcsr_fm_copy_plan_type), INTENT(INOUT), &
-         OPTIONAL                                        :: copy_plans(2)
-
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rsmat_to_kp'
-
-      INTEGER                                            :: handle
-      LOGICAL                                            :: imag_rs_mat_private
-      TYPE(dbcsr_type), POINTER                          :: cmat, rmat
-
-      CALL timeset(routineN, handle)
-
-      ALLOCATE (rmat, cmat)
-
-      imag_rs_mat_private = .FALSE.
-      IF (PRESENT(imag_rs_mat)) imag_rs_mat_private = imag_rs_mat
-
-      IF (imag_rs_mat_private) THEN
-         CALL dbcsr_create(rmat, template=mat_rs(1, 1)%matrix, matrix_type=dbcsr_type_antisymmetric)
-         CALL dbcsr_create(cmat, template=mat_rs(1, 1)%matrix, matrix_type=dbcsr_type_symmetric)
-      ELSE
-         CALL dbcsr_create(rmat, template=mat_rs(1, 1)%matrix, matrix_type=dbcsr_type_symmetric)
-         CALL dbcsr_create(cmat, template=mat_rs(1, 1)%matrix, matrix_type=dbcsr_type_antisymmetric)
-      END IF
-      CALL cp_dbcsr_alloc_block_from_nbl(rmat, sab_nl)
-      CALL cp_dbcsr_alloc_block_from_nbl(cmat, sab_nl)
-
-      CALL dbcsr_set(rmat, 0.0_dp)
-      CALL dbcsr_set(cmat, 0.0_dp)
-      CALL rskp_transform(rmatrix=rmat, cmatrix=cmat, rsmat=mat_rs, ispin=ispin, &
-                          xkp=xkp, cell_to_index=cell_to_index_scf, sab_nl=sab_nl)
-
-      IF (PRESENT(copy_plans)) THEN
-         CALL copy_dbcsr_to_fm(rmat, fm_work_real, copy_plans(1), check_plan=.TRUE.)
-         CALL copy_dbcsr_to_fm(cmat, fm_work_imag, copy_plans(2), check_plan=.TRUE.)
-      ELSE
-         CALL copy_dbcsr_to_fm(rmat, fm_work_real)
-         CALL copy_dbcsr_to_fm(cmat, fm_work_imag)
-      END IF
-      CALL cp_fm_to_cfm(fm_work_real, fm_work_imag, cfm_kp)
-
-      CALL dbcsr_deallocate_matrix(rmat)
-      CALL dbcsr_deallocate_matrix(cmat)
-
-      CALL timestop(handle)
-
-   END SUBROUTINE rsmat_to_kp
-
-! **************************************************************************************************
 !> \brief Calculate Lowdin transformation of density matrix S^1/2 P S^1/2
 !>        Integrate diagonal elements over k-points to get Lowdin charges
 !> \param kpoint    kpoint environment
@@ -2206,11 +2130,12 @@ CONTAINS
 !> \param sab_nl ...
 !> \param fmwork  FM work matrices (kpoint group)
 !> \param for_aux_fit ...
-!> \param pmat_ext Optional external FMs by local k point, real/imaginary component and spin.
+!> \param pmat_ext Optional external real FMs by local k point and spin.
 !> \param overlap_rs ...
 !> \param mixed_aux_orb ...
 !> \param add_weights if present, add weighted blocks to denmat. Weights follow sab_nl.
-!> \param cpmat_ext Optional external complex FMs by local k point and spin.
+!> \param cpmat_ext Optional external complex FMs by local k point and first index of denmat (spin,
+!>        or x, y, z of the spin-orbit matrices).
 ! **************************************************************************************************
    SUBROUTINE kpoint_density_transform(kpoint, denmat, wtype, tempmat, sab_nl, fmwork, for_aux_fit, &
                                        pmat_ext, overlap_rs, mixed_aux_orb, add_weights, cpmat_ext)
@@ -2223,8 +2148,7 @@ CONTAINS
          POINTER                                         :: sab_nl
       TYPE(cp_fm_type), DIMENSION(:), INTENT(IN), TARGET :: fmwork
       LOGICAL, OPTIONAL                                  :: for_aux_fit
-      TYPE(cp_fm_type), DIMENSION(:, :, :), INTENT(IN), &
-         OPTIONAL                                        :: pmat_ext
+      TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: pmat_ext(:, :)
       TYPE(dbcsr_p_type), DIMENSION(:, :), OPTIONAL, &
          POINTER                                         :: overlap_rs
       LOGICAL, OPTIONAL                                  :: mixed_aux_orb
@@ -2236,8 +2160,8 @@ CONTAINS
       INTEGER                                            :: handle, ik, ikp, ispin, kplocal, nimg, &
                                                             nkp, nspin
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
-      LOGICAL                                            :: aux_fit, compatible, do_symmetric, &
-                                                            local, mixed_aux_orb_local, regular_fft
+      LOGICAL                                            :: aux_fit, do_symmetric, local, &
+                                                            mixed_aux_orb_local, regular_fft
       TYPE(dbcsr_p_type), DIMENSION(2)                   :: components
       TYPE(dbcsr_type), POINTER                          :: cpmat, rpmat
       TYPE(kp_matrix_view_type), ALLOCATABLE             :: source(:, :)
@@ -2284,7 +2208,12 @@ CONTAINS
       ELSE
          kp => kpoint%kp_env
       END IF
-      nspin = SIZE(kp(1)%mos)
+      IF (PRESENT(cpmat_ext)) THEN
+         nspin = SIZE(cpmat_ext, 2)
+      ELSE
+         nspin = SIZE(kp(1)%mos)
+      END IF
+      CPASSERT(SIZE(denmat, 1) >= nspin)
       nimg = SIZE(denmat, 2)
       CALL kp_transform_plan_create(transform_plan, sab_nl, cell_to_index, nimg, &
                                     group_entries=.TRUE., add_weights=add_weights)
@@ -2293,7 +2222,10 @@ CONTAINS
       kplocal = kpoint%kp_range(2) - kpoint%kp_range(1) + 1
       IF (PRESENT(cpmat_ext)) THEN
          CPASSERT(.NOT. PRESENT(pmat_ext))
-         CPASSERT(ALL(SHAPE(cpmat_ext) == [kplocal, nspin]))
+         CPASSERT(SIZE(cpmat_ext, 1) == kplocal)
+      ELSE IF (PRESENT(pmat_ext)) THEN
+         CPASSERT(kpoint%use_real_wfn)
+         CPASSERT(ALL(SHAPE(pmat_ext) == [kplocal, nspin]))
       END IF
       ALLOCATE (source(kplocal, nspin))
       DO ispin = 1, nspin
@@ -2303,15 +2235,8 @@ CONTAINS
                   src%matrix_struct => cpmat_ext(ikp, ispin)%matrix_struct
                   src%z => cpmat_ext(ikp, ispin)%local_data
                ELSE IF (PRESENT(pmat_ext)) THEN
-                  src%matrix_struct => pmat_ext(ikp, 1, ispin)%matrix_struct
-                  src%re => pmat_ext(ikp, 1, ispin)%local_data
-                  IF (.NOT. kpoint%use_real_wfn) THEN
-                     compatible = cp_fm_struct_equivalent(src%matrix_struct, pmat_ext(ikp, 2, ispin)%matrix_struct)
-                     compatible = compatible .AND. ALL(src%matrix_struct%first_p_pos == &
-                                                       pmat_ext(ikp, 2, ispin)%matrix_struct%first_p_pos)
-                     CPASSERT(compatible)
-                     src%im => pmat_ext(ikp, 2, ispin)%local_data
-                  END IF
+                  src%matrix_struct => pmat_ext(ikp, ispin)%matrix_struct
+                  src%re => pmat_ext(ikp, ispin)%local_data
                ELSE
                   src%matrix_struct => kp(ikp)%density_struct
                   IF (kpoint%use_real_wfn) THEN
@@ -2907,7 +2832,7 @@ CONTAINS
       inter => kpoint%para_env_inter_kp
       local = para_env%num_pe == 1
       kplocal = SIZE(source, 1)
-      nc = MERGE(2, 1, ASSOCIATED(source(1, 1)%z) .OR. ASSOCIATED(source(1, 1)%im))
+      nc = MERGE(2, 1, ASSOCIATED(source(1, 1)%z))
       fms => source(1, 1)%matrix_struct
       same_layout = .TRUE.
       DO ispin = 1, SIZE(source, 2)
@@ -3078,7 +3003,7 @@ CONTAINS
       ngroup = inter%num_pe
       mine = inter%mepos + 1
       local_k = SIZE(source)
-      nc = MERGE(2, 1, ASSOCIATED(source(1)%z) .OR. ASSOCIATED(source(1)%im))
+      nc = MERGE(2, 1, ASSOCIATED(source(1)%z))
       tile_size = INT(nrow, int_8)*ncol
       ! Avoid default-integer overflow, including float-rounded partition limits.
       nel = 0
@@ -3139,7 +3064,7 @@ CONTAINS
          ! Read each k-point in column segments, skipping FM padding. Each
          ! destination receives its pencils in k-major order.
 !$OMP PARALLEL DO COLLAPSE(2) DEFAULT(NONE) SCHEDULE(STATIC) &
-!$OMP SHARED(source, sendbuf, scount, sdispl, ranges, batch, width, nc, nrow, local_k, ngroup) &
+!$OMP SHARED(source, sendbuf, scount, sdispl, ranges, batch, width, nrow, local_k, ngroup) &
 !$OMP PRIVATE(first, i, j, pos, left, length)
          DO ikp = 1, local_k
             DO group = 1, ngroup
@@ -3153,9 +3078,6 @@ CONTAINS
                   length = MIN(left, nrow - i + 1)
                   IF (ASSOCIATED(source(ikp)%z)) THEN
                      sendbuf(pos:pos + length - 1) = source(ikp)%z(i:i + length - 1, j)
-                  ELSE IF (nc == 2) THEN
-                     sendbuf(pos:pos + length - 1) = CMPLX(source(ikp)%re(i:i + length - 1, j), &
-                                                           source(ikp)%im(i:i + length - 1, j), dp)
                   ELSE
                      sendbuf(pos:pos + length - 1) = CMPLX(source(ikp)%re(i:i + length - 1, j), 0.0_dp, dp)
                   END IF
