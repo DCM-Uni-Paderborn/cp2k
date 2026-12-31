@@ -22,6 +22,7 @@ As such, the following documentation applies to the current CP2K master branch a
 ```{contents} Table of Contents
 ---
 depth: 4
+local:
 ---
 ```
 
@@ -347,7 +348,7 @@ Hints:
 
 Packages: all | ace | cosma | deepmd | dftd4 | dlaf | elpa | gauxc | greenx | hdf5 | libfci |
           libgint | libint2 | libsmeagol | libtorch | libvdwxc | libxs | mimic | openpmd | pexsi | plumed |
-          sirius | spfft | spglib | spla | tblite | trexio | vori 
+          prokyon | sirius | spfft | spglib | spla | tblite | trexio | vori 
 
 Features: cray_pm_accel_energy | cusolver_mp | dbm_gpu | elpa_gpu | grid_gpu | libxc_gpu | fft_gpu |
           spla_gemm_offloading | unified_memory
