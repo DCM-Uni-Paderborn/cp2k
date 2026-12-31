@@ -27,7 +27,8 @@ MODULE kpoint_methods
                                               cp_cfm_get_submatrix,&
                                               cp_cfm_release,&
                                               cp_cfm_to_cfm,&
-                                              cp_cfm_type
+                                              cp_cfm_type,&
+                                              cp_fm_to_cfm
    USE cp_control_types,                ONLY: hairy_probes_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_copy, dbcsr_create, dbcsr_deallocate_matrix, dbcsr_distribution_get, &
@@ -176,6 +177,7 @@ MODULE kpoint_methods
    PUBLIC :: kpoint_star_create, kpoint_star_density, kpoint_star_operator, &
              kpoint_star_symmetrize_guess
    PUBLIC :: kpoint_smearing_edge_status
+   PUBLIC :: kpoint_density_from_components
    PUBLIC :: kpoint_density_matrices, kpoint_density_transform, calibrate_symmetry_phases
    PUBLIC :: kpoint_ot_energy_weighted_density
    PUBLIC :: rskp_transform, lowdin_kp_trans, lowdin_kp_mo_coeff
@@ -2629,6 +2631,56 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE kpoint_density_transform
+
+! **************************************************************************************************
+!> \brief Transform real and imaginary components from a restart or an overlap derivative.
+!> \param kpoint K-point environment
+!> \param denmat Real-space density matrices
+!> \param wtype Select the energy-weighted density
+!> \param tempmat Real-space matrix template
+!> \param sab_nl Neighbour lists
+!> \param fmwork Work matrices
+!> \param pmat_ext Local k point, component and spin
+!> \param overlap_rs Real-space overlap matrices
+! **************************************************************************************************
+   SUBROUTINE kpoint_density_from_components(kpoint, denmat, wtype, tempmat, sab_nl, fmwork, pmat_ext, overlap_rs)
+      TYPE(kpoint_type), POINTER                         :: kpoint
+      TYPE(dbcsr_p_type), DIMENSION(:, :)                :: denmat
+      LOGICAL, INTENT(IN)                                :: wtype
+      TYPE(dbcsr_type), POINTER                          :: tempmat
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: sab_nl
+      TYPE(cp_fm_type), DIMENSION(:), INTENT(IN), TARGET :: fmwork
+      TYPE(cp_fm_type), INTENT(IN)                       :: pmat_ext(:, :, :)
+      TYPE(dbcsr_p_type), DIMENSION(:, :), OPTIONAL, &
+         POINTER                                         :: overlap_rs
+
+      INTEGER                                            :: ik, ispin
+      TYPE(cp_cfm_type), ALLOCATABLE                     :: cpmat(:, :)
+
+      IF (kpoint%use_real_wfn) THEN
+         CPASSERT(SIZE(pmat_ext, 2) == 1)
+         CALL kpoint_density_transform(kpoint, denmat, wtype, tempmat, sab_nl, fmwork, &
+                                       pmat_ext=pmat_ext(:, 1, :), overlap_rs=overlap_rs)
+      ELSE
+         CPASSERT(SIZE(pmat_ext, 2) == 2)
+         ALLOCATE (cpmat(SIZE(pmat_ext, 1), SIZE(pmat_ext, 3)))
+         DO ispin = 1, SIZE(cpmat, 2)
+            DO ik = 1, SIZE(cpmat, 1)
+               CALL cp_cfm_create(cpmat(ik, ispin), pmat_ext(ik, 1, ispin)%matrix_struct)
+               CALL cp_fm_to_cfm(pmat_ext(ik, 1, ispin), pmat_ext(ik, 2, ispin), cpmat(ik, ispin))
+            END DO
+         END DO
+         CALL kpoint_density_transform(kpoint, denmat, wtype, tempmat, sab_nl, fmwork, &
+                                       cpmat_ext=cpmat, overlap_rs=overlap_rs)
+         DO ispin = 1, SIZE(cpmat, 2)
+            DO ik = 1, SIZE(cpmat, 1)
+               CALL cp_cfm_release(cpmat(ik, ispin))
+            END DO
+         END DO
+         DEALLOCATE (cpmat)
+      END IF
+   END SUBROUTINE kpoint_density_from_components
 
 ! **************************************************************************************************
 !> \brief Contract complete image sets of owner-local AO pairs over parallel k-point batches.

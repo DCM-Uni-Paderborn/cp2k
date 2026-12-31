@@ -46,7 +46,7 @@ MODULE kpoint_restart_transfer
                                               dp
    USE kpoint_k_r_trafo_simple,         ONLY: replicate_rs_matrices
    USE kpoint_methods,                  ONLY: calibrate_symmetry_phases,&
-                                              kpoint_density_transform
+                                              kpoint_density_from_components
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_env_type,&
                                               kpoint_sym_type,&
@@ -2515,7 +2515,7 @@ CONTAINS
          END DO
       END DO
 
-      CALL kpoint_density_transform(kpoints, denmat_tmp, .FALSE., &
+      CALL kpoint_density_from_components(kpoints, denmat_tmp, .FALSE., &
                                     tempmat=overlap_rs(1, 1)%matrix, sab_nl=sab_nl, &
                                     fmwork=fmwork, pmat_ext=pmat_tmp)
       need_renormalization = .FALSE.
@@ -2563,7 +2563,7 @@ CONTAINS
       END DO
 
       IF (.NOT. cross_mesh .AND. need_renormalization) THEN
-         CALL kpoint_density_transform(kpoints, denmat_tmp, .FALSE., &
+         CALL kpoint_density_from_components(kpoints, denmat_tmp, .FALSE., &
                                        tempmat=overlap_rs(1, 1)%matrix, sab_nl=sab_nl, &
                                        fmwork=fmwork, pmat_ext=pmat_tmp)
          DO ispin = 1, nspin

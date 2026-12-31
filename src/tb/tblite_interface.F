@@ -220,7 +220,7 @@ MODULE tblite_interface
                               tblite_solver_gvd, tblite_solver_gvr
    USE input_section_types, ONLY: section_vals_val_get, section_vals_get_subs_vals, section_vals_type
    USE kinds, ONLY: default_path_length, default_string_length, dp, int_8
-   USE kpoint_methods, ONLY: calibrate_symmetry_phases, kpoint_density_transform, &
+   USE kpoint_methods, ONLY: calibrate_symmetry_phases, kpoint_density_from_components, &
                              rskp_grid_type, rskp_transform, rskp_transform_grid_extract, &
                              rskp_transform_grid_prepare, rskp_transform_grid_release
    USE kpoint_types, ONLY: get_kpoint_info, kind_rotmat_type, kpoint_env_type, &
@@ -8878,7 +8878,7 @@ CONTAINS
       DO ic = 1, nc
          CALL fm_pool_create_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
-      CALL kpoint_density_transform(kpoints, exchange_w_rs, .TRUE., &
+      CALL kpoint_density_from_components(kpoints, exchange_w_rs, .TRUE., &
                                     matrix_s(1, 1)%matrix, sab_nl, fmwork, &
                                     pmat_ext=pmat_ext, overlap_rs=matrix_s)
       DO ic = 1, nc
@@ -9214,7 +9214,7 @@ CONTAINS
       DO ic = 1, nc
          CALL fm_pool_create_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
-      CALL kpoint_density_transform(kpoints, exchange_w_rs, .TRUE., &
+      CALL kpoint_density_from_components(kpoints, exchange_w_rs, .TRUE., &
                                     matrix_s(1, 1)%matrix, sab_nl, fmwork, &
                                     pmat_ext=pmat_ext, overlap_rs=matrix_s)
       DO ic = 1, nc
@@ -10264,7 +10264,7 @@ CONTAINS
       DO ic = 1, nc
          CALL fm_pool_create_fm(ao_ao_fm_pool, fmwork(ic))
       END DO
-      CALL kpoint_density_transform(kpoints, exchange_w_rs, .TRUE., &
+      CALL kpoint_density_from_components(kpoints, exchange_w_rs, .TRUE., &
                                     matrix_s(1, 1)%matrix, sab_nl, fmwork, &
                                     pmat_ext=pmat_ext, overlap_rs=matrix_s)
       DO ic = 1, nc
