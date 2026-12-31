@@ -33,6 +33,7 @@ MODULE gw_utils
    USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
                                               cp_blacs_env_type
    USE cp_cfm_basic_linalg,             ONLY: cp_cfm_gemm,&
+                                              cp_cfm_scale_and_add,&
                                               cp_cfm_solve
    USE cp_cfm_types,                    ONLY: cp_cfm_create,&
                                               cp_cfm_get_info,&
@@ -69,10 +70,11 @@ MODULE gw_utils
         dbt_clear, dbt_create, dbt_destroy, dbt_filter, dbt_iterator_blocks_left, &
         dbt_iterator_next_block, dbt_iterator_start, dbt_iterator_stop, dbt_iterator_type, &
         dbt_mp_environ_pgrid, dbt_pgrid_create, dbt_pgrid_destroy, dbt_pgrid_type, dbt_type
-   USE gw_gamma_q0_corr,                ONLY: q0_corr_ao_form_factors,&
-                                              q0_corr_ao_head_wanted,&
-                                              q0_corr_commutator_matrices
-   USE gw_gamma_q0_corr_types,          ONLY: q0_corr_type
+   USE gw_gamma_q0_corr,                ONLY: q0_corr_commutator_matrices
+   USE gw_gamma_q0_corr_types,          ONLY: q0_corr_bulk,&
+                                              q0_corr_slab,&
+                                              q0_corr_type,&
+                                              q0_corr_wire
    USE gw_ri_rs_Gamma_q0_corr_kernels,  ONLY: q0_corr_slab_axes
    USE gw_ri_rs_kp_q0_corr,             ONLY: prepare_ri_rs_gamma_correction
    USE gw_utils_compute_V_and_W,        ONLY: get_V_tr_R,&
@@ -137,8 +139,11 @@ MODULE gw_utils
    USE post_scf_bandstructure_utils,    ONLY: G_occ_vir_column_factors,&
                                               compute_xkp,&
                                               gw_flavour_label,&
+                                              hfx_matrix_minus_fourier_sum,&
                                               prepare_bandstructure_transform,&
                                               states_below_chemical_potential
+   USE pw_env_types,                    ONLY: pw_env_retain,&
+                                              pw_env_type
    USE qs_energy_types,                 ONLY: qs_energy_type
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_env_part_release,&
@@ -220,9 +225,8 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'create_and_init_bs_env_for_gw'
 
       INTEGER                                            :: handle
-      LOGICAL                                            :: keep_gapw_env
       TYPE(cp_logger_type), POINTER                      :: logger
-      TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(section_vals_type), POINTER                   :: input
 
       CALL timeset(routineN, handle)
@@ -234,15 +238,6 @@ CONTAINS
       CALL set_electronic_temperature_and_chemical_potential(qs_env, bs_env)
 
       CALL read_gw_input_parameters(qs_env, bs_env, bs_sec, rpa_sec)
-
-      ! GPW slab with the Γ-point W: the head and zone remainder of the 2D Γ-point correction
-      ! enter Σ^c in the AO basis, not W, so W(iω = 0) of PROPERTIES%BSE lacks them
-      bs_env%q0_corr%ao_head = q0_corr_ao_head_wanted(qs_env, bs_env)
-      IF (bs_env%q0_corr%ao_head .AND. bs_env%keep_W_freq_zero) THEN
-         CALL cp_abort(__LOCATION__, "Gamma-only GW of a slab with GPW: BSE is not available, "// &
-                       "because the 2D Gamma-point correction is added to the self-energy and "// &
-                       "W at zero frequency does not contain it.")
-      END IF
 
       CALL print_header_and_input_parameters(bs_env)
 
@@ -336,27 +331,25 @@ CONTAINS
             CALL dbcsr_deallocate_matrix_set(bs_env%q0_corr%mat_commutator)
          END IF
          CALL q0_corr_commutator_matrices(qs_env, bs_env%q0_corr%mat_commutator)
-         ! GPW slab: E^n = ⟨ϕ_λ| e^{−nκ|z − z_s|} |ϕ_σ⟩, n = 1, 2, on the SCF grid (released below)
-         IF (bs_env%q0_corr%ao_head) CALL q0_corr_ao_form_factors(qs_env, bs_env)
       END IF
 
       ! Free memory in qs_env. SCF real-space grids, task  lists, neighbor
       ! lists and work arrays on large systems hold GBs per rank for the whole run.
-      ! Not required by GW. LDOS, RT-BSE and the GAPW MO cubes of static COHSEX QP_UPDATE
-      ! (DFT%PRINT%MO_CUBES; the GPW cubes use private grids) still need this information.
+      ! Not required by GW. LDOS and RT-BSE still need this information, the MO cubes of static COHSEX
+      ! QP_UPDATE (DFT%PRINT%MO_CUBES) only the plane-wave grids.
       !
       ! Recommendation in case of memory issues: first perform GW calculation without calculating
       !                                          LDOS (to save memory). Then, use GW restart files
       !                                          in a subsequent calculation to calculate the LDOS
-      keep_gapw_env = .FALSE.
       IF (bs_env%cohsex_flavor == cohsex_qp_update) THEN
-         CALL get_qs_env(qs_env, input=input, dft_control=dft_control)
+         CALL get_qs_env(qs_env, input=input, pw_env=pw_env)
          logger => cp_get_default_logger()
-         keep_gapw_env = dft_control%qs_control%gapw .AND. &
-                         cp_print_key_should_output(logger%iter_info, input, &
-                                                    "DFT%PRINT%MO_CUBES") /= 0
+         IF (cp_print_key_should_output(logger%iter_info, input, "DFT%PRINT%MO_CUBES") /= 0) THEN
+            CALL pw_env_retain(pw_env)
+            bs_env%pw_env_MO_cubes => pw_env
+         END IF
       END IF
-      IF (.NOT. bs_env%do_ldos .AND. .NOT. PRESENT(rpa_sec) .AND. .NOT. keep_gapw_env .AND. &
+      IF (.NOT. bs_env%do_ldos .AND. .NOT. PRESENT(rpa_sec) .AND. &
           bs_env%rtp_method /= rtp_method_bse .AND. &
           bs_env%rtp_method /= rtp_method_bse_linearized) THEN
          CALL qs_env_part_release(qs_env)
@@ -487,6 +480,19 @@ CONTAINS
       CASE DEFAULT
          bs_env%gamma_point_W = .FALSE.
       END SELECT
+
+      ! Γ-point correction for the Γ-point W: wire (E_1 Coulomb over the repeat L), slab (2π/q head
+      ! over the layer area) or bulk (4π/q² head over the cell volume)
+      IF (bs_env%gamma_point_W) THEN
+         SELECT CASE (COUNT(bs_env%periodic /= 0))
+         CASE (1)
+            bs_env%q0_corr%geometry = q0_corr_wire
+         CASE (2)
+            bs_env%q0_corr%geometry = q0_corr_slab
+         CASE (3)
+            bs_env%q0_corr%geometry = q0_corr_bulk
+         END SELECT
+      END IF
 
       CALL section_vals_val_get(chi_sec, "NUM_TIME_FREQ_POINTS", i_val=bs_env%num_time_freq_points)
       CALL section_vals_val_get(chi_sec, "EPS_FILTER", r_val=bs_env%eps_filter)
@@ -625,7 +631,7 @@ CONTAINS
       END IF
       ! Γ-point W of a slab (periodic axes i_par, normal i_normal): the periodic cell vectors lie
       ! in the layer, |(a_{i_par(k)})_{i_normal}| ≤ eps_slab_plane |a_{i_par(k)}|, k = 1, 2
-      IF (bs_env%gamma_point_W .AND. COUNT(bs_env%periodic == 1) == 2) THEN
+      IF (bs_env%q0_corr%geometry == q0_corr_slab) THEN
          CALL q0_corr_slab_axes(bs_env%periodic, i_par, i_normal)
          DO k = 1, 2
             IF (ABS(bs_env%hmat(i_normal, i_par(k))) > eps_slab_plane*NORM2(bs_env%hmat(:, i_par(k)))) THEN
@@ -638,7 +644,7 @@ CONTAINS
       ! Γ-point W: W = W(q = 0) plus the Γ-point head-and-wing correction
       ! (gw_ri_rs_Gamma_q0_corr), so KPOINTS_W must be 1 1 1 or the input default
       ! -1 -1 -1. No RT-BSE on top: RT-BSE is set up for non-periodic cells only, and in 3D the
-      ! head and wings enter Σ^c (q0_corr_sigma_shifts), not W(iω = 0).
+      ! head and wings enter Σ^c (q0_corr_sigma_shifts), in 2D the head too, not W(iω = 0).
       IF (bs_env%gamma_point_W) THEN
          IF (ANY(bs_env%nkp_grid_chi_eps_W_input /= 1) .AND. &
              ANY(bs_env%nkp_grid_chi_eps_W_input /= -1)) THEN
@@ -2469,6 +2475,7 @@ CONTAINS
       TYPE(hfx_type), DIMENSION(:, :), POINTER           :: x_data
       TYPE(kpoint_type), POINTER                         :: kpoints_scf
       TYPE(qs_energy_type), POINTER                      :: energy
+      TYPE(qs_rho_type), POINTER                         :: rho
       TYPE(section_vals_type), POINTER                   :: hf_section, input, xc_fun_admm_aux, &
                                                             xc_fun_admm_primary, xc_section
 
@@ -2552,9 +2559,11 @@ CONTAINS
 
       CASE (tensor_kp, ri_rs_kp)
 
-         ! calculate KS-matrix without XC
+         ! density n(r) of the converged density matrix, KS-matrix without XC
          IF (hf_present) CALL restart_kp_hfx_from_full_density(x_data)
-         CALL build_periodic_ks_with_gapw_density(qs_env)
+         CALL get_qs_env(qs_env, rho=rho)
+         CALL qs_rho_update_rho(rho, qs_env)
+         CALL qs_ks_build_kohn_sham_matrix(qs_env, calculate_forces=.FALSE., just_energy=.FALSE.)
          CALL get_qs_env(qs_env=qs_env, matrix_ks_kp=matrix_ks_kp)
 
          ! Keep H(no XC) on the SCF distribution until the full KS matrix has been rebuilt.
@@ -2594,7 +2603,7 @@ CONTAINS
           bs_env%gw_implementation == ri_rs_kp) THEN
          ! calculate KS-matrix again with XC
          IF (hf_present) CALL restart_kp_hfx_from_full_density(x_data)
-         CALL build_periodic_ks_with_gapw_density(qs_env)
+         CALL qs_ks_build_kohn_sham_matrix(qs_env, calculate_forces=.FALSE., just_energy=.FALSE.)
          CALL get_qs_env(qs_env, matrix_ks_kp=matrix_ks_kp, kpoints=kpoints_scf)
 
          ! V_xc(R) = H(R) - H(no XC, R). Leave the full KS matrix in the SCF environment.
@@ -2603,7 +2612,7 @@ CONTAINS
                CALL dbcsr_add(matrix_v_xc(ispin, img)%matrix, matrix_ks_kp(ispin, img)%matrix, -1.0_dp, 1.0_dp)
             END DO
          END DO
-         CALL trafo_V_xc_R_to_kp(bs_env, kpoints_scf, matrix_v_xc)
+         CALL trafo_V_xc_R_to_kp(qs_env, bs_env, kpoints_scf, matrix_v_xc)
          CALL dbcsr_deallocate_matrix_set(matrix_v_xc)
       END IF
       dft_control%nimages = nimages
@@ -2623,6 +2632,8 @@ CONTAINS
       INTEGER                                            :: i_img, i_spin, irep
 
       DO irep = 1, SIZE(x_data, 1)
+         ! only HF%RI keeps an exchange matrix from the SCF; HF%RI_RS and four-centre exchange have no ri_data
+         IF (.NOT. ASSOCIATED(x_data(irep, 1)%ri_data)) CYCLE
          DO i_img = 1, SIZE(x_data(irep, 1)%ri_data%ks_t, 2)
             DO i_spin = 1, SIZE(x_data(irep, 1)%ri_data%ks_t, 1)
                CALL dbt_clear(x_data(irep, 1)%ri_data%ks_t(i_spin, i_img))
@@ -2632,25 +2643,6 @@ CONTAINS
       END DO
 
    END SUBROUTINE restart_kp_hfx_from_full_density
-
-! **************************************************************************************************
-!> \brief Rebuild a periodic KS matrix with the GAPW density derived from the converged AO density.
-!> \param qs_env ...
-! **************************************************************************************************
-   SUBROUTINE build_periodic_ks_with_gapw_density(qs_env)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-
-      TYPE(dft_control_type), POINTER                    :: dft_control
-      TYPE(qs_rho_type), POINTER                         :: rho
-
-      CALL get_qs_env(qs_env, dft_control=dft_control)
-      IF (dft_control%qs_control%gapw .OR. dft_control%qs_control%gapw_xc) THEN
-         CALL get_qs_env(qs_env, rho=rho)
-         CALL qs_rho_update_rho(rho, qs_env)
-      END IF
-      CALL qs_ks_build_kohn_sham_matrix(qs_env, calculate_forces=.FALSE., just_energy=.FALSE.)
-
-   END SUBROUTINE build_periodic_ks_with_gapw_density
 
 ! **************************************************************************************************
 !> \brief Sets the interaction radii used by the GW calculation.
@@ -3276,10 +3268,10 @@ CONTAINS
          bs_env%all_W_exist = .FALSE.
       END IF
 
-      ! Tensor GW with the 3D Γ-point W or the 2D head in the AO basis: the Γ-point correction of
+      ! Tensor GW with the Γ-point W of a bulk cell or a slab: the Γ-point correction of
       ! Σ^c needs χ(iτ) also when all W(iτ) are read, so χ is still read or computed per time point.
       chi_for_q0_corr = bs_env%gw_implementation == tensor_Gamma .AND. bs_env%gamma_point_W .AND. &
-                        (ALL(bs_env%periodic == 1) .OR. bs_env%q0_corr%ao_head)
+                        bs_env%q0_corr%geometry /= q0_corr_wire
       IF (bs_env%all_W_exist .AND. .NOT. chi_for_q0_corr) THEN
          bs_env%read_chi(:) = .FALSE.
          bs_env%calc_chi(:) = .FALSE.
@@ -3809,11 +3801,13 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Transform the XC potential and project it onto the scalar orbitals at each k point.
+!> \param qs_env exchange data of the Kohn-Sham matrix from which matrix_v_xc was computed
 !> \param bs_env target orbitals and diagonal XC matrix elements
 !> \param kpoints_scf SCF image mapping
 !> \param matrix_v_xc real-space XC potential
 ! **************************************************************************************************
-   SUBROUTINE trafo_V_xc_R_to_kp(bs_env, kpoints_scf, matrix_v_xc)
+   SUBROUTINE trafo_V_xc_R_to_kp(qs_env, bs_env, kpoints_scf, matrix_v_xc)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(kpoint_type), POINTER                         :: kpoints_scf
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_v_xc
@@ -3821,21 +3815,27 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'trafo_V_xc_R_to_kp'
 
       INTEGER                                            :: handle, ikp, ispin
+      TYPE(cp_cfm_type), ALLOCATABLE                     :: cfm_delta_K(:, :)
       TYPE(rskp_prepared_transform_type)                 :: transform
 
       CALL timeset(routineN, handle)
 
+      CALL hfx_matrix_minus_fourier_sum(qs_env, bs_env, bs_env%kpoints_DOS%xkp, cfm_delta_K)
       CALL prepare_bandstructure_transform(transform, matrix_v_xc, kpoints_scf, bs_env)
 
       ALLOCATE (bs_env%v_xc_n(bs_env%n_ao, bs_env%nkp_bs_and_DOS, bs_env%n_spin))
       DO ispin = 1, bs_env%n_spin
          DO ikp = 1, bs_env%nkp_bs_and_DOS
             CALL rskp_transform_evaluate(transform, ispin, ikp, bs_env%kpoints_DOS%xkp, cfm=bs_env%cfm_work_mo)
+            IF (ALLOCATED(cfm_delta_K)) THEN
+               CALL cp_cfm_scale_and_add(z_one, bs_env%cfm_work_mo, z_one, cfm_delta_K(ikp, ispin))
+            END IF
             CALL contract_ABA_diag(bs_env%cfm_mo_coeff_kp(ikp, ispin), bs_env%cfm_work_mo, &
                                    bs_env%v_xc_n(:, ikp, ispin), bs_env%cfm_work_mo_2)
          END DO
       END DO
       CALL rskp_transform_release(transform)
+      CALL cp_cfm_release(cfm_delta_K)
 
       CALL timestop(handle)
 

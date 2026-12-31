@@ -46,8 +46,6 @@ MODULE gw_ri_rs_kp_types
       INTEGER, ALLOCATABLE          :: jobs(:, :), counts(:), mesh_index(:), partner(:), &
                                        partner_slot(:)
       COMPLEX(KIND=dp), ALLOCATABLE :: partner_orbitals(:, :, :, :)
-      INTEGER                       :: first_image(3) = 0, last_image(3) = 0
-      REAL(KIND=dp), ALLOCATABLE    :: image_weights(:, :, :)
    END TYPE sigma_projection_type
 
    ! Work data shared by the periodic GW stages; input settings remain in bs_env.
@@ -137,6 +135,9 @@ MODULE gw_ri_rs_kp_types
       ! AO image operators retained only until the Γ-point correction contraction.
       TYPE(dbcsr_p_type), POINTER               :: gamma_corr_d(:, :) => NULL(), &
                                                    gamma_corr_h(:, :) => NULL(), gamma_corr_s(:, :) => NULL()
+      ! after an SCF with HF%RI_RS: ∂/∂k_α of K_µν(k) - Σ_R e^{ik·R} K_µν(R) at the k points of
+      ! this rank
+      COMPLEX(dp), ALLOCATABLE                  :: dhfx_dk(:, :, :, :, :)
       TYPE(kp_transform_plan_type)              :: gamma_corr_plan, gamma_corr_scf_plan
       INTEGER, POINTER                          :: gamma_corr_index_to_cell(:, :) => NULL(), &
                                                    gamma_corr_cell_to_index(:, :, :) => NULL()
