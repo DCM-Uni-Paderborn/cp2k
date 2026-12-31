@@ -134,7 +134,8 @@ CONTAINS
 
       INTEGER                                            :: i, ii, ispin, j, k, k1, k2, l, ll, m, &
                                                             mb, mo, nr, nset, nsgf, nspins, &
-                                                            projector_index, relativistic, valence_n, z
+                                                            projector_index, relativistic, &
+                                                            valence_n, z
       INTEGER, DIMENSION(0:lmat)                         :: nbb
       INTEGER, DIMENSION(0:lmat, 10)                     :: ncalc, ncore, nelem
       INTEGER, DIMENSION(0:lmat, 100)                    :: set_index, shell_index
