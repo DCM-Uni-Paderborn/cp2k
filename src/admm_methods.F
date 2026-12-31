@@ -28,8 +28,7 @@ MODULE admm_methods
    USE cp_cfm_types,                    ONLY: cp_cfm_create,&
                                               cp_cfm_release,&
                                               cp_cfm_to_cfm,&
-                                              cp_cfm_type,&
-                                              cp_fm_to_cfm
+                                              cp_cfm_type
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_add, dbcsr_copy, dbcsr_create, dbcsr_deallocate_matrix, dbcsr_desymmetrize, &
@@ -323,7 +322,7 @@ CONTAINS
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(cp_cfm_type)                                  :: cpmatrix, cwork_aux_orb
       TYPE(cp_fm_struct_type), POINTER                   :: struct_aux_orb, struct_orb_orb
-      TYPE(cp_fm_type)                                   :: work_aux_orb, work_orb_orb, work_orb_orb2
+      TYPE(cp_fm_type)                                   :: work_aux_orb, work_orb_orb
       TYPE(cp_fm_type), POINTER                          :: mo_coeff, mo_coeff_aux_fit
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: rho_ao
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s, matrix_s_aux_fit, rho_ao_aux, &
@@ -379,30 +378,10 @@ CONTAINS
       nao_orb = admm_env%nao_orb
       nspins = dft_control%nspins
 
-      !Create fm and cfm work matrices, for each KP subgroup
-      CALL cp_fm_struct_create(struct_orb_orb, context=kpoints%blacs_env, para_env=kpoints%para_env_kp, &
-                               nrow_global=nao_orb, ncol_global=nao_orb)
-      CALL cp_fm_create(work_orb_orb, struct_orb_orb)
-      CALL cp_fm_create(work_orb_orb2, struct_orb_orb)
-
-      CALL cp_fm_struct_create(struct_aux_orb, context=kpoints%blacs_env, para_env=kpoints%para_env_kp, &
-                               nrow_global=nao_aux_fit, ncol_global=nao_orb)
-      CALL cp_fm_create(work_aux_orb, struct_aux_orb)
-
-      IF (.NOT. use_real_wfn) THEN
-         CALL cp_cfm_create(cpmatrix, struct_orb_orb)
-         CALL cp_cfm_create(cwork_aux_orb, struct_aux_orb)
-
-      END IF
-
-      CALL cp_fm_struct_release(struct_orb_orb)
-      CALL cp_fm_struct_release(struct_aux_orb)
-
       para_env => kpoints%blacs_env_all%para_env
       kplocal = kp_range(2) - kp_range(1) + 1
 
-      !We querry the maximum absolute value of the KP MOs to see if they are populated at all. If not, we
-      !need to get the KP Pmat from the RS ones (happens at first SCF step, for example)
+      ! Reconstruct P(k) from the real-space guess only when the orbitals are not populated.
       maxval_mos = 0.0_dp
       DO ikp = 1, kplocal
          CALL get_kpoint_env(kpoints%kp_env(ikp), mos=mos_kp)
@@ -417,12 +396,23 @@ CONTAINS
       END DO
       CALL para_env%sum(maxval_mos) !I think para_env is the global one
 
-      pmat_from_rs = .FALSE.
-      IF (maxval_mos < EPSILON(0.0_dp)) pmat_from_rs = .TRUE.
+      pmat_from_rs = maxval_mos < EPSILON(0.0_dp)
 
       !TODO: issue a warning when doing ADMM with ATOMIC guess. If small number of K-points => leads to bad things
 
       IF (pmat_from_rs) THEN
+         CALL cp_fm_struct_create(struct_orb_orb, context=kpoints%blacs_env, para_env=kpoints%para_env_kp, &
+                                  nrow_global=nao_orb, ncol_global=nao_orb)
+         CALL cp_fm_struct_create(struct_aux_orb, context=kpoints%blacs_env, para_env=kpoints%para_env_kp, &
+                                  nrow_global=nao_aux_fit, ncol_global=nao_orb)
+         IF (use_real_wfn) THEN
+            CALL cp_fm_create(work_orb_orb, struct_orb_orb)
+            CALL cp_fm_create(work_aux_orb, struct_aux_orb)
+         ELSE
+            CALL cp_cfm_create(cpmatrix, struct_orb_orb)
+            CALL cp_cfm_create(cwork_aux_orb, struct_aux_orb)
+         END IF
+
          ! A restarted P(R) comes from k-points and repeats itself in every Born-von Karman supercell
          NULLIFY (rho_ao_orb_ws)
          CALL dbcsr_allocate_matrix_set(rho_ao_orb_ws, nspins, SIZE(rho_ao_orb, 2))
@@ -435,27 +425,18 @@ CONTAINS
          END DO
          CALL bvk_wigner_seitz_weights_scale_images(rho_ao_orb_ws, sab_kp, kpoints)
          CALL rskp_transform_prepare(transform, rho_ao_orb_ws, [(irow, irow=1, nspins)], sab_kp, &
-                                     kpoints%cell_to_index, work_orb_orb%matrix_struct, &
+                                     kpoints%cell_to_index, struct_orb_orb, &
                                      kpoints%blacs_env_all%para_env, kpoints%para_env_kp, &
                                      kpoints%para_env_inter_kp, kpoints%rskp_transform, kpoints%xkp, &
                                      kpoints%nkp_grid, kpoints%kp_dist)
+         CALL cp_fm_struct_release(struct_orb_orb)
+         CALL cp_fm_struct_release(struct_aux_orb)
          CALL dbcsr_deallocate_matrix_set(rho_ao_orb_ws)
       END IF !pmat_from_rs
 
-      DO ik = 1, SIZE(kpoints%xkp, 2)
+      DO ik = kp_range(1), kp_range(2)
+         ikp = ik - kp_range(1) + 1
          DO ispin = 1, nspins
-            ikp = ik - kp_range(1) + 1
-            IF (pmat_from_rs) THEN
-               IF (use_real_wfn) THEN
-                  CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, &
-                                               fm_re=work_orb_orb)
-               ELSE
-                  CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, &
-                                               fm_re=work_orb_orb, fm_im=work_orb_orb2)
-                  IF (ikp >= 1 .AND. ikp <= kplocal) CALL cp_fm_to_cfm(work_orb_orb, work_orb_orb2, cpmatrix)
-               END IF
-            END IF
-            IF (ikp < 1 .OR. ikp > kplocal) CYCLE
             IF (use_real_wfn) THEN
 
                nmo = admm_env%nmo(ispin)
@@ -476,7 +457,8 @@ CONTAINS
                occ_num_aux(1:nmo) = occ_num(1:nmo)
 
                IF (pmat_from_rs) THEN
-                  !We project on the AUX basis: P_aux = A * P *A^T
+                  CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, fm_re=work_orb_orb)
+                  ! P_aux = A * P * A^T
                   CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_orb, 1.0_dp, kp%amat, &
                                      work_orb_orb, 0.0_dp, work_aux_orb)
                   CALL parallel_gemm('N', 'T', nao_aux_fit, nao_aux_fit, nao_orb, 1.0_dp, work_aux_orb, &
@@ -501,6 +483,7 @@ CONTAINS
                occ_num_aux(:) = occ_num(:)
 
                IF (pmat_from_rs) THEN
+                  CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, cfm=cpmatrix)
                   CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_orb, z_one, kp%camat, &
                                      cpmatrix, z_zero, cwork_aux_orb)
                   CALL parallel_gemm('N', 'C', nao_aux_fit, nao_aux_fit, nao_orb, z_one, cwork_aux_orb, &
@@ -511,26 +494,21 @@ CONTAINS
          END DO
       END DO
 
-      ! Symmetry is handled by the reduced-grid transform: one P_aux(k) per
-      ! irreducible k-point is expanded with the stored operations and weighted
-      ! by wkp, instead of computing every symmetry-equivalent k-point.
-      IF (.NOT. pmat_from_rs) CALL kpoint_density_matrices(kpoints, for_aux_fit=.TRUE.)
+      IF (pmat_from_rs) THEN
+         CALL rskp_transform_release(transform)
+         CALL cp_fm_release(work_orb_orb)
+         CALL cp_fm_release(work_aux_orb)
+         CALL cp_cfm_release(cpmatrix)
+         CALL cp_cfm_release(cwork_aux_orb)
+      ELSE
+         CALL kpoint_density_matrices(kpoints, for_aux_fit=.TRUE.)
+      END IF
+      ! The reduced-grid transform expands each irreducible P_aux(k) with the stored
+      ! symmetry operations and weights it by wkp.
       CALL kpoint_density_transform(kpoints, rho_ao_aux, .FALSE., &
                                     matrix_s_aux_fit(1, 1)%matrix, sab_aux_fit, &
                                     admm_env%scf_work_aux_fit, for_aux_fit=.TRUE., &
                                     overlap_rs=matrix_s_aux_fit)
-
-      IF (pmat_from_rs) THEN
-         CALL rskp_transform_release(transform)
-      END IF
-
-      CALL cp_fm_release(work_orb_orb)
-      CALL cp_fm_release(work_orb_orb2)
-      CALL cp_fm_release(work_aux_orb)
-      IF (.NOT. use_real_wfn) THEN
-         CALL cp_cfm_release(cpmatrix)
-         CALL cp_cfm_release(cwork_aux_orb)
-      END IF
 
       !ADMMQ, ADMMP, ADMMS
       IF (admm_env%do_admmq .OR. admm_env%do_admmp .OR. admm_env%do_admms) THEN
@@ -929,7 +907,6 @@ CONTAINS
                                1.0_dp, admm_env%C_hat(ispin), admm_env%lambda_inv_sqrt(ispin), 0.0_dp, mo_coeff_aux_fit)
             CALL cp_fm_to_fm(mo_coeff_aux_fit, admm_env%C_hat(ispin))
          ELSE
-            ! Cauchy subspace purification also needs the original metric.
             CALL cp_fm_to_fm(admm_env%lambda(ispin), admm_env%lambda_inv(ispin))
             CALL cp_fm_cholesky_decompose(admm_env%lambda_inv(ispin))
             CALL cp_fm_cholesky_invert(admm_env%lambda_inv(ispin))
@@ -1234,8 +1211,9 @@ CONTAINS
    END SUBROUTINE merge_ks_matrix_cauchy
 
 ! **************************************************************************************************
-!> \brief ...
-!> \param qs_env ...
+!> \brief Back-project the Cauchy subspace correction using the projected orbitals
+!>        and inverse overlap from purify_projected_mos.
+!> \param qs_env Quickstep environment
 ! **************************************************************************************************
    SUBROUTINE merge_ks_matrix_cauchy_subspace(qs_env)
       TYPE(qs_environment_type), POINTER                 :: qs_env
@@ -1244,105 +1222,57 @@ CONTAINS
 
       INTEGER                                            :: handle, ispin, nao_aux_fit, nao_orb, nmo
       TYPE(admm_type), POINTER                           :: admm_env
-      TYPE(cp_fm_type), POINTER                          :: mo_coeff, mo_coeff_aux_fit
+      TYPE(cp_fm_type), POINTER                          :: left_factor, residual, right_factor, sx, &
+                                                            x
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_ks, matrix_ks_aux_fit
       TYPE(dbcsr_type), POINTER                          :: matrix_k_tilde
       TYPE(dft_control_type), POINTER                    :: dft_control
-      TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos, mos_aux_fit
 
       CALL timeset(routineN, handle)
-      NULLIFY (admm_env, dft_control, matrix_ks, matrix_ks_aux_fit, mos, mos_aux_fit, &
-               mo_coeff, mo_coeff_aux_fit)
+      NULLIFY (admm_env, dft_control, matrix_ks, matrix_ks_aux_fit)
+      CALL get_qs_env(qs_env, admm_env=admm_env, dft_control=dft_control, matrix_ks=matrix_ks)
+      CALL get_admm_env(admm_env, matrix_ks_aux_fit=matrix_ks_aux_fit)
 
-      CALL get_qs_env(qs_env, &
-                      admm_env=admm_env, &
-                      dft_control=dft_control, &
-                      matrix_ks=matrix_ks, &
-                      mos=mos)
-      CALL get_admm_env(admm_env, matrix_ks_aux_fit=matrix_ks_aux_fit, mos_aux_fit=mos_aux_fit)
-
+      nao_aux_fit = admm_env%nao_aux_fit
+      nao_orb = admm_env%nao_orb
       DO ispin = 1, dft_control%nspins
-         nao_aux_fit = admm_env%nao_aux_fit
-         nao_orb = admm_env%nao_orb
-         nmo = admm_env%nmo(ispin)
-         CALL get_mo_set(mo_set=mos(ispin), mo_coeff=mo_coeff)
-         CALL get_mo_set(mo_set=mos_aux_fit(ispin), mo_coeff=mo_coeff_aux_fit)
-
-         !! Calculate Lambda^{-2}
-         CALL cp_fm_to_fm(admm_env%lambda(ispin), admm_env%work_nmo_nmo1(ispin))
-         CALL cp_fm_cholesky_decompose(admm_env%work_nmo_nmo1(ispin))
-         CALL cp_fm_cholesky_invert(admm_env%work_nmo_nmo1(ispin))
-         !! Symmetrize the guy
-         CALL cp_fm_uplo_to_full(admm_env%work_nmo_nmo1(ispin), admm_env%lambda_inv2(ispin))
-         !! Take square
-         CALL parallel_gemm('N', 'T', nmo, nmo, nmo, &
-                            1.0_dp, admm_env%work_nmo_nmo1(ispin), admm_env%work_nmo_nmo1(ispin), 0.0_dp, &
-                            admm_env%lambda_inv2(ispin))
-
-         !! ** C_hat = AC
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nao_orb, &
-                            1.0_dp, admm_env%A, mo_coeff, 0.0_dp, &
-                            admm_env%C_hat(ispin))
-
-         !! calc P_tilde from C_hat
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nmo, &
-                            1.0_dp, admm_env%C_hat(ispin), admm_env%lambda_inv(ispin), 0.0_dp, &
-                            admm_env%work_aux_nmo(ispin))
-
-         CALL parallel_gemm('N', 'T', nao_aux_fit, nao_aux_fit, nmo, &
-                            1.0_dp, admm_env%C_hat(ispin), admm_env%work_aux_nmo(ispin), 0.0_dp, &
-                            admm_env%P_tilde(ispin))
-
-         !! ** C_hat*Lambda^{-2}
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nmo, &
-                            1.0_dp, admm_env%C_hat(ispin), admm_env%lambda_inv2(ispin), 0.0_dp, &
-                            admm_env%work_aux_nmo(ispin))
-
-         !! ** C_hat*Lambda^{-2}*C_hat^T
-         CALL parallel_gemm('N', 'T', nao_aux_fit, nao_aux_fit, nmo, &
-                            1.0_dp, admm_env%work_aux_nmo(ispin), admm_env%C_hat(ispin), 0.0_dp, &
-                            admm_env%work_aux_aux)
-
-         !! ** S*C_hat*Lambda^{-2}*C_hat^T
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nao_aux_fit, nao_aux_fit, &
-                            1.0_dp, admm_env%S, admm_env%work_aux_aux, 0.0_dp, &
-                            admm_env%work_aux_aux2)
-
          CALL copy_dbcsr_to_fm(matrix_ks_aux_fit(ispin)%matrix, admm_env%K(ispin))
          CALL cp_fm_uplo_to_full(admm_env%K(ispin), admm_env%work_aux_aux)
 
-         !! ** S*C_hat*Lambda^{-2}*C_hat^T*H_tilde
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nao_aux_fit, nao_aux_fit, &
-                            1.0_dp, admm_env%work_aux_aux2, admm_env%K(ispin), 0.0_dp, &
-                            admm_env%work_aux_aux)
+         nmo = admm_env%nmo(ispin)
+         IF (nmo == 0) THEN
+            CALL cp_fm_set_all(admm_env%ks_to_be_merged(ispin), 0.0_dp)
+            CYCLE
+         END IF
 
-         !! ** P_tilde*S
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nao_aux_fit, nao_aux_fit, &
-                            1.0_dp, admm_env%P_tilde(ispin), admm_env%S, 0.0_dp, &
-                            admm_env%work_aux_aux2)
+         ! X = C_hat Lambda^{-1}. Keep C_hat Lambda^{-2} C_hat^T = X X^T factored.
+         x => admm_env%H(ispin)
+         sx => admm_env%work_aux_nmo(ispin)
+         residual => admm_env%work_aux_nmo2(ispin)
+         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nmo, &
+                            1.0_dp, admm_env%C_hat(ispin), admm_env%lambda_inv(ispin), 0.0_dp, x)
+         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nao_aux_fit, &
+                            1.0_dp, admm_env%S, x, 0.0_dp, sx)
 
-         !! ** -S*C_hat*Lambda^{-2}*C_hat^T*H_tilde*P_tilde*S
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nao_aux_fit, nao_aux_fit, &
-                            -1.0_dp, admm_env%work_aux_aux, admm_env%work_aux_aux2, 0.0_dp, &
-                            admm_env%work_aux_aux3)
+         ! R = (I - S X C_hat^T) K X. Only the middle product is nmo by nmo.
+         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nao_aux_fit, &
+                            1.0_dp, admm_env%K(ispin), x, 0.0_dp, residual)
+         CALL parallel_gemm('T', 'N', nmo, nmo, nao_aux_fit, &
+                            1.0_dp, admm_env%C_hat(ispin), residual, 0.0_dp, admm_env%work_nmo_nmo1(ispin))
+         CALL parallel_gemm('N', 'N', nao_aux_fit, nmo, nmo, &
+                            -1.0_dp, sx, admm_env%work_nmo_nmo1(ispin), 1.0_dp, residual)
 
-         !! ** -S*C_hat*Lambda^{-2}*C_hat^T*H_tilde*P_tilde*S+S*C_hat*Lambda^{-2}*C_hat^T*H_tilde
-         CALL cp_fm_scale_and_add(1.0_dp, admm_env%work_aux_aux3, 1.0_dp, admm_env%work_aux_aux)
-
-         !! first_part*A
-         CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, &
-                            1.0_dp, admm_env%work_aux_aux3, admm_env%A, 0.0_dp, &
-                            admm_env%work_aux_orb)
-
-         !! + first_part^T*A
-         CALL parallel_gemm('T', 'N', nao_aux_fit, nao_orb, nao_aux_fit, &
-                            1.0_dp, admm_env%work_aux_aux3, admm_env%A, 1.0_dp, &
-                            admm_env%work_aux_orb)
-
-         !! A^T*(first+seccond)=H
-         CALL parallel_gemm('T', 'N', nao_orb, nao_orb, nao_aux_fit, &
-                            1.0_dp, admm_env%A, admm_env%work_aux_orb, 0.0_dp, &
-                            admm_env%work_orb_orb)
+         ! A^T (S X R^T + R X^T S) A = U V^T + V U^T, with U = A^T S X and V = A^T R.
+         left_factor => admm_env%work_orb_nmo(ispin)
+         right_factor => admm_env%mo_derivs_tmp(ispin)
+         CALL parallel_gemm('T', 'N', nao_orb, nmo, nao_aux_fit, &
+                            1.0_dp, admm_env%A, sx, 0.0_dp, left_factor)
+         CALL parallel_gemm('T', 'N', nao_orb, nmo, nao_aux_fit, &
+                            1.0_dp, admm_env%A, residual, 0.0_dp, right_factor)
+         CALL parallel_gemm('N', 'T', nao_orb, nao_orb, nmo, &
+                            1.0_dp, left_factor, right_factor, 0.0_dp, admm_env%ks_to_be_merged(ispin))
+         CALL parallel_gemm('N', 'T', nao_orb, nao_orb, nmo, &
+                            1.0_dp, right_factor, left_factor, 1.0_dp, admm_env%ks_to_be_merged(ispin))
 
          NULLIFY (matrix_k_tilde)
          ALLOCATE (matrix_k_tilde)
@@ -1350,16 +1280,9 @@ CONTAINS
                            name='MATRIX K_tilde', &
                            matrix_type=dbcsr_type_symmetric)
 
-         CALL cp_fm_to_fm(admm_env%work_orb_orb, admm_env%ks_to_be_merged(ispin))
-
          CALL dbcsr_copy(matrix_k_tilde, matrix_ks(ispin)%matrix)
          CALL dbcsr_set(matrix_k_tilde, 0.0_dp)
-         CALL copy_fm_to_dbcsr(admm_env%work_orb_orb, matrix_k_tilde, keep_sparsity=.TRUE.)
-
-         CALL parallel_gemm('N', 'N', nao_orb, nmo, nao_orb, &
-                            1.0_dp, admm_env%work_orb_orb, mo_coeff, 0.0_dp, &
-                            admm_env%mo_derivs_tmp(ispin))
-
+         CALL copy_fm_to_dbcsr(admm_env%ks_to_be_merged(ispin), matrix_k_tilde, keep_sparsity=.TRUE.)
          CALL dbcsr_add(matrix_ks(ispin)%matrix, matrix_k_tilde, 1.0_dp, 1.0_dp)
 
          CALL dbcsr_deallocate_matrix(matrix_k_tilde)
@@ -1938,7 +1861,7 @@ CONTAINS
                                                             struct_orb_orb
       TYPE(cp_fm_type)                                   :: work_aux_aux, work_aux_orb
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:)        :: fmwork
-      TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :, :)  :: fm_ks
+      TYPE(cp_fm_type), ALLOCATABLE                      :: fm_ks(:, :)
       TYPE(dbcsr_nbl_pattern_type)                       :: pattern
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
       TYPE(dft_control_type), POINTER                    :: dft_control
@@ -1981,17 +1904,17 @@ CONTAINS
       IF (use_real_wfn) THEN
          CALL cp_fm_create(work_aux_aux, struct_aux_aux)
          CALL cp_fm_create(work_aux_orb, struct_aux_orb)
-         ALLOCATE (fm_ks(kplocal, 1, nspins))
+         ALLOCATE (fm_ks(kplocal, nspins))
          DO ikp = 1, kplocal
             kp => kpoints%kp_aux_env(ikp)
             ik = kp_range(1) + ikp - 1
             DO ispin = 1, nspins
-               CALL cp_fm_create(fm_ks(ikp, 1, ispin), struct_orb_orb)
+               CALL cp_fm_create(fm_ks(ikp, ispin), struct_orb_orb)
                CALL kpoint_operator_evaluate(ctx, ispin, kpoint_slot_ks, ik, fm_re=work_aux_aux)
                CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, &
                                   1.0_dp, work_aux_aux, kp%amat, 0.0_dp, work_aux_orb)
                CALL parallel_gemm('T', 'N', nao_orb, nao_orb, nao_aux_fit, &
-                                  factor, kp%amat, work_aux_orb, 0.0_dp, fm_ks(ikp, 1, ispin))
+                                  factor, kp%amat, work_aux_orb, 0.0_dp, fm_ks(ikp, ispin))
             END DO
          END DO
          CALL cp_fm_release(work_aux_aux)
@@ -2154,7 +2077,8 @@ CONTAINS
 !>        M(R) the orbital images of X^(R) on the SCF k mesh contained in H(R)
 !>        (admm_orbital_ks_images_kp), X^' = X^ with the overlap terms of ADMMQ, ADMMS and ADMMP
 !>        (add_admm_overlap_terms_at_k), and S~(k′), Q(k′) the Bloch sums of the auxiliary and of
-!>        the mixed overlap. On the SCF k mesh, H(k′) is the H(k) of the SCF.
+!>        the mixed overlap. On the SCF k mesh, H(k′) is the H(k) of the SCF up to the error
+!>        of the overlap fit in K^(k′) (hfx_matrices_at_band_kpoints).
 !> \param qs_env ADMM environment and k points of the SCF
 !> \param kpoint band-structure k points with their kp groups
 !> \param matrix_ks Kohn-Sham images H(R) of the SCF, indexed (spin, image)
@@ -2174,14 +2098,12 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'admm_ks_matrices_at_band_kpoints'
 
-      INTEGER                                            :: handle, ik, ikp, img, ispin, kplocal, &
+      INTEGER                                            :: handle, ik, ikp, img, ispin, &
                                                             nao_aux_fit, nao_orb, nimages, nspins
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(cp_cfm_type)                                  :: amat, cK, csmat, cwork_aux_aux, &
                                                             cwork_aux_orb
       TYPE(cp_fm_struct_type), POINTER                   :: struct_aux_aux, struct_aux_orb
-      TYPE(cp_fm_type)                                   :: im_aux_aux, im_aux_orb, re_aux_aux, &
-                                                            re_aux_orb
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER :: matrix_ks_aux_fit, matrix_ks_aux_fit_hfx, &
          matrix_ks_aux_fit_without_hfx, matrix_s_aux_fit, matrix_s_aux_fit_vs_orb
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
@@ -2234,10 +2156,6 @@ CONTAINS
                                nrow_global=nao_aux_fit, ncol_global=nao_aux_fit)
       CALL cp_fm_struct_create(struct_aux_orb, context=kpoint%blacs_env, para_env=kpoint%para_env_kp, &
                                nrow_global=nao_aux_fit, ncol_global=nao_orb)
-      CALL cp_fm_create(re_aux_aux, struct_aux_aux)
-      CALL cp_fm_create(im_aux_aux, struct_aux_aux)
-      CALL cp_fm_create(re_aux_orb, struct_aux_orb)
-      CALL cp_fm_create(im_aux_orb, struct_aux_orb)
       CALL cp_cfm_create(csmat, struct_aux_aux)
       CALL cp_cfm_create(cK, struct_aux_aux)
       CALL cp_cfm_create(cwork_aux_aux, struct_aux_aux)
@@ -2261,30 +2179,20 @@ CONTAINS
                                   kpoint%rskp_transform, kpoint%xkp, kpoint%nkp_grid, &
                                   kpoint%kp_dist)
 
-      kplocal = kpoint%kp_range(2) - kpoint%kp_range(1) + 1
-      DO ik = 1, kpoint%nkp
+      DO ik = kpoint%kp_range(1), kpoint%kp_range(2)
          ikp = ik - kpoint%kp_range(1) + 1
-         CALL rskp_transform_evaluate(transform_overlap, 1, ik, kpoint%xkp, &
-                                      fm_re=re_aux_aux, fm_im=im_aux_aux)
-         CALL rskp_transform_evaluate(transform_mixed_overlap, 1, ik, kpoint%xkp, &
-                                      fm_re=re_aux_orb, fm_im=im_aux_orb)
-         IF (ikp >= 1 .AND. ikp <= kplocal) THEN
-            ! A(k′) = S~(k′)⁻¹ Q(k′)
-            CALL cp_fm_to_cfm(re_aux_aux, im_aux_aux, csmat)
-            CALL cp_cfm_to_cfm(csmat, cK)
-            CALL cp_cfm_cholesky_decompose(cK)
-            CALL cp_cfm_cholesky_invert(cK)
-            CALL cp_cfm_uplo_to_full(cK, cwork_aux_aux)
-            CALL cp_fm_to_cfm(re_aux_orb, im_aux_orb, cwork_aux_orb)
-            CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, z_one, cK, &
-                               cwork_aux_orb, z_zero, amat)
-         END IF
+         CALL rskp_transform_evaluate(transform_overlap, 1, ik, kpoint%xkp, cfm=csmat)
+         CALL rskp_transform_evaluate(transform_mixed_overlap, 1, ik, kpoint%xkp, cfm=cwork_aux_orb)
+         ! A(k′) = S~(k′)⁻¹ Q(k′)
+         CALL cp_cfm_to_cfm(csmat, cK)
+         CALL cp_cfm_cholesky_decompose(cK)
+         CALL cp_cfm_cholesky_invert(cK)
+         CALL cp_cfm_uplo_to_full(cK, cwork_aux_aux)
+         CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, z_one, cK, &
+                            cwork_aux_orb, z_zero, amat)
          DO ispin = 1, nspins
-            CALL rskp_transform_evaluate(transform_ks, ispin, ik, kpoint%xkp, &
-                                         fm_re=re_aux_aux, fm_im=im_aux_aux)
-            IF (ikp < 1 .OR. ikp > kplocal) CYCLE
+            CALL rskp_transform_evaluate(transform_ks, ispin, ik, kpoint%xkp, cfm=cK)
             ! X^'(k′) and A(k′)† X^'(k′) A(k′)
-            CALL cp_fm_to_cfm(re_aux_aux, im_aux_aux, cK)
             CALL cp_cfm_scale_and_add(z_one, cK, z_one, hfx_matrix_aux(ikp, ispin))
             CALL add_admm_overlap_terms_at_k(admm_env, ispin, cK, csmat)
             CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, z_one, cK, amat, &
@@ -2298,10 +2206,6 @@ CONTAINS
       CALL rskp_transform_release(transform_mixed_overlap)
       CALL rskp_transform_release(transform_ks)
       CALL dbcsr_deallocate_matrix_set(matrix_ks_aux_fit_without_hfx)
-      CALL cp_fm_release(re_aux_aux)
-      CALL cp_fm_release(im_aux_aux)
-      CALL cp_fm_release(re_aux_orb)
-      CALL cp_fm_release(im_aux_orb)
       CALL cp_cfm_release(csmat)
       CALL cp_cfm_release(cK)
       CALL cp_cfm_release(cwork_aux_aux)
@@ -2755,8 +2659,7 @@ CONTAINS
       TYPE(cp_fm_struct_type), POINTER                   :: struct_aux_aux, struct_aux_orb
       TYPE(cp_fm_type)                                   :: S_inv, work_aux_aux, work_aux_aux2, &
                                                             work_aux_orb
-      TYPE(cp_fm_type), ALLOCATABLE                      :: fmwork(:)
-      TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :, :)  :: fm_skap, fm_skapa
+      TYPE(cp_fm_type), ALLOCATABLE                      :: fm_skap(:, :), fm_skapa(:, :), fmwork(:)
       TYPE(dbcsr_nbl_pattern_type)                       :: aux_pattern, mixed_pattern
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks_aux_fit, matrix_s_aux_fit, &
                                                             matrix_s_aux_fit_vs_orb, matrix_skap, &
@@ -2831,7 +2734,7 @@ CONTAINS
          CALL cp_fm_create(work_aux_orb, struct_aux_orb)
          CALL cp_fm_create(work_aux_aux2, struct_aux_aux)
          CALL cp_fm_create(S_inv, struct_aux_aux)
-         ALLOCATE (fm_skap(kplocal, 1, nspins), fm_skapa(kplocal, 1, nspins))
+         ALLOCATE (fm_skap(kplocal, nspins), fm_skapa(kplocal, nspins))
       ELSE
          CALL cp_cfm_create(cwork_aux_orb, struct_aux_orb)
          CALL cp_cfm_create(cS_inv, struct_aux_aux)
@@ -2864,8 +2767,8 @@ CONTAINS
 
          DO ispin = 1, nspins
             IF (use_real_wfn) THEN
-               CALL cp_fm_create(fm_skap(ikp, 1, ispin), struct_aux_orb)
-               CALL cp_fm_create(fm_skapa(ikp, 1, ispin), struct_aux_aux)
+               CALL cp_fm_create(fm_skap(ikp, ispin), struct_aux_orb)
+               CALL cp_fm_create(fm_skapa(ikp, ispin), struct_aux_aux)
                CALL rskp_transform_evaluate(transform, ispin, ik, kpoints%xkp, fm_re=work_aux_aux)
                !We need to calculate S^-1*K*A*P and S^-1*K*A*P*A^T
                CALL parallel_gemm('N', 'N', nao_aux_fit, nao_aux_fit, nao_aux_fit, 1.0_dp, S_inv, &
@@ -2874,9 +2777,9 @@ CONTAINS
                                   kp%amat, 0.0_dp, work_aux_orb) ! S^-1 * K * A
                CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_orb, 1.0_dp, work_aux_orb, &
                                   kpoints%kp_env(ikp)%pmat(ispin), 0.0_dp, &
-                                  fm_skap(ikp, 1, ispin)) ! S^-1 * K * A * P
-               CALL parallel_gemm('N', 'T', nao_aux_fit, nao_aux_fit, nao_orb, 1.0_dp, fm_skap(ikp, 1, ispin), &
-                                  kp%amat, 0.0_dp, fm_skapa(ikp, 1, ispin))
+                                  fm_skap(ikp, ispin)) ! S^-1 * K * A * P
+               CALL parallel_gemm('N', 'T', nao_aux_fit, nao_aux_fit, nao_orb, 1.0_dp, fm_skap(ikp, ispin), &
+                                  kp%amat, 0.0_dp, fm_skapa(ikp, ispin))
 
             ELSE
                CALL cp_cfm_create(cfm_skap(ikp, ispin), struct_aux_orb)
@@ -3610,18 +3513,15 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       LOGICAL                                            :: calculate_forces
 
-      INTEGER                                            :: igroup, ik, ikp, kplocal, kpmax, &
-                                                            nao_aux_fit, nao_orb, nkp_groups
+      INTEGER                                            :: ik, ikp, nao_aux_fit, nao_orb
       INTEGER, DIMENSION(2)                              :: kp_range
-      INTEGER, DIMENSION(:, :), POINTER                  :: kp_dist
       LOGICAL                                            :: store_overlap, use_real_wfn
       TYPE(admm_type), POINTER                           :: admm_env
       TYPE(cp_cfm_type)                                  :: cmat_aux_fit, cmat_aux_fit_vs_orb, &
                                                             cwork_aux_fit
       TYPE(cp_fm_struct_type), POINTER                   :: matrix_struct_aux_fit, &
                                                             matrix_struct_aux_fit_vs_orb
-      TYPE(cp_fm_type)                                   :: imat_aux_fit, imat_aux_fit_vs_orb, &
-                                                            rmat_aux_fit, rmat_aux_fit_vs_orb, &
+      TYPE(cp_fm_type)                                   :: rmat_aux_fit, rmat_aux_fit_vs_orb, &
                                                             work_aux_fit
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s_aux_fit, matrix_s_aux_fit_vs_orb
       TYPE(kpoint_env_type), POINTER                     :: kp
@@ -3637,7 +3537,7 @@ CONTAINS
       CALL get_ks_env(qs_env%ks_env, upf_inverse=upf)
       IF (ASSOCIATED(upf)) RETURN
 
-      NULLIFY (kp_dist, para_env_local, admm_env, kp, &
+      NULLIFY (para_env_local, admm_env, kp, &
                kpoints, matrix_s_aux_fit, matrix_s_aux_fit_vs_orb, &
                matrix_struct_aux_fit, matrix_struct_aux_fit_vs_orb, sab_aux_fit, sab_aux_fit_vs_orb)
 
@@ -3647,10 +3547,7 @@ CONTAINS
                         matrix_s_aux_fit_kp=matrix_s_aux_fit, matrix_s_aux_fit_vs_orb_kp=matrix_s_aux_fit_vs_orb)
       store_overlap = admm_env%do_admmp .OR. admm_env%do_admmq .OR. admm_env%do_admms .OR. calculate_forces
 
-      CALL get_kpoint_info(kpoints, use_real_wfn=use_real_wfn, kp_range=kp_range, &
-                           nkp_groups=nkp_groups, kp_dist=kp_dist)
-      kplocal = kp_range(2) - kp_range(1) + 1
-      kpmax = MAXVAL(kp_dist(2, :) - kp_dist(1, :) + 1)
+      CALL get_kpoint_info(kpoints, use_real_wfn=use_real_wfn, kp_range=kp_range)
 
       ! Create matrices local to the k-point groups.
       nao_aux_fit = admm_env%nao_aux_fit
@@ -3659,58 +3556,35 @@ CONTAINS
 
       CALL cp_fm_struct_create(matrix_struct_aux_fit, context=kpoints%blacs_env, para_env=para_env_local, &
                                nrow_global=nao_aux_fit, ncol_global=nao_aux_fit)
-      CALL cp_fm_create(rmat_aux_fit, matrix_struct_aux_fit)
-      IF (use_real_wfn) THEN
-         CALL cp_fm_create(work_aux_fit, matrix_struct_aux_fit)
-      ELSE
-         CALL cp_fm_create(imat_aux_fit, matrix_struct_aux_fit)
-         CALL cp_cfm_create(cwork_aux_fit, matrix_struct_aux_fit)
-         CALL cp_cfm_create(cmat_aux_fit, matrix_struct_aux_fit)
-      END IF
-
       CALL cp_fm_struct_create(matrix_struct_aux_fit_vs_orb, context=kpoints%blacs_env, para_env=para_env_local, &
                                nrow_global=nao_aux_fit, ncol_global=nao_orb)
-      CALL cp_fm_create(rmat_aux_fit_vs_orb, matrix_struct_aux_fit_vs_orb)
-      IF (.NOT. use_real_wfn) THEN
-         CALL cp_fm_create(imat_aux_fit_vs_orb, matrix_struct_aux_fit_vs_orb)
+      IF (use_real_wfn) THEN
+         CALL cp_fm_create(rmat_aux_fit, matrix_struct_aux_fit)
+         CALL cp_fm_create(rmat_aux_fit_vs_orb, matrix_struct_aux_fit_vs_orb)
+         CALL cp_fm_create(work_aux_fit, matrix_struct_aux_fit)
+      ELSE
+         CALL cp_cfm_create(cmat_aux_fit, matrix_struct_aux_fit)
          CALL cp_cfm_create(cmat_aux_fit_vs_orb, matrix_struct_aux_fit_vs_orb)
+         CALL cp_cfm_create(cwork_aux_fit, matrix_struct_aux_fit)
       END IF
 
       ! Capture both operators once and write each k-point directly into its
       ! group-local FM destination. The AUX-ORB route is rectangular and does
       ! not use Hermitian mirroring.
       CALL rskp_transform_prepare(transform_aux_fit, matrix_s_aux_fit, [1], sab_aux_fit, &
-                                  kpoints%cell_to_index, rmat_aux_fit%matrix_struct, &
+                                  kpoints%cell_to_index, matrix_struct_aux_fit, &
                                   kpoints%blacs_env_all%para_env, kpoints%para_env_kp, &
                                   kpoints%para_env_inter_kp, kpoints%rskp_transform, kpoints%xkp, &
                                   kpoints%nkp_grid, kpoints%kp_dist)
       CALL rskp_transform_prepare(transform_aux_fit_vs_orb, matrix_s_aux_fit_vs_orb, [1], &
                                   sab_aux_fit_vs_orb, kpoints%cell_to_index, &
-                                  rmat_aux_fit_vs_orb%matrix_struct, kpoints%blacs_env_all%para_env, &
+                                  matrix_struct_aux_fit_vs_orb, kpoints%blacs_env_all%para_env, &
                                   kpoints%para_env_kp, kpoints%para_env_inter_kp, &
                                   kpoints%rskp_transform, kpoints%xkp, kpoints%nkp_grid, &
                                   kpoints%kp_dist)
 
-      ! Evaluate each operator directly into the local k-point-group matrices.
-      DO ikp = 1, kpmax
-         DO igroup = 1, nkp_groups
-            ik = kp_dist(1, igroup) + ikp - 1
-            IF (ik > kp_dist(2, igroup)) CYCLE
-            IF (use_real_wfn) THEN
-               CALL rskp_transform_evaluate(transform_aux_fit, 1, ik, kpoints%xkp, &
-                                            fm_re=rmat_aux_fit)
-               CALL rskp_transform_evaluate(transform_aux_fit_vs_orb, 1, ik, kpoints%xkp, &
-                                            fm_re=rmat_aux_fit_vs_orb)
-            ELSE
-               CALL rskp_transform_evaluate(transform_aux_fit, 1, ik, kpoints%xkp, &
-                                            fm_re=rmat_aux_fit, fm_im=imat_aux_fit)
-               CALL rskp_transform_evaluate(transform_aux_fit_vs_orb, 1, ik, kpoints%xkp, &
-                                            fm_re=rmat_aux_fit_vs_orb, &
-                                            fm_im=imat_aux_fit_vs_orb)
-            END IF
-         END DO
-
-         IF (ikp > kplocal) CYCLE
+      DO ik = kp_range(1), kp_range(2)
+         ikp = ik - kp_range(1) + 1
          kp => kpoints%kp_aux_env(ikp)
 
          !Allocate local KP matrices
@@ -3724,6 +3598,8 @@ CONTAINS
          END IF
 
          IF (use_real_wfn) THEN
+            CALL rskp_transform_evaluate(transform_aux_fit, 1, ik, kpoints%xkp, fm_re=rmat_aux_fit)
+            CALL rskp_transform_evaluate(transform_aux_fit_vs_orb, 1, ik, kpoints%xkp, fm_re=rmat_aux_fit_vs_orb)
             CALL cp_fm_create(kp%amat, matrix_struct_aux_fit_vs_orb)
             IF (store_overlap) THEN
                CALL cp_fm_create(kp%smat, matrix_struct_aux_fit)
@@ -3739,8 +3615,9 @@ CONTAINS
             CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, 1.0_dp, &
                                rmat_aux_fit, rmat_aux_fit_vs_orb, 0.0_dp, kp%amat)
          ELSE
+            CALL rskp_transform_evaluate(transform_aux_fit, 1, ik, kpoints%xkp, cfm=cmat_aux_fit)
+            CALL rskp_transform_evaluate(transform_aux_fit_vs_orb, 1, ik, kpoints%xkp, cfm=cmat_aux_fit_vs_orb)
             CALL cp_cfm_create(kp%camat, matrix_struct_aux_fit_vs_orb)
-            CALL cp_fm_to_cfm(rmat_aux_fit, imat_aux_fit, cmat_aux_fit)
             IF (store_overlap) THEN
                CALL cp_cfm_create(kp%csmat, matrix_struct_aux_fit)
                CALL cp_cfm_to_cfm(cmat_aux_fit, kp%csmat)
@@ -3752,7 +3629,6 @@ CONTAINS
             CALL cp_cfm_uplo_to_full(cmat_aux_fit, cwork_aux_fit)
 
             !A = S^-1 * Q
-            CALL cp_fm_to_cfm(rmat_aux_fit_vs_orb, imat_aux_fit_vs_orb, cmat_aux_fit_vs_orb)
             CALL parallel_gemm('N', 'N', nao_aux_fit, nao_orb, nao_aux_fit, z_one, &
                                cmat_aux_fit, cmat_aux_fit_vs_orb, z_zero, kp%camat)
          END IF
@@ -3762,12 +3638,10 @@ CONTAINS
       CALL rskp_transform_release(transform_aux_fit_vs_orb)
 
       CALL cp_fm_release(rmat_aux_fit)
-      CALL cp_fm_release(imat_aux_fit)
       CALL cp_fm_release(work_aux_fit)
       CALL cp_cfm_release(cwork_aux_fit)
       CALL cp_cfm_release(cmat_aux_fit)
       CALL cp_fm_release(rmat_aux_fit_vs_orb)
-      CALL cp_fm_release(imat_aux_fit_vs_orb)
       CALL cp_cfm_release(cmat_aux_fit_vs_orb)
       CALL cp_fm_struct_release(matrix_struct_aux_fit)
       CALL cp_fm_struct_release(matrix_struct_aux_fit_vs_orb)
