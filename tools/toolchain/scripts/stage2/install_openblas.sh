@@ -35,6 +35,9 @@ case "${with_openblas}" in
       tar -zxf ${openblas_pkg}
       cd OpenBLAS-${openblas_ver}
 
+      # Backport the fix for a deadlock in OpenMP parallel regions, not needed for OpenBLAS >= 0.3.35.
+      patch -l -p1 < "${SCRIPT_DIR}/stage2/openblas-${openblas_ver}-omp-parallel-region.patch" \
+        > omp_parallel_region.patch.log 2>&1 || tail_excerpt omp_parallel_region.patch.log
       openblas_make_args=()
       if [ "${SYSTEM_ARCH}" = x86_64 ] && [ "$(uname -s)" = Linux ]; then
         # Keep LAPACK calls inside OpenBLAS. The prebuilt CPU LibTorch also
@@ -92,7 +95,8 @@ case "${with_openblas}" in
       fi
       make "${openblas_make_args[@]}" MAKE_NB_JOBS=0 PREFIX="${pkg_install_dir}" install > install.log 2>&1 || tail_excerpt install.log
       cd ..
-      write_checksums "${install_lock_file}" "${SCRIPT_DIR}/stage2/$(basename ${SCRIPT_NAME})"
+      write_checksums "${install_lock_file}" "${SCRIPT_DIR}/stage2/$(basename ${SCRIPT_NAME})" \
+        "${SCRIPT_DIR}/stage2/openblas-${openblas_ver}-omp-parallel-region.patch"
     fi
     OPENBLAS_CFLAGS="-I${pkg_install_dir}/include"
     OPENBLAS_LDFLAGS="-L${pkg_install_dir}/lib -Wl,-rpath,${pkg_install_dir}/lib"
