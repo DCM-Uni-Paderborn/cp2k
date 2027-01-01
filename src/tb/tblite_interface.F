@@ -1,6 +1,6 @@
 !--------------------------------------------------------------------------------------------------!
 !   CP2K: A general program to perform molecular dynamics simulations                              !
-!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
+!   Copyright 2000-2027 CP2K developers group <https://cp2k.org>                                   !
 !                                                                                                  !
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
@@ -444,7 +444,7 @@ CONTAINS
 #endif
 
 ! **************************************************************************************************
-!> \brief intialize geometry objects ...
+!> \brief initialize geometry objects ...
 !> \param qs_env ...
 !> \param tb ...
 ! **************************************************************************************************
@@ -12461,7 +12461,7 @@ CONTAINS
       ALLOCATE (basis_set_list(SIZE(qs_kind_set)))
       CALL basis_set_list_setup(basis_set_list, "ORB", qs_kind_set)
 
-      ! allocate dipole/quadrupole moment matrix elemnts
+      ! allocate dipole/quadrupole moment matrix elements
       CALL dbcsr_allocate_matrix_set(tb%dipbra, dip_n*nimg)
       CALL dbcsr_allocate_matrix_set(tb%dipket, dip_n*nimg)
       CALL dbcsr_allocate_matrix_set(tb%quadbra, quad_n*nimg)

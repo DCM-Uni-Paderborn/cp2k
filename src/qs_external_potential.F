@@ -1,6 +1,6 @@
 !--------------------------------------------------------------------------------------------------!
 !   CP2K: A general program to perform molecular dynamics simulations                              !
-!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
+!   Copyright 2000-2027 CP2K developers group <https://cp2k.org>                                   !
 !                                                                                                  !
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
@@ -240,7 +240,7 @@ CONTAINS
                atom_a = list(iatom)
                nparticles = nparticles + 1
                !pbc returns r(i) in range [-cell%hmat(i,i)/2, cell%hmat(i,i)/2]
-               !for periodic dimensions (assuming the cell is orthorombic).
+               !for periodic dimensions (assuming the cell is orthorhombic).
                !This is not consistent with the potential on grid, where r(i) is
                !in range [0, cell%hmat(i,i)]
                !Use new pbc function with switch positive_range=.TRUE.

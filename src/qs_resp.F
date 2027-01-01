@@ -1,6 +1,6 @@
 !--------------------------------------------------------------------------------------------------!
 !   CP2K: A general program to perform molecular dynamics simulations                              !
-!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
+!   Copyright 2000-2027 CP2K developers group <https://cp2k.org>                                   !
 !                                                                                                  !
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
@@ -556,7 +556,7 @@ CONTAINS
                resp_env%rmin_kind(kind_number) = cp_unit_to_cp2k(resp_env%rmin_kind(kind_number), &
                                                                  "angstrom")
                resp_env%rmin_kind(kind_number) = resp_env%rmin_kind(kind_number)*auto_rmin_scale
-               ! set RMAX_KIND accourding by scaling RMIN_KIND
+               ! set RMAX_KIND according by scaling RMIN_KIND
                resp_env%rmax_kind(kind_number) = &
                   MAX(resp_env%rmin_kind(kind_number), &
                       resp_env%rmin_kind(kind_number)*auto_rmax_scale)
