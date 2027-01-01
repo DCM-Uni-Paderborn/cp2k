@@ -1,0 +1,65 @@
+# Distorted diamond, using the SAVE provider's tight periodic GFN2 screening.
+&GLOBAL
+  PRINT_LEVEL MEDIUM
+  PROJECT C_gfn2_kp_strain
+  RUN_TYPE DEBUG
+&END GLOBAL
+
+&DEBUG
+  DEBUG_FORCES F
+  DEBUG_STRESS_TENSOR T
+  DX 2.0E-5
+&END DEBUG
+
+&FORCE_EVAL
+  STRESS_TENSOR ANALYTICAL
+  &DFT
+    &KPOINTS
+      FULL_GRID T
+      GAMMA_CENTERED T
+      SCHEME MONKHORST-PACK 2 2 1
+      SYMMETRY OFF
+      WAVEFUNCTIONS COMPLEX
+    &END KPOINTS
+    &POISSON
+      PERIODIC XYZ
+      POISSON_SOLVER PERIODIC
+    &END POISSON
+    &QS
+      EPS_DEFAULT 1.0E-14
+      METHOD xTB
+      &XTB
+        GFN_TYPE TBLITE
+        SCC_MIXER TBLITE
+        &TBLITE
+          ACCURACY 1.0E-6
+          METHOD GFN2
+        &END TBLITE
+      &END XTB
+    &END QS
+    &SCF
+      ADDED_MOS -1 -1
+      EPS_SCF 1.0E-12
+      MAX_SCF 500
+      SCF_GUESS MOPAC
+      &PRINT
+        &RESTART OFF
+        &END RESTART
+      &END PRINT
+    &END SCF
+  &END DFT
+  &SUBSYS
+    &CELL
+      A [bohr] 0.0 3.37 3.37
+      B [bohr] 3.37 0.0 3.37
+      C [bohr] 3.37 3.37 0.0
+      CANONICALIZE FALSE
+      PERIODIC XYZ
+    &END CELL
+    &COORD
+      UNIT BOHR
+      C 0.500 0.500 0.500
+      C 2.335 2.085 2.235
+    &END COORD
+  &END SUBSYS
+&END FORCE_EVAL

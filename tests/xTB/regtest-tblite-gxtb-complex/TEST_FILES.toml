@@ -21,4 +21,8 @@
   {matcher = "DEBUG_force_sum", tol = 1.0E-6, ref = 0.0},
   {matcher = "N_special_kpoints_initial", tol = 0.0, ref = 3},
 ]
+# The SAVE provider also supplies the tight GFN2 screening for complex k-points.
+"C_gfn2_kp_strain.inp"                    = [
+  {matcher = "DEBUG_stress_sum", tol = 1.4901161193847656E-8, ref = 0.0},
+]
 #EOF

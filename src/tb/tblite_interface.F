@@ -899,6 +899,7 @@ CONTAINS
 
       tb%accuracy = accuracy
 #if defined(__TBLITE_GXTB)
+      IF (typ == gfn2xtb .AND. ALL(tb%mol%periodic)) CALL tb%calc%set_integral_accuracy(accuracy)
       CALL cp2k_update_basis(tb%calc, tb%mol, tb%bcache, error)
       IF (ALLOCATED(error)) CPABORT("save_tblite basis setup failed")
 #endif
