@@ -262,7 +262,7 @@ CONTAINS
 
       COMPLEX(wp)                                        :: phase
       COMPLEX(wp), ALLOCATABLE                           :: ck(:, :), csk(:, :)
-      INTEGER                                            :: ik, itr, nao, nk, ntr
+      INTEGER                                            :: ik, itr, jk, nao, nk, ntr
       REAL(wp)                                           :: angle
       REAL(wp), ALLOCATABLE                              :: projector_cell(:, :)
 
@@ -294,6 +294,15 @@ CONTAINS
          & csk(SIZE(images%projector_overlap, 1), nao))
       hamiltonian = (0.0_wp, 0.0_wp)
       DO ik = 1, nk
+         ! Real projector images imply H(-k) = conjg(H(k)). In a centered
+         ! Monkhorst-Pack grid the opposite point is at the mirrored index.
+         ! Check the actual coordinates so arbitrary grids and partial batches
+         ! retain the direct evaluation for every unpaired point.
+         jk = nk + 1 - ik
+         IF (jk < ik .AND. ALL(kfrac(:, ik) == -kfrac(:, jk))) THEN
+            hamiltonian(:, :, ik) = CONJG(hamiltonian(:, :, jk))
+            CYCLE
+         END IF
          ck = (0.0_wp, 0.0_wp)
          csk = (0.0_wp, 0.0_wp)
          DO itr = 1, ntr
