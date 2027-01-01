@@ -1,6 +1,6 @@
 !--------------------------------------------------------------------------------------------------!
 !   CP2K: A general program to perform molecular dynamics simulations                              !
-!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
+!   Copyright 2000-2027 CP2K developers group <https://cp2k.org>                                   !
 !                                                                                                  !
 !   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
@@ -1263,16 +1263,18 @@ CONTAINS
                END IF
                CALL kp%release_density()
                kp%density_struct => matrix_struct
+               ! The first g-xTB exchange build can read P(k) before the first
+               ! diagonalization. A restart can still replace this initial density.
                IF (kpoint%use_real_wfn) THEN
                   ALLOCATE (kp%pmat(nspin), kp%wmat(nspin))
                   DO is = 1, nspin
-                     CALL cp_fm_create(kp%pmat(is), matrix_struct)
+                     CALL cp_fm_create(kp%pmat(is), matrix_struct, set_zero=.TRUE.)
                      CALL cp_fm_create(kp%wmat(is), matrix_struct)
                   END DO
                ELSE
                   ALLOCATE (kp%cpmat(nspin), kp%cwmat(nspin))
                   DO is = 1, nspin
-                     CALL cp_cfm_create(kp%cpmat(is), matrix_struct)
+                     CALL cp_cfm_create(kp%cpmat(is), matrix_struct, set_zero=.TRUE.)
                      CALL cp_cfm_create(kp%cwmat(is), matrix_struct)
                   END DO
                END IF
