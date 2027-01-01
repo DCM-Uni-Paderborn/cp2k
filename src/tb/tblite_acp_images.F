@@ -1,6 +1,6 @@
 !--------------------------------------------------------------------------------------------------!
 !   CP2K: A general program to perform molecular dynamics simulations                              !
-!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
+!   Copyright 2000-2027 CP2K developers group <https://cp2k.org>                                   !
 !                                                                                                  !
 !   SPDX-License-Identifier: LGPL-3.0-or-later                                                      !
 !--------------------------------------------------------------------------------------------------!
@@ -68,31 +68,31 @@ CONTAINS
    SUBROUTINE get_acp_images(mol, trans, bas, bcache, acp, acache, images, &
       & build_hamiltonian)
       !> Molecular structure data
-      TYPE(structure_type), INTENT(in)                   :: mol
-      REAL(wp), INTENT(in)                               :: trans(:, :)
+      TYPE(structure_type), INTENT(IN)                   :: mol
+      REAL(wp), INTENT(IN)                               :: trans(:, :)
+      class(basis_type), INTENT(IN)                      :: bas
+      TYPE(basis_cache), INTENT(IN)                      :: bcache
+      TYPE(acp_type), INTENT(IN)                         :: acp
+      TYPE(acp_cache), INTENT(INOUT)                     :: acache
+      TYPE(acp_image_type), INTENT(OUT)                  :: images
+      LOGICAL, INTENT(IN), OPTIONAL                      :: build_hamiltonian
+
+      INTEGER                                            :: iao, iat, ii, ij, is, ish, isp, itr, &
+                                                            jao, jat, jj, jproj, js, jsp, jtr, &
+                                                            ktr, nao, nhtr, ninput, ntr
+      LOGICAL                                            :: with_hamiltonian
+      REAL(wp)                                           :: diff(3), level, r2, scale, tol2, vec(3)
+      REAL(wp), ALLOCATABLE :: htrans_work(:, :), projector_overlap(:, :, :), &
+         scaled_projector_overlap(:, :, :), stmp(:)
 
 !> Lattice points used for the projector-valence overlap
-      !> Valence basis set information
-
-      class(basis_type), INTENT(in) :: bas
-      !> Valence basis set cache
-      TYPE(basis_cache), INTENT(in) :: bcache
-      !> Atomic correction potential data
-      TYPE(acp_type), INTENT(in) :: acp
-      !> Atomic correction potential cache
-      TYPE(acp_cache), INTENT(inout) :: acache
-      !> Image-resolved separable ACP operator
-      TYPE(acp_image_type), INTENT(out) :: images
-      !> Form the quadratic projector-translation difference set and H(R).
-      !> Direct Bloch-space callers only need the compact projector images.
-      LOGICAL, INTENT(in), OPTIONAL :: build_hamiltonian
-
-      INTEGER :: iat, jat, isp, jsp, itr, jtr, ktr, ninput, ntr, nhtr
-      INTEGER :: ish, jproj, is, js, ii, jj, iao, jao, nao, ij
-      LOGICAL :: with_hamiltonian
-      REAL(wp) :: diff(3), level, r2, scale, tol2, vec(3)
-      REAL(wp), ALLOCATABLE :: htrans_work(:, :), projector_overlap(:, :, :), &
-         & scaled_projector_overlap(:, :, :), stmp(:)
+!> Valence basis set information
+!> Valence basis set cache
+!> Atomic correction potential data
+!> Atomic correction potential cache
+!> Image-resolved separable ACP operator
+!> Form the quadratic projector-translation difference set and H(R).
+!> Direct Bloch-space callers only need the compact projector images.
 
       CALL acp%update(mol, acache)
 
@@ -254,11 +254,11 @@ CONTAINS
 !> \param error ...
 ! **************************************************************************************************
    SUBROUTINE get_acp_kmesh(mol, images, kfrac, hamiltonian, error)
-      TYPE(structure_type), INTENT(in)                   :: mol
-      TYPE(acp_image_type), INTENT(in)                   :: images
-      REAL(wp), INTENT(in)                               :: kfrac(:, :)
-      COMPLEX(wp), INTENT(out)                           :: hamiltonian(:, :, :)
-      TYPE(error_type), ALLOCATABLE, INTENT(out)         :: error
+      TYPE(structure_type), INTENT(IN)                   :: mol
+      TYPE(acp_image_type), INTENT(IN)                   :: images
+      REAL(wp), INTENT(IN)                               :: kfrac(:, :)
+      COMPLEX(wp), INTENT(OUT)                           :: hamiltonian(:, :, :)
+      TYPE(error_type), ALLOCATABLE, INTENT(OUT)         :: error
 
       COMPLEX(wp)                                        :: phase
       COMPLEX(wp), ALLOCATABLE                           :: ck(:, :), csk(:, :)
@@ -325,24 +325,24 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE get_acp_kmesh_gradient(mol, bas, bcache, acp, acache, images, &
       & kfrac, weights, density, dEdcnbas, dEdqbas, gradient, sigma, error)
-      TYPE(structure_type), INTENT(in)                   :: mol
+      TYPE(structure_type), INTENT(IN)                   :: mol
+      class(basis_type), INTENT(IN)                      :: bas
+      TYPE(basis_cache), INTENT(IN)                      :: bcache
+      TYPE(acp_type), INTENT(IN)                         :: acp
+      TYPE(acp_cache), INTENT(IN)                        :: acache
+      TYPE(acp_image_type), INTENT(IN)                   :: images
+      REAL(wp), INTENT(IN)                               :: kfrac(:, :), weights(:)
+      COMPLEX(wp), INTENT(IN)                            :: density(:, :, :, :)
+      REAL(wp), INTENT(INOUT)                            :: dEdcnbas(:), dEdqbas(:), gradient(:, :), &
+                                                            sigma(:, :)
+      TYPE(error_type), ALLOCATABLE, INTENT(OUT)         :: error
 
-      class(basis_type), INTENT(in) :: bas
-      TYPE(basis_cache), INTENT(in) :: bcache
-      TYPE(acp_type), INTENT(in) :: acp
-      TYPE(acp_cache), INTENT(in) :: acache
-      TYPE(acp_image_type), INTENT(in) :: images
-      REAL(wp), INTENT(in) :: kfrac(:, :), weights(:)
-      COMPLEX(wp), INTENT(in) :: density(:, :, :, :)
-      REAL(wp), INTENT(inout) :: dEdcnbas(:), dEdqbas(:)
-      REAL(wp), INTENT(inout) :: gradient(:, :), sigma(:, :)
-      TYPE(error_type), ALLOCATABLE, INTENT(out) :: error
-
-      INTEGER :: ik, itr, nao, nk, nspin, ntr, spin
-      REAL(wp) :: angle
-      REAL(wp), ALLOCATABLE :: projector_cell(:, :), response(:, :, :, :)
-      COMPLEX(wp) :: phase
-      COMPLEX(wp), ALLOCATABLE :: csk(:, :), work(:, :)
+      COMPLEX(wp)                                        :: phase
+      COMPLEX(wp), ALLOCATABLE                           :: csk(:, :), work(:, :)
+      INTEGER                                            :: ik, itr, nao, nk, nspin, ntr, spin
+      REAL(wp)                                           :: angle
+      REAL(wp), ALLOCATABLE                              :: projector_cell(:, :), &
+                                                            response(:, :, :, :)
 
       IF (.NOT. ALLOCATED(images%projector_translation) .OR. &
          & .NOT. ALLOCATED(images%projector_overlap) .OR. &
@@ -409,10 +409,10 @@ CONTAINS
 !> \param error ...
 ! **************************************************************************************************
    SUBROUTINE get_acp_projector_cells(mol, images, cells, error)
-      TYPE(structure_type), INTENT(in)                   :: mol
-      TYPE(acp_image_type), INTENT(in)                   :: images
-      REAL(wp), ALLOCATABLE, INTENT(out)                 :: cells(:, :)
-      TYPE(error_type), ALLOCATABLE, INTENT(out)         :: error
+      TYPE(structure_type), INTENT(IN)                   :: mol
+      TYPE(acp_image_type), INTENT(IN)                   :: images
+      REAL(wp), ALLOCATABLE, INTENT(OUT)                 :: cells(:, :)
+      TYPE(error_type), ALLOCATABLE, INTENT(OUT)         :: error
 
       INTEGER                                            :: itr
       REAL(wp)                                           :: invlat(3, 3), scale
@@ -440,7 +440,7 @@ CONTAINS
 !> \return ...
 ! **************************************************************************************************
    pure FUNCTION find_translation(trans, TARGET, tol2) RESULT(index)
-      REAL(wp), INTENT(in)                               :: trans(:, :), TARGET(:), tol2
+      REAL(wp), INTENT(IN)                               :: trans(:, :), TARGET(:), tol2
       INTEGER                                            :: index
 
       INTEGER                                            :: itr
@@ -473,38 +473,36 @@ CONTAINS
    SUBROUTINE get_acp_image_gradient(mol, bas, bcache, acp, acache, images, &
       & density_translation, density, dEdcnbas, dEdqbas, gradient, sigma, error)
       !> Molecular structure data
-      TYPE(structure_type), INTENT(in)                   :: mol
+      TYPE(structure_type), INTENT(IN)                   :: mol
+      class(basis_type), INTENT(IN)                      :: bas
+      TYPE(basis_cache), INTENT(IN)                      :: bcache
+      TYPE(acp_type), INTENT(IN)                         :: acp
+      TYPE(acp_cache), INTENT(IN)                        :: acache
+      TYPE(acp_image_type), INTENT(IN)                   :: images
+      REAL(wp), INTENT(IN)                               :: density_translation(:, :), &
+                                                            density(:, :, :, :)
+      REAL(wp), INTENT(INOUT)                            :: dEdcnbas(:), dEdqbas(:), gradient(:, :), &
+                                                            sigma(:, :)
+      TYPE(error_type), ALLOCATABLE, INTENT(OUT)         :: error
 
-      !> Valence basis set information
-      class(basis_type), INTENT(in) :: bas
-      !> Valence basis set cache
-      TYPE(basis_cache), INTENT(in) :: bcache
-      !> Atomic correction potential data
-      TYPE(acp_type), INTENT(in) :: acp
-      !> Atomic correction potential cache
-      TYPE(acp_cache), INTENT(in) :: acache
-      !> Projector and Hamiltonian image data at the current geometry
-      TYPE(acp_image_type), INTENT(in) :: images
-      !> Cartesian translations of the density images
-      REAL(wp), INTENT(in) :: density_translation(:, :)
-      !> Density images `(AO, AO, image, spin)` dual to `images%hamiltonian`
-      REAL(wp), INTENT(in) :: density(:, :, :, :)
-      !> Derivative w.r.t. basis-set coordination numbers
-      REAL(wp), INTENT(inout) :: dEdcnbas(:)
-      !> Derivative w.r.t. basis-set atomic charges
-      REAL(wp), INTENT(inout) :: dEdqbas(:)
-      !> Cartesian ACP gradient
-      REAL(wp), INTENT(inout) :: gradient(:, :)
-      !> ACP strain derivative
-      REAL(wp), INTENT(inout) :: sigma(:, :)
-      !> Error handling
-      TYPE(error_type), ALLOCATABLE, INTENT(out) :: error
+      CHARACTER(LEN=512)                                 :: message
+      INTEGER                                            :: dtr, itr, jtr, ktr, nearest, nspin, ntr
+      INTEGER, ALLOCATABLE                               :: density_map(:)
+      REAL(wp)                                           :: diff(3), nearest2, scale, tol2
+      REAL(wp), ALLOCATABLE                              :: response(:, :, :, :)
 
-      INTEGER :: itr, jtr, ktr, dtr, ntr, nspin, nearest
-      INTEGER, ALLOCATABLE :: density_map(:)
-      REAL(wp) :: diff(3), nearest2, scale, tol2
-      REAL(wp), ALLOCATABLE :: response(:, :, :, :)
-      CHARACTER(len=512) :: message
+!> Valence basis set information
+!> Valence basis set cache
+!> Atomic correction potential data
+!> Atomic correction potential cache
+!> Projector and Hamiltonian image data at the current geometry
+!> Cartesian translations of the density images
+!> Density images `(AO, AO, image, spin)` dual to `images%hamiltonian`
+!> Derivative w.r.t. basis-set coordination numbers
+!> Derivative w.r.t. basis-set atomic charges
+!> Cartesian ACP gradient
+!> ACP strain derivative
+!> Error handling
 
       IF (.NOT. ALLOCATED(images%projector_translation) .OR. &
          & .NOT. ALLOCATED(images%projector_overlap) .OR. &
@@ -634,28 +632,25 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE get_pv_overlap_deriv_images(mol, trans, bas, bcache, acp, acache, &
       & response, dEdcnbas, dEdqbas, gradient, sigma)
-      TYPE(structure_type), INTENT(in)                   :: mol
-      REAL(wp), INTENT(in)                               :: trans(:, :)
+      TYPE(structure_type), INTENT(IN)                   :: mol
+      REAL(wp), INTENT(IN)                               :: trans(:, :)
+      class(basis_type), INTENT(IN)                      :: bas
+      TYPE(basis_cache), INTENT(IN)                      :: bcache
+      TYPE(acp_type), INTENT(IN)                         :: acp
+      TYPE(acp_cache), INTENT(IN)                        :: acache
+      REAL(wp), INTENT(IN)                               :: response(:, :, :, :)
+      REAL(wp), INTENT(INOUT)                            :: dEdcnbas(:), dEdqbas(:), gradient(:, :), &
+                                                            sigma(:, :)
 
-      class(basis_type), INTENT(in) :: bas
-      TYPE(basis_cache), INTENT(in) :: bcache
-      TYPE(acp_type), INTENT(in) :: acp
-      TYPE(acp_cache), INTENT(in) :: acache
-      !> Coefficient of every projector-overlap derivative `(aux, AO, T, spin)`
-      REAL(wp), INTENT(in) :: response(:, :, :, :)
-      REAL(wp), INTENT(inout) :: dEdcnbas(:)
-      REAL(wp), INTENT(inout) :: dEdqbas(:)
-      REAL(wp), INTENT(inout) :: gradient(:, :)
-      REAL(wp), INTENT(inout) :: sigma(:, :)
+      INTEGER                                            :: iao, iat, ii, ij, is, ish, isp, itr, &
+                                                            jao, jat, jj, jproj, js, jsp, nao, &
+                                                            nspin, spin
+      LOGICAL                                            :: compute_qeff_grad
+      REAL(wp)                                           :: dcnbasi, dG(3), dqbasi, r2, tmp, vec(3)
+      REAL(wp), ALLOCATABLE :: dEdcnbas_local(:), dEdqbas_local(:), dstmp(:, :), dstmpdqeffi(:), &
+         dstmpdqeffj(:), gradient_local(:, :), sigma_local(:, :), stmp(:)
 
-      INTEGER :: iat, jat, isp, jsp, spin, nspin, itr
-      INTEGER :: ish, jproj, is, js, ii, jj, iao, jao, nao, ij
-      REAL(wp) :: r2, vec(3), dG(3), dcnbasi, dqbasi, tmp
-      REAL(wp), ALLOCATABLE :: stmp(:), dstmp(:, :)
-      REAL(wp), ALLOCATABLE :: dstmpdqeffi(:), dstmpdqeffj(:)
-      LOGICAL :: compute_qeff_grad
-      REAL(wp), ALLOCATABLE :: dEdcnbas_local(:), dEdqbas_local(:), &
-         & gradient_local(:, :), sigma_local(:, :)
+!> Coefficient of every projector-overlap derivative `(aux, AO, T, spin)`
 
       compute_qeff_grad = bas%charge_dependent .OR. acp%auxbas%charge_dependent
       nspin = SIZE(response, 4)
